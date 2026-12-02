@@ -479,7 +479,7 @@ void reset_at_end(Stream& stream) {
     standard_input_clear();
     return;
   }
-  stream.cursor = 0;
+  stream.cursor = stream.bom_bytes;
   stream.char_no = 0;
   stream.line = 1;
   stream.line_pos = 1;

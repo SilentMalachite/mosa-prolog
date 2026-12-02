@@ -129,7 +129,7 @@ X = あいう.
 | `unknown` | `error` | `fail` | 定義されていない述語を呼んだとき、`existence_error` を起こすか、失敗するかです。 |
 | `char_conversion` | `off` | `on` | 項を読むときに、`char_conversion/2` で文字を変えるかどうかです。 |
 | `debug` | `off` | `on` | ISO が求めるフラグです。`on` にすると `debug/0` と、`off` にすると `nodebug/0` と同じことをします。 |
-| `encoding` | `utf8` | なし | テキストは UTF-8 です。 |
+| `encoding` | `'UTF-8'` | なし | テキストは UTF-8 です。 |
 | `invalid_utf8` | `error` | `replace` | UTF-8 でないバイトを読んだとき、`representation_error(character)` を起こすか、代わりに U+FFFD を読むかです。 |
 | `japanese_punctuation` | `false` | `true` | 全角の記号を半角として読むかどうかです（第 11 章）。 |
 | `message_language` | `LANG` で決まる（`LANG` の無い Windows では表示言語で決まる） | `ja`、`en` | メッセージの言語です（第 11 章）。 |
@@ -352,7 +352,7 @@ X = あいう.
 | 述語 | ISO | すること |
 | --- | --- | --- |
 | `open/3` | 8.11.5 | `open(File, Mode, S)`: ファイルを `read`、`write`、`append` のどれかで開き、ストリームを S にします。 |
-| `open/4` | 8.11.5 | `open/3` と同じですが、`type(binary)` や `alias(Name)` のようなオプションのリストを付けます。 |
+| `open/4` | 8.11.5 | `open/3` と同じですが、`type(binary)`、`alias(Name)`、`encoding('UTF-8')`（`utf8`・`'utf-8'` も可）、`bom(true)` / `bom(false)`（テキストの read は既定 `true`、write は `false`）のようなオプションのリストを付けます。 |
 | `open_string/2` | — | `open_string(Text, S)`: 原子かコードのリストである Text から読むストリームです。 |
 | `close/1` | 8.11.6 | ストリームを閉じます。 |
 | `close/2` | 8.11.6 | `close/1` と同じですが、オプションのリストを付けます。`force(true)` は、エラーが起きても閉じます。 |
@@ -362,7 +362,7 @@ X = あいう.
 | `current_output/1` | 8.11.2 | 今の出力のストリームです。 |
 | `set_input/1` | 8.11.3 | ストリームを今の入力にします。 |
 | `set_output/1` | 8.11.4 | ストリームを今の出力にします。 |
-| `stream_property/2` | 8.11.8 | `stream_property(S, P)`: P は、`file_name(F)` や `alias(A)` のような、開いているストリーム S の性質です。 |
+| `stream_property/2` | 8.11.8 | `stream_property(S, P)`: P は、`file_name(F)`、`alias(A)`、`encoding('UTF-8')`（テキストストリーム）、`bom(true)` / `bom(false)`（ファイルのテキストストリーム）のような、開いているストリーム S の性質です。 |
 | `at_end_of_stream/0` | 8.11.8 | 今の入力に、もう読むものがありません。 |
 | `at_end_of_stream/1` | 8.11.8 | 同じことをストリームについて確かめます。 |
 | `set_stream_position/2` | 8.11.9 | `stream_property/2` が `position(P)` として答えた位置に、ストリームを動かします。 |

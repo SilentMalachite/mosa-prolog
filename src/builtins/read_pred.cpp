@@ -207,9 +207,9 @@ void advance_slice(Stream& stream, std::string_view slice) {
   stream.past_end = false;
 }
 
-// BOM は流れの頭（まだ 1 字も読んでいない所、eof_action(reset) で戻った所も）でだけ飛ばす。切り出しはどの read でも
-// 残りの頭なので、前は途中の U+FEFF も読みの始まりなら飛ばし、項の中なら illegal_character にした（レビュー L-13）。
-bool at_stream_start(const Stream& stream) { return stream.char_no == 0; }
+// ファイルは開くときに BOM を処理済みなので、bom(false) 明示時や二重 BOM の 2 個目を飛ばさないよう
+// 標準・メモリの流れの先頭（char_no == 0）だけで U+FEFF をスキップする。
+bool at_stream_start(const Stream& stream) { return stream.kind != Stream::Kind::File && stream.char_no == 0; }
 
 // 誤りの位置は失敗した所のバイト位置まで流れの数え方で進めて求める。字句解析器の行と列から戻すと、CR だけの改行を
 // 解析器は数えて流れは数えないので行に届かず、切り出しの終わりまで進んだ（レビュー L-30）。バイト位置は BOM と

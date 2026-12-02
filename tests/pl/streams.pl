@@ -94,3 +94,70 @@ h21_moved(Hits) :-
 h21_reopen :- open('tests/tmp/h21_moved.txt', write, _, [alias(h21_moved)]).
 test(h21_alias_moved, (h21_moved(Hits),
   Hits == [user_input-'$stream'(0), user_output-'$stream'(1), user_error-'$stream'(2)]), true).
+test(open_bom_var, open('tests/tmp/bom_err.txt', write, S, [bom(_)]), error(instantiation_error)).
+test(open_bom_int, open('tests/tmp/bom_err.txt', write, S, [bom(1)]), error(domain_error(stream_option, bom(1)))).
+test(open_bom_foo, open('tests/tmp/bom_err.txt', write, S, [bom(foo)]), error(domain_error(stream_option, bom(foo)))).
+test(open_bom_write_empty, (
+  F = 'tests/tmp/bom_empty.txt',
+  open(F, write, W, [bom(true)]),
+  stream_property(W, bom(true)),
+  close(W),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2), get_byte(B, B3), get_byte(B, B4),
+  close(B),
+  [B1, B2, B3, B4] == [239, 187, 191, -1]), true).
+test(open_bom_write_default, (
+  F = 'tests/tmp/bom_default.txt',
+  open(F, write, W),
+  stream_property(W, bom(false)),
+  put_char(W, a),
+  close(W),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2),
+  close(B),
+  [B1, B2] == [97, -1]), true).
+test(open_bom_dup_last_wins, (
+  F = 'tests/tmp/bom_dup.txt',
+  open(F, write, W, [bom(true), bom(false)]),
+  stream_property(W, bom(false)),
+  put_char(W, a),
+  close(W),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1),
+  close(B),
+  B1 == 97), true).
+test(open_bom_dup_bad_checked, open('tests/tmp/bom_err.txt', write, S, [bom(true), bom(foo)]), error(domain_error(stream_option, bom(foo)))).
+test(open_bom_binary_reverse, (
+  F = 'tests/tmp/bom_bin_rev.bin',
+  open(F, write, W, [bom(true), type(binary)]),
+  \+ stream_property(W, bom(_)),
+  \+ stream_property(W, encoding(_)),
+  put_byte(W, 97),
+  close(W),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2),
+  close(B),
+  [B1, B2] == [97, -1]), true).
+test(open_bom_append, (
+  F = 'tests/tmp/bom_append.txt',
+  open(F, write, W, [bom(false)]),
+  put_char(W, a),
+  close(W),
+  open(F, append, A, [bom(true)]),
+  stream_property(A, bom(false)),
+  put_char(A, b),
+  close(A),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2), get_byte(B, B3),
+  close(B),
+  [B1, B2, B3] == [97, 98, -1]), true).
+test(open_bom_short_read, (
+  F = 'tests/tmp/bom_short.txt',
+  open(F, write, W, [type(binary)]),
+  put_byte(W, 239), put_byte(W, 187),
+  close(W),
+  open(F, read, R),
+  stream_property(R, bom(false)),
+  catch(get_code(R, _), error(E, _), true),
+  close(R),
+  E == representation_error(character)), true).

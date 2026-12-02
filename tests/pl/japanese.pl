@@ -252,3 +252,16 @@ test(m10_include_punct, (consult('tests/pl/fixtures/m10_include_punct.pl'), m10_
 % レビュー M-34。マルチバイトの字でも、束縛済みの片側との比べで 1 回で決める。
 test(m34_ja_left, (setup_call_cleanup(true, atom_concat(あい, X, あいう), D = yes), D == yes, X == う), true).
 test(m34_ja_right, (setup_call_cleanup(true, atom_concat(X, う, あいう), D = yes), D == yes, X == あい), true).
+test(ja_file_bom_roundtrip, (
+  F = 'tests/tmp/日本語BOM試験.txt',
+  open(F, write, W, [encoding('UTF-8'), bom(true)]),
+  stream_property(W, encoding('UTF-8')),
+  stream_property(W, bom(true)),
+  write(W, '東京.'),
+  close(W),
+  open(F, read, R),
+  stream_property(R, encoding('UTF-8')),
+  stream_property(R, bom(true)),
+  read(R, T),
+  close(R),
+  T == '東京'), true).

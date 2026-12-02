@@ -119,3 +119,58 @@ test(prop_binary_no_encoding, (
   \+ stream_property(R, encoding(_)), close(R),
   open('tests/tmp/prop_bin_enc.bin', append, A, [type(binary)]),
   \+ stream_property(A, encoding(_)), close(A)), true).
+test(prop_bom_bad, stream_property(user_input, bom(foo)), error(domain_error(stream_property, bom(foo)))).
+test(prop_std_no_bom, (\+ stream_property(user_input, bom(_)), \+ stream_property(user_output, bom(_))), true).
+test(prop_mem_no_bom, (open_string(a, S), \+ stream_property(S, bom(_)), close(S)), true).
+test(prop_binary_no_bom, (
+  open('tests/tmp/prop_bin_bom.bin', write, W, [type(binary)]),
+  \+ stream_property(W, bom(_)), close(W),
+  open('tests/tmp/prop_bin_bom.bin', read, R, [type(binary)]),
+  \+ stream_property(R, bom(_)), close(R),
+  open('tests/tmp/prop_bin_bom.bin', append, A, [type(binary)]),
+  \+ stream_property(A, bom(_)), close(A)), true).
+test(prop_bom_write_read_reposition, (
+  F = 'tests/tmp/prop_bom_rw.txt',
+  open(F, write, W, [bom(true), reposition(true)]),
+  stream_property(W, bom(WB)), WB == true,
+  put_char(W, a),
+  set_stream_position(W, stream_position(0, 1, 1)),
+  put_char(W, b),
+  close(W),
+  open(F, read, R, [reposition(true)]),
+  stream_property(R, bom(RB)), RB == true,
+  stream_property(R, position(stream_position(0, 1, 1))),
+  get_char(R, C1), C1 == b,
+  get_char(R, C2), C2 == end_of_file,
+  set_stream_position(R, stream_position(0, 1, 1)),
+  get_char(R, C3), C3 == b,
+  close(R),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2), get_byte(B, B3), get_byte(B, B4), get_byte(B, B5),
+  close(B),
+  [B1, B2, B3, B4, B5] == [239, 187, 191, 98, -1]), true).
+test(prop_bom_write_flush_overwrite, (
+  F = 'tests/tmp/prop_bom_flush.txt',
+  open(F, write, W, [bom(true), reposition(true)]),
+  write(W, 'あ'),
+  flush_output(W),
+  set_stream_position(W, stream_position(0, 1, 1)),
+  write(W, x),
+  close(W),
+  open(F, read, B, [type(binary)]),
+  get_byte(B, B1), get_byte(B, B2), get_byte(B, B3), get_byte(B, B4), get_byte(B, B5),
+  close(B),
+  [B1, B2, B3, B4, B5] == [239, 187, 191, 120, -1]), true).
+test(prop_bom_eof_reset, (
+  F = 'tests/tmp/prop_bom_reset.txt',
+  open(F, write, W, [bom(true)]),
+  put_char(W, a),
+  close(W),
+  open(F, read, R, [eof_action(reset)]),
+  stream_property(R, bom(true)),
+  get_char(R, a),
+  get_char(R, end_of_file),
+  get_char(R, C),
+  stream_property(R, position(stream_position(1, 1, 2))),
+  close(R),
+  C == a), true).

@@ -23,7 +23,7 @@
 // stream_property(?stream_or_alias, ?stream_property)
 //   domain_error(stream_or_alias), domain_error(stream_property), existence_error(stream)
 // 性質の順は file_name, mode, input または output, alias, position,
-// end_of_stream, eof_action, reposition, type, encoding。
+// end_of_stream, eof_action, reposition, type, encoding, bom。
 // input と output は項ではなくアトム。read なら input、write と append なら output。
 // 一つの流れはどちらか一つ。戻せない流れに position は出さない。
 // '$stream'(N) の N が Big なら existence_error(stream)（stream_number）。
@@ -40,7 +40,7 @@
 namespace mosa {
 namespace {
 
-enum Prop { FileName, Mode, Input, Output, Alias, Position, End, Eof, Reposition, Type, Encoding, Count };
+enum Prop { FileName, Mode, Input, Output, Alias, Position, End, Eof, Reposition, Type, Encoding, Bom, Count };
 
 bool raise_domain(Impl& machine, const Goal& goal, std::string_view domain, Cell culprit) {
   raise_formal(machine, formal_domain(machine, domain, culprit), goal.name, goal.arity);
@@ -123,6 +123,7 @@ bool has_prop(const Stream& stream, int prop) {
   if (prop == Input) return stream.mode == Stream::Mode::Read;
   if (prop == Output) return stream.mode == Stream::Mode::Write || stream.mode == Stream::Mode::Append;
   if (prop == Encoding) return stream.data == Stream::Data::Text;
+  if (prop == Bom) return stream.has_bom_prop;
   return true;
 }
 
@@ -138,6 +139,7 @@ Cell prop_cell(Impl& machine, Stream& stream, int prop) {
     case Reposition: return atom_arg(machine, "reposition", stream.reposition ? "true" : "false");
     case Type: return atom_arg(machine, "type", stream.data == Stream::Data::Text ? "text" : "binary");
     case Encoding: return atom_arg(machine, "encoding", "UTF-8");
+    case Bom: return atom_arg(machine, "bom", stream.bom ? "true" : "false");
     default: break;
   }
   const std::array<Cell, 3> args{machine.heap.integer(static_cast<std::int64_t>(stream.char_no)),
@@ -163,6 +165,7 @@ int prop_kind(std::string_view name) {
   if (name == "reposition") return Reposition;
   if (name == "type") return Type;
   if (name == "encoding") return Encoding;
+  if (name == "bom") return Bom;
   return -1;
 }
 
@@ -195,6 +198,7 @@ bool value_ok(const Impl& machine, int prop, Cell arg) {
     case Reposition: return atom_in(machine, arg, "true", "false");
     case Type: return atom_in(machine, arg, "text", "binary");
     case Encoding: return atom_in(machine, arg, "UTF-8", "utf8", "utf-8");
+    case Bom: return atom_in(machine, arg, "true", "false");
     case Position: return position_shape(machine, arg);
     default: return false;
   }
@@ -349,6 +353,7 @@ PosKind read_position(Impl& machine, Cell cell, Triple& triple) {
 bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor) {
   if (want.beyond) return false;
   Triple spot;
+  spot.cursor = stream.bom_bytes;
   // 2 進の流れは行を数えないので、行と行の位置は 1 のまま。ほかの行の位置は、読まずに領域の外にする（レビュー M-33）。
   if (stream.data == Stream::Data::Binary && (want.line != spot.line || want.line_pos != spot.line_pos)) return false;
   // 文字の数は前の行の字（改行を含めて 1 行に 1 字以上）と今の行の字の和なので、C >= (L - 1) + (P - 1) で、1 行目なら

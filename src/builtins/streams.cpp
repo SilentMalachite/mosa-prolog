@@ -71,6 +71,7 @@ struct OpenChoice {
   Stream::Data data = Stream::Data::Text;
   bool reposition = true;
   Stream::EofAction eof = Stream::EofAction::EofCode;
+  std::optional<bool> bom;
   std::string alias;
   bool has_alias = false;
 };
@@ -245,6 +246,8 @@ bool set_atom_option(OpenChoice& choice, std::string_view name, std::string_view
   else if (name == "eof_action" && text == "eof_code") choice.eof = Stream::EofAction::EofCode;
   else if (name == "eof_action" && text == "reset") choice.eof = Stream::EofAction::Reset;
   else if (name == "encoding" && is_utf8_encoding(text)) return true;
+  else if (name == "bom" && text == "true") choice.bom = true;
+  else if (name == "bom" && text == "false") choice.bom = false;
   else return false;
   return true;
 }
@@ -256,7 +259,7 @@ bool take_option(Impl& machine, const Goal& goal, Cell option, OpenChoice& choic
   }
   const auto name = machine.atoms.name(machine.heap.functor_atom(option));
   const bool known = name == "type" || name == "reposition" || name == "alias" || name == "eof_action" ||
-                     name == "encoding";
+                     name == "encoding" || name == "bom";
   if (!known) return raise_domain(machine, goal, "stream_option", option);
   const Cell arg = machine.heap.deref(machine.heap.arg(option, 0));
   if (machine.heap.unbound(arg)) return raise_inst(machine, goal);
@@ -348,6 +351,29 @@ bool fill_write(Impl& machine, const Goal& goal, Cell source, const std::filesys
   return false;
 }
 
+// ファイルのテキストストリームを開いた直後に BOM を処理する。Binary と Append は読み書きせず、
+// Text + Read は既定 true で先頭 3 バイトをスキップし、Text + Write は既定 false で true 指定時のみ BOM を積む。
+void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
+  if (choice.data != Stream::Data::Text) return;
+  made.has_bom_prop = true;
+  if (choice.mode == Stream::Mode::Read) {
+    if (!choice.bom.value_or(true)) return;
+    while (made.bytes.size() < 3 && pull_stream(machine, made)) {}
+    if (!made.bytes.starts_with("\xEF\xBB\xBF")) return;
+    made.bom = true;
+    made.bom_bytes = 3;
+    made.cursor = 3;
+    return;
+  }
+  if (choice.mode != Stream::Mode::Write || !choice.bom.value_or(false)) return;
+  if (stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
+  made.bom = true;
+  made.bom_bytes = 3;
+  made.bytes = "\xEF\xBB\xBF";
+  made.cursor = 3;
+  made.unsaved = true;
+}
+
 void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const OpenChoice& choice) {
   Stream made;
   made.kind = Stream::Kind::File;
@@ -363,6 +389,7 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   } else if (take_alias(machine, goal, choice) || fill_write(machine, goal, source, path, made)) {
     return;
   }
+  prepare_bom(machine, choice, made);
   // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。
   // 失敗した open が消すと、その別名の誤りが existence_error から domain_error に変わる。
   if (choice.has_alias) {

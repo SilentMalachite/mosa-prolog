@@ -142,7 +142,7 @@ A flag whose "Other values" says "none" cannot be changed.
 | `unknown` | `error` | `fail` | What a call of an undefined predicate does: raise `existence_error` or fail. |
 | `char_conversion` | `off` | `on` | Whether `char_conversion/2` changes characters as terms are read. |
 | `debug` | `off` | `on` | ISO asks for this flag. Setting it to `on` does what `debug/0` does, and `off` what `nodebug/0` does. |
-| `encoding` | `utf8` | none | Text is UTF-8. |
+| `encoding` | `'UTF-8'` | none | Text is UTF-8. |
 | `invalid_utf8` | `error` | `replace` | What reading bytes that are not UTF-8 does: raise `representation_error(character)`, or read U+FFFD instead. |
 | `japanese_punctuation` | `false` | `true` | Whether full-width punctuation is read as half-width (chapter 11). |
 | `message_language` | from `LANG` (on Windows without `LANG`, from the display language) | `ja`, `en` | The language of messages (chapter 11). |
@@ -385,7 +385,7 @@ a stream argument take a stream, or an alias such as `user_input`, `user_output`
 | Predicate | ISO | What it does |
 | --- | --- | --- |
 | `open/3` | 8.11.5 | `open(File, Mode, S)`: opens a file to `read`, `write` or `append`, and gives the stream S. |
-| `open/4` | 8.11.5 | As `open/3`, with a list of options such as `type(binary)` or `alias(Name)`. |
+| `open/4` | 8.11.5 | As `open/3`, with a list of options such as `type(binary)`, `alias(Name)`, `encoding('UTF-8')` (also `utf8`, `'utf-8'`), or `bom(true)` / `bom(false)` (text read defaults to `true`, write to `false`). |
 | `open_string/2` | — | `open_string(Text, S)`: a stream that reads from the atom or the list of codes Text. |
 | `close/1` | 8.11.6 | Closes a stream. |
 | `close/2` | 8.11.6 | As `close/1`, with a list of options: `force(true)` closes even after an error. |
@@ -395,7 +395,7 @@ a stream argument take a stream, or an alias such as `user_input`, `user_output`
 | `current_output/1` | 8.11.2 | The current output stream. |
 | `set_input/1` | 8.11.3 | Makes a stream the current input. |
 | `set_output/1` | 8.11.4 | Makes a stream the current output. |
-| `stream_property/2` | 8.11.8 | `stream_property(S, P)`: P is a property of the open stream S, such as `file_name(F)` or `alias(A)`. |
+| `stream_property/2` | 8.11.8 | `stream_property(S, P)`: P is a property of the open stream S, such as `file_name(F)`, `alias(A)`, `encoding('UTF-8')` (text streams), or `bom(true)` / `bom(false)` (text file streams). |
 | `at_end_of_stream/0` | 8.11.8 | The current input has nothing more to read. |
 | `at_end_of_stream/1` | 8.11.8 | The same for a stream. |
 | `set_stream_position/2` | 8.11.9 | Moves a stream to a position that `stream_property/2` gave as `position(P)`. |

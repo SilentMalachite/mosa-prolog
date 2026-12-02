@@ -333,3 +333,33 @@ test(syntax_spot_after_fffd, (
   set_prolog_flag(invalid_utf8, error),
   close(S),
   [L, P, C, R] == [2, 3, 5, ok]), true).
+% ファイルの BOM はオープン時に処理し、bom(false) 明示時や二重 BOM の 2 個目は illegal_character とする。
+test(bom_file_default_vs_false, (
+  F = 'tests/tmp/read_bom.pl',
+  open(F, write, W, [bom(true)]),
+  write(W, 'a.'),
+  close(W),
+  open(F, read, R1),
+  stream_property(R1, bom(true)),
+  read(R1, T1),
+  close(R1),
+  open(F, read, R2, [bom(false)]),
+  stream_property(R2, bom(false)),
+  get_code(R2, C2),
+  close(R2),
+  open(F, read, R3, [bom(false)]),
+  catch(read(R3, _), error(syntax_error(K3), _), true),
+  close(R3),
+  [T1, C2, K3] == [a, 65279, illegal_character]), true).
+test(bom_file_double, (
+  F = 'tests/tmp/read_double_bom.pl',
+  open(F, write, W, [type(binary)]),
+  put_byte(W, 239), put_byte(W, 187), put_byte(W, 191),
+  put_byte(W, 239), put_byte(W, 187), put_byte(W, 191),
+  put_byte(W, 0'a), put_byte(W, 0'.),
+  close(W),
+  open(F, read, R),
+  stream_property(R, bom(true)),
+  catch(read(R, _), error(syntax_error(K), _), true),
+  close(R),
+  K == illegal_character), true).

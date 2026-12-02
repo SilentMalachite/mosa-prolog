@@ -30,6 +30,10 @@ struct Stream {
   // 終端の印を一度返したあと。開いた直後の空は cursor が末尾で、こちらは false。
   bool past_end = false;
   bool reposition = true;
+  // ファイルのテキストストリームだけ bom/1 の性質を持つ。先頭 BOM 3 バイトの直後を位置 0 とする。
+  bool has_bom_prop = false;
+  bool bom = false;
+  std::size_t bom_bytes = 0;
   // 書いてからまだファイルへ保存していない。halt と終わりはこれが立つ流れだけを書き出す。開いただけの流れや
   // 保存の後に書いていない流れが、後で書かれたファイルを古い写しで潰さないため（レビュー M5 の A1〜A3）。
   bool unsaved = false;
