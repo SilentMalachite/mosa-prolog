@@ -264,7 +264,7 @@ bool take_option(Impl& machine, const Goal& goal, Cell option, OpenChoice& choic
   const Cell arg = machine.heap.deref(machine.heap.arg(option, 0));
   if (machine.heap.unbound(arg)) return raise_inst(machine, goal);
   // 8.11.5.3 i と Cor.3 の 5.5.12。具体化した不正な選択肢は、引数の型ではなく項全体が領域外。
-  // encoding は規格外なので、引数の型誤りを残す。
+  // encoding のみ既存の type_error(atom, _) 互換を残す。
   if (arg.tag() != Tag::Atom && name != "encoding") return raise_domain(machine, goal, "stream_option", option);
   if (arg.tag() != Tag::Atom) return raise_type(machine, goal, "atom", arg);
   if (name == "alias") {
@@ -351,6 +351,30 @@ bool fill_write(Impl& machine, const Goal& goal, Cell source, const std::filesys
   return false;
 }
 
+// テキスト読みの BOM 判定は先頭 3 バイトだけを読む。pull_stream（最大 64 KiB）を使うと、開いただけの
+// テキスト流れが予算を消費し、パイプ等でも 64 KiB まで待ってしまう。
+void pull_bom_bytes(const Impl& machine, Stream& made) {
+  if (!made.source) return;
+  while (made.bytes.size() < 3) {
+    const std::size_t total = heap_byte_budget(machine.heap.limit());
+    const std::size_t used = stream_bytes_used(machine);
+    const std::size_t room = std::numeric_limits<std::size_t>::max() - used;
+    const std::size_t spent = used + std::min(room, made.bytes.size());
+    if (spent > total) throw ResourceLimit("heap_limit");
+    const std::size_t remaining = total - spent;
+    const std::size_t need = 3 - made.bytes.size();
+    const std::size_t take = remaining >= need ? need : remaining + 1;
+    std::array<char, 3> chunk{};
+    made.source->read(chunk.data(), static_cast<std::streamsize>(take));
+    const auto got = static_cast<std::size_t>(made.source->gcount());
+    if (got == 0) return;
+    made.pulled += got;
+    made.bytes.append(chunk.data(), got);
+    if (got > remaining) throw ResourceLimit("heap_limit");
+    if (got < take) return;
+  }
+}
+
 // ファイルのテキストストリームを開いた直後に BOM を処理する。Binary と Append は読み書きせず、
 // Text + Read は既定 true で先頭 3 バイトをスキップし、Text + Write は既定 false で true 指定時のみ BOM を積む。
 void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
@@ -358,7 +382,7 @@ void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
   made.has_bom_prop = true;
   if (choice.mode == Stream::Mode::Read) {
     if (!choice.bom.value_or(true)) return;
-    while (made.bytes.size() < 3 && pull_stream(machine, made)) {}
+    pull_bom_bytes(machine, made);
     if (!made.bytes.starts_with("\xEF\xBB\xBF")) return;
     made.bom = true;
     made.bom_bytes = 3;
@@ -386,8 +410,14 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   const auto path = path_from_utf8(made.path);
   if (choice.mode == Stream::Mode::Read) {
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
-  } else if (take_alias(machine, goal, choice) || fill_write(machine, goal, source, path, made)) {
-    return;
+  } else {
+    if (take_alias(machine, goal, choice)) return;
+    // Write + bom(true) は既存ファイルを切り詰める前に 3 バイトの予算を確かめる。
+    if (choice.data == Stream::Data::Text && choice.mode == Stream::Mode::Write &&
+        choice.bom.value_or(false) && stream_byte_budget(machine) < 3) {
+      throw ResourceLimit("heap_limit");
+    }
+    if (fill_write(machine, goal, source, path, made)) return;
   }
   prepare_bom(machine, choice, made);
   // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。

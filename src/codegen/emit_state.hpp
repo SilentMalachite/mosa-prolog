@@ -1,6 +1,6 @@
 #pragma once
 
-// 翻訳器の内部。emit.cpp（単位と述語と節の選び方）、emit_head.cpp（節の変数、頭部、項の組み立て）、
+// 翻訳器の内部。emit.cpp（単位と述語）、emit_dispatch.cpp（第1引数の振り分け）、emit_head.cpp（節の変数、頭部、項の組み立て）、
 // emit_body.cpp（本体の並びと再開の状態）、emit_control.cpp（制御構文）が共有する。
 // 生成コードの名前は native_units.cpp の手書きに合わせる。
 

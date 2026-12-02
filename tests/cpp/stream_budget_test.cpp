@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -189,6 +190,36 @@ void check_reads_across_chunks(const std::filesystem::path& path) {
   }
 }
 
+// テキスト読みの BOM 判定は先頭 3 バイトだけを読み 64 KiB チャンクを先読みしないこと、および Write + bom(true) の
+// 予算不足で既存ファイルを切り詰めずに止まることを確認する。
+void check_text_open_bom_budget(const std::filesystem::path& plain_path, const std::filesystem::path& bom_path,
+                                const std::filesystem::path& fill_path, const std::filesystem::path& keep_path) {
+  write_bytes(plain_path, std::string(256 * 1024, 'a'));
+  write_bytes(bom_path, std::string{"\xEF\xBB\xBF"} + "z" + std::string(256 * 1024, 'b'));
+  write_bytes(fill_path, std::string(120000, 'x'));
+  write_bytes(keep_path, "keep");
+  auto machine = mosa::Machine::create(16384);
+  const auto opened = machine->query("open(" + path_atom(plain_path) + ", read, A), open(" + path_atom(bom_path) +
+                                     ", read, B), open(" + path_atom(plain_path) +
+                                     ", read, C), stream_property(A, bom(false)), stream_property(B, bom(true)), "
+                                     "stream_property(C, bom(false)), get_char(A, a), get_char(B, z), "
+                                     "close(A), close(B), close(C).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "three large text opens stay within budget");
+  // 予算 131,072 バイトを埋めた状態で Write + bom(true) を開き、既存ファイルが切り詰められないことを確認する。
+  const auto filled = machine->query("open(" + path_atom(fill_path) + ", append, F), tab(F, 12000).");
+  mosa_test::check(filled.kind == mosa::StopKind::Success, "fill stream reaches byte budget");
+  bool blocked = false;
+  try {
+    (void)machine->query("open(" + path_atom(keep_path) + ", write, W, [bom(true)]).");
+  } catch (const mosa::ResourceLimit&) {
+    blocked = true;
+  }
+  mosa_test::check(blocked, "write bom(true) stops when byte budget < 3");
+  std::ifstream check_in(keep_path, std::ios::binary);
+  const std::string intact{std::istreambuf_iterator<char>{check_in}, std::istreambuf_iterator<char>{}};
+  mosa_test::check(intact == "keep", "write bom(true) budget failure does not truncate existing file");
+}
+
 }  // namespace
 
 int main() {
@@ -199,5 +230,7 @@ int main() {
   check_two_streams_share(dir / "stream-budget-two.txt");
   check_first_read_stays_small(dir / "h23-first-read.txt");
   check_reads_across_chunks(dir / "h23-chunks.txt");
+  check_text_open_bom_budget(dir / "bom-budget-plain.txt", dir / "bom-budget-bom.txt", dir / "bom-budget-fill.txt",
+                             dir / "bom-budget-keep.txt");
   return mosa_test::failures();
 }
