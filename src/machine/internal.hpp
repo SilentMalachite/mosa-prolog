@@ -54,12 +54,24 @@ struct NativeCall {
   NativeProc proc = nullptr;
 };
 
+// 第1引数の高速振り分け表の1スロット（ADR 0009 の改訂）。空きスロットは key.kind == KeyKind::Any。
+struct DispatchSlot {
+  IndexKey key;
+  std::span<const std::uint32_t> states;
+};
+
+struct NativeDispatch {
+  std::vector<DispatchSlot> slots;
+  std::size_t mask = 0;
+};
+
 // Machine ごとの単位の表。番号は単位の中だけで振るので、tag の番地で単位を引く。
 struct UnitState {
   const UnitTag* tag = nullptr;
   std::vector<std::uint32_t> atoms;
   std::vector<NativeCall> calls;
   std::vector<PredKey> entries;
+  std::vector<NativeDispatch> dispatches;
 };
 
 }  // namespace mosa::rt

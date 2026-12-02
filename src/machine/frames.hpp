@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace mosa {
@@ -154,11 +155,19 @@ struct Entry {
   // 節ではない組込のやり直し。1 は atom_concat、2 は sub_atom、3 は旗、4 は current_op、
   // 5 は current_char_conversion、6 は length。
   std::uint8_t gen_kind = 0;
-  // Pick::Native のやり直しで呼ぶ生成関数。
+  // Pick::Native のやり直しで呼ぶ生成関数と、2 本の静的候補列（節の順で遅延マージする、ADR 0009 改訂）。
   rt::NativeProc native = nullptr;
+  std::span<const std::uint32_t> native_states{};
+  std::span<const std::uint32_t> native_other{};
   // Pick::Collect の収集の状態。ほかの選択点では null。
   CollectRef collect;
 };
+
+// Pick::Native の残りの候補があるか。2 本の span か、push_branch / push_soft の candidates をみる。
+[[nodiscard]] inline bool native_has_more(const Entry& entry) {
+  return (!entry.native_states.empty() || !entry.native_other.empty() || entry.next < entry.candidates.size()) &&
+         !(entry.soft_id != 0 && entry.cond_ok);
+}
 
 // Native は extras に載せない。語 1 の第 63 ビットが立った制御枠で、ヒープに関数と節の変数を持つ（ADR 0009）。
 // DebugExit はデバッガの箱の出口（ADR 0028）。trim_to が番兵の添字、soft_id が箱の番号、cont が元の継続。

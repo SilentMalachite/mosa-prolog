@@ -26,10 +26,31 @@ struct UnitState;                     // Machine ごとの単位の表。interna
 struct NativeEntry { std::string_view module; std::string_view name; std::uint16_t arity;
                      std::uint64_t fingerprint; NativeProc proc; };
 struct NativeCallee { std::string_view module; std::string_view name; std::uint16_t arity; };
-struct NativeUnit { std::string_view name; std::string_view source; const UnitTag* tag;
-                    std::span<const NativeEntry> entries;      // 添字 = interpret_clause の entry
-                    std::span<const std::string_view> atoms;    // 添字 = regs.atoms の添字
-                    std::span<const NativeCallee> calls; };     // 添字 = call_goal の number
+enum class DispatchKind : std::uint8_t { Atom, Int, Big, Float, List, Fun };
+struct DispatchSpec { DispatchKind kind; std::uint16_t arity; std::uint32_t atom_slot; std::uint64_t bits;
+                      std::span<const std::uint32_t> states; };
+struct NativeUnit {
+  std::string_view name{};
+  std::string_view source{};
+  const UnitTag* tag = nullptr;
+  std::span<const NativeEntry> entries{};      // 添字 = interpret_clause の entry
+  std::span<const std::string_view> atoms{};   // 添字 = regs.atoms の添字
+  std::span<const NativeCallee> calls{};       // 添字 = call_goal の number
+  std::span<const std::span<const DispatchSpec>> dispatches{};
+
+  constexpr NativeUnit() = default;
+  constexpr NativeUnit(std::string_view unit_name, std::string_view unit_source, const UnitTag* unit_tag,
+                       std::span<const NativeEntry> unit_entries, std::span<const std::string_view> unit_atoms,
+                       std::span<const NativeCallee> unit_calls)
+      : name(unit_name), source(unit_source), tag(unit_tag), entries(unit_entries), atoms(unit_atoms),
+        calls(unit_calls) {}
+  constexpr NativeUnit(std::string_view unit_name, std::string_view unit_source, const UnitTag* unit_tag,
+                       std::span<const NativeEntry> unit_entries, std::span<const std::string_view> unit_atoms,
+                       std::span<const NativeCallee> unit_calls,
+                       std::span<const std::span<const DispatchSpec>> unit_dispatches)
+      : name(unit_name), source(unit_source), tag(unit_tag), entries(unit_entries), atoms(unit_atoms),
+        calls(unit_calls), dispatches(unit_dispatches) {}
+};
 struct Regs { const std::uint64_t* words; const std::uint32_t* atoms; const UnitState* unit; std::size_t cut; };
 
 inline constexpr std::size_t kFrameHead = 4;    // ゴール枠の頭。引数は frame + 4 + i
@@ -139,7 +160,9 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
 [[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, NativeProc proc, std::uint32_t state, std::size_t cut,
                                          std::uint64_t cont, std::span<const Cell> vars);
 void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                      std::span<const std::uint32_t> states);  // cut = regs.cut
+                      std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
+[[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
+                                                             std::uint32_t table, Cell first);
 void cut_to(Machine::Impl& machine, std::size_t barrier);
 // cut_to が setup_call_cleanup/3 の後始末を外して積んだか。積んだら生成コードは続きを次の歩みへ回す（ADR 0016）。
 [[nodiscard]] bool cleanup_pending(const Machine::Impl& machine);

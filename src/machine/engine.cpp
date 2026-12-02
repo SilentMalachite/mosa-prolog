@@ -30,7 +30,7 @@ bool has_more(const Impl& machine) {
       return true;
     }
     // 生成コードの *-> の else も、条件が成功していれば解ではない（ElseGoal と同じ）。
-    if (entry.pick == Pick::Native && entry.next < entry.candidates.size() && !(entry.soft_id != 0 && entry.cond_ok)) {
+    if (entry.pick == Pick::Native && native_has_more(entry)) {
       return true;
     }
     if (entry.pick == Pick::ElseGoal && !(entry.soft_id != 0 && entry.cond_ok)) return true;

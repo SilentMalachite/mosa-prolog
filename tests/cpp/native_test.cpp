@@ -8,12 +8,18 @@
 #include "native_units.hpp"
 
 #include "machine/internal.hpp"
+#include "mosa/bigint.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/writer.hpp"
 
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -347,6 +353,148 @@ void check_bundled_library() {
         "a later machine sees the same bundled list");
 }
 
+// 複数の Machine でアトム番号がずれても、UnitState::dispatches から全種別のキーが引け、未知キーで空を返すこと。
+void verify_dispatch_machine(Machine& machine, const mosa::rt::UnitTag& tag, const mosa::BigInt& big,
+                             const mosa::BigInt& unknown_big) {
+  auto& impl = mosa::engine_impl(machine);
+  const mosa::rt::Regs regs = mosa::rt::regs(impl, tag);
+  const auto expect_one = [&](mosa::Cell cell, std::uint32_t clause, std::string_view label) {
+    const auto states = mosa::rt::lookup_dispatch(impl, regs, 0, cell);
+    check(states.size() == 1 && states.front() == mosa::rt::state_of(clause, 0), label);
+  };
+  const auto expect_empty = [&](mosa::Cell cell, std::string_view label) {
+    check(mosa::rt::lookup_dispatch(impl, regs, 0, cell).empty(), label);
+  };
+  expect_one(impl.heap.atom(impl.atoms.intern("alpha")), 1, "dispatch atom");
+  expect_one(impl.heap.integer(42), 2, "dispatch small int");
+  const auto int_min = impl.heap.integer(std::numeric_limits<std::int64_t>::min());
+  check(int_min.tag() == mosa::Tag::IntBox, "int64 min uses IntBox");
+  expect_one(int_min, 3, "dispatch int box");
+  expect_one(impl.heap.big(big), 4, "dispatch big");
+  expect_one(impl.heap.floating(0.0), 5, "dispatch +0.0");
+  expect_one(impl.heap.floating(-0.0), 6, "dispatch -0.0");
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  expect_one(impl.heap.floating(qnan), 7, "dispatch +NaN");
+  expect_one(impl.heap.floating(-qnan), 7, "dispatch -NaN");
+  expect_one(impl.heap.list(impl.heap.fresh_ref(), impl.heap.fresh_ref()), 8, "dispatch list");
+  const std::array<mosa::Cell, 2> pair_args{impl.heap.fresh_ref(), impl.heap.fresh_ref()};
+  expect_one(impl.heap.structure(impl.atoms.intern("pair"), pair_args), 9, "dispatch functor");
+  expect_empty(impl.heap.atom(impl.atoms.intern("unknown_atom")), "dispatch unknown atom");
+  expect_empty(impl.heap.integer(99), "dispatch unknown small int");
+  expect_empty(impl.heap.integer(std::numeric_limits<std::int64_t>::max()), "dispatch unknown int box");
+  expect_empty(impl.heap.big(unknown_big), "dispatch unknown big");
+  expect_empty(impl.heap.floating(1.5), "dispatch unknown float");
+  const std::array<mosa::Cell, 3> wrong_arity{pair_args[0], pair_args[1], impl.heap.fresh_ref()};
+  expect_empty(impl.heap.structure(impl.atoms.intern("pair"), wrong_arity), "dispatch wrong arity");
+  expect_empty(impl.heap.structure(impl.atoms.intern("other"), pair_args), "dispatch unknown functor");
+  expect_empty(impl.heap.fresh_ref(), "dispatch unbound ref");
+  check(mosa::rt::lookup_dispatch(impl, regs, 1, impl.heap.integer(42)).empty(), "dispatch out-of-range table");
+}
+
+constinit mosa::rt::UnitTag kDispatchTag{};
+
+void dispatch_lookup_multi_machine() {
+  using mosa::rt::DispatchKind;
+  using mosa::rt::DispatchSpec;
+  const mosa::BigInt big = mosa::BigInt::from_words(std::array<std::uint64_t, 2>{0, std::uint64_t{1} << 36}, false);
+  const mosa::BigInt unknown_big = mosa::BigInt::from_words(std::array<std::uint64_t, 2>{1, std::uint64_t{1} << 36}, false);
+  const auto big_words = big.words();
+  const std::uint64_t big_hash = mosa::big_key(big.negative(), big_words);
+  static constexpr std::array<std::string_view, 2> kAtoms{"alpha", "pair"};
+  static constexpr std::array<std::uint32_t, 9> kStates{
+      mosa::rt::state_of(1, 0), mosa::rt::state_of(2, 0), mosa::rt::state_of(3, 0),
+      mosa::rt::state_of(4, 0), mosa::rt::state_of(5, 0), mosa::rt::state_of(6, 0),
+      mosa::rt::state_of(7, 0), mosa::rt::state_of(8, 0), mosa::rt::state_of(9, 0)};
+  const std::array<DispatchSpec, 9> specs{
+      DispatchSpec{DispatchKind::Atom, 0, 0, 0, std::span{kStates}.subspan(0, 1)},
+      DispatchSpec{DispatchKind::Int, 0, 0, 42, std::span{kStates}.subspan(1, 1)},
+      DispatchSpec{DispatchKind::Int, 0, 0, std::bit_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::min()),
+                   std::span{kStates}.subspan(2, 1)},
+      DispatchSpec{DispatchKind::Big, 0, 0, big_hash, std::span{kStates}.subspan(3, 1)},
+      DispatchSpec{DispatchKind::Float, 0, 0, std::bit_cast<std::uint64_t>(0.0), std::span{kStates}.subspan(4, 1)},
+      DispatchSpec{DispatchKind::Float, 0, 0, std::bit_cast<std::uint64_t>(-0.0), std::span{kStates}.subspan(5, 1)},
+      DispatchSpec{DispatchKind::Float, 0, 0, std::bit_cast<std::uint64_t>(-std::numeric_limits<double>::quiet_NaN()),
+                   std::span{kStates}.subspan(6, 1)},
+      DispatchSpec{DispatchKind::List, 0, 0, 0, std::span{kStates}.subspan(7, 1)},
+      DispatchSpec{DispatchKind::Fun, 2, 1, 0, std::span{kStates}.subspan(8, 1)}};
+  const std::array<std::span<const DispatchSpec>, 1> tables{specs};
+  const mosa::rt::NativeUnit unit{"dispatch_multi", "", &kDispatchTag, {}, kAtoms, {}, tables};
+  auto first = Machine::create();
+  check(mosa::rt::install_unit(*first, unit), "install dispatch unit in first machine");
+  verify_dispatch_machine(*first, kDispatchTag, big, unknown_big);
+  auto second = Machine::create();
+  for (int i = 0; i < 50; ++i) (void)second->atoms().intern("shift_" + std::to_string(i));
+  check(mosa::rt::install_unit(*second, unit), "install dispatch unit in shifted machine");
+  check(first->atoms().intern("alpha") != second->atoms().intern("alpha"), "atom ids shifted in second machine");
+  verify_dispatch_machine(*second, kDispatchTag, big, unknown_big);
+}
+
+constinit mosa::rt::UnitTag kMergeTag{};
+std::size_t g_merge_hits = 0;
+
+void merge_p_2(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+  ++g_merge_hits;
+  const mosa::rt::Regs r = mosa::rt::regs(m, kMergeTag);
+  static constexpr std::array<std::uint32_t, 2> kKeyed{mosa::rt::state_of(1, 0), mosa::rt::state_of(3, 0)};
+  static constexpr std::array<std::uint32_t, 2> kOther{mosa::rt::state_of(2, 0), mosa::rt::state_of(4, 0)};
+  switch (state) {
+    case mosa::rt::kCall:
+      mosa::rt::push_alternative(m, r, frame, &merge_p_2, kKeyed, kOther);
+      return mosa::rt::fail(m);
+    case mosa::rt::state_of(1, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 1);
+    case mosa::rt::state_of(2, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 2);
+    case mosa::rt::state_of(3, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 3);
+    case mosa::rt::state_of(4, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 4);
+    default: return mosa::rt::fail(m);
+  }
+}
+
+std::unique_ptr<Machine> make_merge_machine(std::string_view source) {
+  const std::vector<NativeEntry> entries{entry_of(source, "merge_p", 2, &merge_p_2)};
+  auto machine = Machine::create();
+  const mosa::rt::NativeUnit unit{"merge_unit", source, &kMergeTag, entries, {}, {}};
+  check(mosa::rt::install_unit(*machine, unit), "install merge_unit");
+  return machine;
+}
+
+// 2 本の span [1,3] と [2,4] を遅延マージし、再 consult で detach_native した後も残りの節 2,3,4 が正しく返ること。
+void lazy_merge_and_detach(const std::filesystem::path& dir) {
+  constexpr std::string_view kSource = "merge_p(a, 1).\nmerge_p(_, 2).\nmerge_p(a, 3).\nmerge_p(_, 4).\n";
+  auto direct = make_merge_machine(kSource);
+  const auto hits_before = g_merge_hits;
+  auto s1 = direct->query("merge_p(a, X).");
+  check(s1.kind == mosa::StopKind::Success && s1.more && mosa::format_answer(*direct, s1) == "X = 1", "merge 1");
+  auto s2 = direct->next();
+  check(s2.kind == mosa::StopKind::Success && s2.more && mosa::format_answer(*direct, s2) == "X = 2", "merge 2");
+  auto s3 = direct->next();
+  check(s3.kind == mosa::StopKind::Success && s3.more && mosa::format_answer(*direct, s3) == "X = 3", "merge 3");
+  auto s4 = direct->next();
+  check(s4.kind == mosa::StopKind::Success && !s4.more && mosa::format_answer(*direct, s4) == "X = 4", "merge 4 det");
+  check(direct->next().kind == mosa::StopKind::Failure, "merge next after 4 fails");
+  check(g_merge_hits > hits_before, "merge_p ran natively");
+  const auto file = dir / "merge_replace.pl";
+  const auto dir_file = dir / "merge_dir.pl";
+  check(write_text(file, "merge_p(_, replaced).\n"), "write merge_replace.pl");
+  check(write_text(dir_file, ":- consult(" + prolog_path(file) + "), true.\n"), "write merge_dir.pl");
+  auto detached = make_merge_machine(kSource);
+  auto d1 = detached->query("merge_p(a, X).");
+  check(d1.kind == mosa::StopKind::Success && d1.more && mosa::format_answer(*detached, d1) == "X = 1", "detach 1");
+  check(detached->consult(mosa::utf8_from_path(dir_file)), "reconsult detaches merge_p");
+  auto& impl = mosa::engine_impl(*detached);
+  const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("merge_p"), 2});
+  check(pred != nullptr && pred->native == nullptr, "merge_p detached after consult");
+  auto d2 = detached->next();
+  check(d2.kind == mosa::StopKind::Success && d2.more && mosa::format_answer(*detached, d2) == "X = 2", "detach 2");
+  auto d3 = detached->next();
+  check(d3.kind == mosa::StopKind::Success && d3.more && mosa::format_answer(*detached, d3) == "X = 3", "detach 3");
+  auto d4 = detached->next();
+  check(d4.kind == mosa::StopKind::Success && !d4.more && mosa::format_answer(*detached, d4) == "X = 4", "detach 4");
+  check(detached->next().kind == mosa::StopKind::Failure, "detach next after 4 fails");
+  auto after = detached->query("merge_p(a, X).");
+  check(after.kind == mosa::StopKind::Success && !after.more && mosa::format_answer(*detached, after) == "X = replaced",
+        "reconsulted definition active on next query");
+}
+
 int main() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -365,5 +513,7 @@ int main() {
   check_embedded_first();
   check_loaded_unit();
   check_bundled_library();
+  dispatch_lookup_multi_machine();
+  lazy_merge_and_detach(dir);
   return mosa_test::failures() == 0 ? 0 : 1;
 }

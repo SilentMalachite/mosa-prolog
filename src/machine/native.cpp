@@ -12,9 +12,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -66,6 +68,64 @@ PredKey key_of(Impl& machine, std::string_view module, std::string_view name, st
   return PredKey{machine.atoms.intern(module), machine.atoms.intern(name), arity};
 }
 
+// NaN のビット表現を index.cpp の float_bits と同じ quiet_NaN に揃える（-0.0 と 0.0 は区別する）。
+std::uint64_t canonical_float_bits(std::uint64_t bits) {
+  const double value = std::bit_cast<double>(bits);
+  if (std::isnan(value)) return std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN());
+  return bits;
+}
+
+IndexKey spec_key(const rt::UnitState& state, const rt::DispatchSpec& spec) {
+  IndexKey key;
+  switch (spec.kind) {
+    case rt::DispatchKind::Atom:
+      if (spec.atom_slot >= state.atoms.size()) return key;
+      key.kind = KeyKind::Atom;
+      key.value = state.atoms[spec.atom_slot];
+      return key;
+    case rt::DispatchKind::Int:
+      key.kind = KeyKind::Int;
+      key.value = spec.bits;
+      return key;
+    case rt::DispatchKind::Big:
+      key.kind = KeyKind::Big;
+      key.value = spec.bits;
+      return key;
+    case rt::DispatchKind::Float:
+      key.kind = KeyKind::Float;
+      key.value = canonical_float_bits(spec.bits);
+      return key;
+    case rt::DispatchKind::List:
+      key.kind = KeyKind::List;
+      return key;
+    case rt::DispatchKind::Fun:
+      if (spec.atom_slot >= state.atoms.size()) return key;
+      key.kind = KeyKind::Fun;
+      key.value = state.atoms[spec.atom_slot];
+      key.arity = spec.arity;
+      return key;
+  }
+  return key;
+}
+
+// 負荷率 0.5 以下の 2 のべき乗オープンアドレス表を単位登録時に 1 度だけ作る。
+rt::NativeDispatch build_dispatch(const rt::UnitState& state, std::span<const rt::DispatchSpec> specs) {
+  rt::NativeDispatch table;
+  const std::size_t cap = std::bit_ceil(std::max<std::size_t>(16, specs.size() * 2));
+  table.slots.resize(cap);
+  table.mask = cap - 1;
+  for (const rt::DispatchSpec& spec : specs) {
+    const IndexKey key = spec_key(state, spec);
+    if (key.kind == KeyKind::Any) continue;
+    std::size_t pos = IndexKeyHash{}(key) & table.mask;
+    while (table.slots[pos].key.kind != KeyKind::Any && !(table.slots[pos].key == key)) {
+      pos = (pos + 1) & table.mask;
+    }
+    table.slots[pos] = rt::DispatchSlot{key, spec.states};
+  }
+  return table;
+}
+
 // 番号は単位の中だけで振る。鍵はこの Machine のアトムで作り直す。
 rt::UnitState build_unit(Impl& machine, const rt::NativeUnit& unit) {
   rt::UnitState state;
@@ -77,6 +137,9 @@ rt::UnitState build_unit(Impl& machine, const rt::NativeUnit& unit) {
   }
   for (const rt::NativeEntry& entry : unit.entries) {
     state.entries.push_back(key_of(machine, entry.module, entry.name, entry.arity));
+  }
+  for (const std::span<const rt::DispatchSpec> specs : unit.dispatches) {
+    state.dispatches.push_back(build_dispatch(state, specs));
   }
   return state;
 }
@@ -154,12 +217,25 @@ std::uint64_t* writable(Impl& machine, std::size_t at) {
   return const_cast<std::uint64_t*>(machine.heap.data()) + at;
 }
 
+std::optional<std::uint32_t> next_native_state(const Entry& entry) {
+  if (!entry.native_states.empty() || !entry.native_other.empty()) {
+    if (entry.native_other.empty()) return entry.native_states.front();
+    if (entry.native_states.empty()) return entry.native_other.front();
+    return std::min(entry.native_states.front(), entry.native_other.front());
+  }
+  if (entry.next < entry.candidates.size()) return static_cast<std::uint32_t>(entry.candidates[entry.next]);
+  return std::nullopt;
+}
+
 // proc の述語の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
 // push_soft の枠は節の中の選言で、枠は継続枠（語 1 に kNativeBit）、状態は節の頭ではない。
-bool clause_alternative(const Impl& machine, const Entry& entry, rt::NativeProc proc) {
-  if (entry.pick != Pick::Native || entry.native != proc || entry.next >= entry.candidates.size()) return false;
-  if ((machine.heap.word_at(entry.redo_goal + 1) & rt::kNativeBit) != 0) return false;
-  return (entry.candidates[entry.next] & 0xFFFFU) == 0;
+std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, rt::NativeProc proc) {
+  if (entry.pick != Pick::Native || entry.native != proc) return std::nullopt;
+  const auto next = next_native_state(entry);
+  if (!next) return std::nullopt;
+  if ((machine.heap.word_at(entry.redo_goal + 1) & rt::kNativeBit) != 0) return std::nullopt;
+  if ((*next & 0xFFFFU) != 0) return std::nullopt;
+  return *next;
 }
 
 // stack の、述語 predicate の残りの節の選択点を、次に試す節からの節の走査として log に記録する（scan_reaches）。
@@ -169,9 +245,10 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
   const std::size_t before = log.size();
   for (std::size_t index = 0; index < stack.size(); ++index) {
     Entry& entry = stack[index];
-    if (!clause_alternative(machine, entry, predicate.native)) continue;
+    const auto next_state = clause_alternative(machine, entry, predicate.native);
+    if (!next_state) continue;
     // 状態の上位 16 ビットが 1 から数えた節の番号（rt::state_of）。
-    const std::size_t number = entry.candidates[entry.next] >> 16U;
+    const std::size_t number = *next_state >> 16U;
     if (number == 0 || number > predicate.native_ids.size()) continue;
     entry.pred_module = predicate.module;
     entry.pred_name = predicate.name;
@@ -377,6 +454,20 @@ void interpret_clause(Machine::Impl& machine, const Regs& regs, std::uint32_t en
     return;
   }
   enter_clause(machine, *predicate, *position, frame, regs.cut);
+}
+
+std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs, std::uint32_t table,
+                                               Cell first) {
+  if (regs.unit == nullptr || table >= regs.unit->dispatches.size()) return {};
+  const NativeDispatch& dispatch = regs.unit->dispatches[table];
+  if (dispatch.slots.empty()) return {};
+  const IndexKey key = first_key(machine, first);
+  std::size_t pos = IndexKeyHash{}(key) & dispatch.mask;
+  while (dispatch.slots[pos].key.kind != KeyKind::Any) {
+    if (dispatch.slots[pos].key == key) return dispatch.slots[pos].states;
+    pos = (pos + 1) & dispatch.mask;
+  }
+  return {};
 }
 
 }  // namespace rt
