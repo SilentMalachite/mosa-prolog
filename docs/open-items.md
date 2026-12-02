@@ -44,9 +44,10 @@ All items below currently run on **default A**.
   on/off, mode, and `leash/1` (keeping spy points).
 - **Parser & writer**: Invalid UTF-8 bytes in external atoms print by code value as valid UTF-8;
   `max_depth` prints `...` for deep cycles and `_` within depth.
-- **`mosac` & tools**: Linear `if`-chain first-argument dispatch; clauses with >2^20 resume
-  frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel jobs fixed at
-  4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,333).
+- **`mosac` & tools**: Flat open-addressing first-argument dispatch (>=8 keys) with lazy keyless
+  merge; clauses with >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build
+  cache; CTest parallel jobs fixed at 4 across all presets; `test/1` counted in ISO conformance
+  suite (denominator 2,334).
 
 ## Known limits
 
@@ -76,8 +77,8 @@ All items below currently run on **default A**.
 ### `mosac` and `mosatest`
 
 - **Codegen limits**: Clauses with >64 nested C++ levels, >65,535 resume points, or >2^20
-  frame cells run as IR. Linear first-argument dispatch slows down on late keys; Japanese
-  predicate names over ~227 characters can hit MSVC's 2,048-character identifier limit.
+  frame cells run as IR. Japanese predicate names over ~227 characters can hit MSVC's
+  2,048-character identifier limit.
 - **Goal-form loads in `mosac`**: Plain-path files in goal loads or untaken `:- if` branches are
   not bundled (read from CWD at runtime); unqualified calls to goal-loaded libraries emit
   undefined-call warnings.

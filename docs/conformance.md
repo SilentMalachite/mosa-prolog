@@ -1,7 +1,7 @@
 このファイルは自動生成である。手で編集しない。
-分母: 2333
-合格数: 2295
-合格率: 98.4
+分母: 2334
+合格数: 2317
+合格率: 99.3
 不合格:
 control/catch_3/tests.lgt lgt_catch_3_13 true(Assertion) existence_error(procedure,ignore/1)
 control/soft_cut_2_3/tests.lgt lgt_soft_cut_2_3_22 true(Deterministic==false) existence_error(procedure,:: /2)
@@ -19,27 +19,6 @@ predicates/stream_property_2/tests.lgt sics_stream_property_2_03 error(domain_er
 syntax/directives/multifile_1/tests.lgt multifile_1_single true fail
 syntax/directives/multifile_1/tests.lgt multifile_1_conjunction true fail
 syntax/directives/multifile_1/tests.lgt multifile_1_list true fail
-unicode/builtins/tests.lgt lgt_unicode_current_prolog_flag_2_02 true(valid(Encoding)) fail
-unicode/builtins/tests.lgt lgt_unicode_get_char_2_03 true(Char==a) fail
-unicode/builtins/tests.lgt lgt_unicode_open_4_01 true domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_open_4_02 true domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_open_4_03 true domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_open_4_04 true(Byte==239) domain_error(stream_option,bom(true))
-unicode/builtins/tests.lgt lgt_unicode_open_4_05 true(Byte==97) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_open_4_06 true(Byte==97) domain_error(stream_option,bom(true))
-unicode/builtins/tests.lgt lgt_unicode_open_4_07 true(Byte1-Byte2==97-98) domain_error(stream_option,bom(false))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_01 true(Encoding-BOM=='UTF-8'-false) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_02 true(Encoding-BOM=='UTF-8'-false) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_03 true(Encoding-BOM=='UTF-8'-true) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_04 true(Encoding=='UTF-8') domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_05 true(BOM==false) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_06 true(Encoding-BOM=='UTF-8'-true) domain_error(stream_option,encoding('UTF-8'))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_07 true fail
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_08 true domain_error(stream_property,bom(_))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_09 true fail
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_10 true domain_error(stream_property,bom(_))
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_11 true fail
-unicode/builtins/tests.lgt lgt_unicode_stream_property_2_12 true domain_error(stream_property,bom(_))
 unicode/escape_sequences/tests.lgt lgt_unicode_escape_sequence_full_05 true(Assertion) fail
 別欄:
 control/throw_1 lgt_throw_1_03
@@ -295,7 +274,6 @@ unbounded lgt_unbounded_plus_02
 unbounded lgt_unbounded_plus_03
 unbounded lgt_unbounded_succ_01
 unbounded lgt_unbounded_succ_02
-unicode/builtins lgt_unicode_format_2_01
 unicode/directives/encoding_1 3
 unicode/encodings 49
 ライブラリ欄の分母: 605
