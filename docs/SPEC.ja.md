@@ -62,7 +62,7 @@ C++20 で実装する ISO/IEC 13211-1 準拠 Prolog 処理系 **Mosa Prolog**（
 - **エラー体系（7.12）**: `error(Formal, Context)` とすべての ISO 標準 Formal 項。
 - **算術（第 9 章）**: 任意精度整数（`bounded = false`、ADR 0025）、IEEE 754 倍精度浮動小数点数、すべての ISO・Cor.2 算術関数。
 - **組込述語（第 8 章）**: ISO 標準の組込述語一式（第 7 節）。
-- **フラグ（7.11）**: ISO 標準フラグ（`bounded`, `max_integer`, `min_integer`, `integer_rounding_function`, `char_conversion`, `debug`, `max_arity`, `unknown`, `double_quotes`）に加え、`encoding`（`utf8`）、`version`、`version_data`、`dialect`（`mosa`）、`iso`（`true`）、`japanese_punctuation`、`message_language`、`invalid_utf8`、`trace_gc`、`argv`。
+- **フラグ（7.11）**: ISO 標準フラグ（`bounded`, `max_integer`, `min_integer`, `integer_rounding_function`, `char_conversion`, `debug`, `max_arity`, `unknown`, `double_quotes`）に加え、`encoding`（`'UTF-8'`）、`version`、`version_data`、`dialect`（`mosa`）、`iso`（`true`）、`japanese_punctuation`、`message_language`、`invalid_utf8`、`trace_gc`、`argv`。
 - **ディレクティブ（7.4.2）**: `dynamic/1`、`discontiguous/1`、`multifile/1`、`op/3`、`char_conversion/2`、`initialization/1`、`set_prolog_flag/2`、`include/1`、`ensure_loaded/1`。
 
 ### 文法規則（DCG）
@@ -141,7 +141,7 @@ SWI-Prolog 互換の条件付きコンパイル（ADR 0027）を、`mosa`・`mos
 
 ### 入出力と表示幅
 
-- テキストストリームの既定文字コードは `utf8` です。不正な UTF-8 バイト列は `representation_error(character)` を送出します（`invalid_utf8` が `replace` なら U+FFFD に置換）。
+- テキストストリームの既定は `encoding('UTF-8')`（入力では `'UTF-8'`・`utf8`・`'utf-8'` を受理）であり、ファイルのテキストストリームは `open/4` の `bom(true/false)` に対応します（既定は read が `true`、write が `false`、append と binary は読み書きしません）。不正な UTF-8 バイト列は `representation_error(character)` を送出します（`invalid_utf8` が `replace` なら U+FFFD に置換）。
 - Windows では `src/platform/console.cpp` が UTF-8 コンソール入出力（`SetConsoleCP(65001)`、`ReadConsoleW`）と標準ストリームのバイナリモードを設定し、改行や `0x1A` の扱いを POSIX と揃えます。ファイルパスは `std::filesystem::path` で Unicode パスに対応します。
 - `syntax_error` は行番号とコードポイント単位の列番号を報告します。`format/2,3` の桁揃え（`~t~|`, `~+`）は東アジア文字幅（`W`/`F` を幅 2）を考慮します。
 

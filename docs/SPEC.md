@@ -60,7 +60,7 @@ The core follows **ISO/IEC 13211-1:1995** with Cor.1 (2007), Cor.2 (2012), and C
 - **Errors (7.12)**: `error(Formal, Context)` covering all ISO Formal error terms.
 - **Arithmetic (Ch. 9)**: arbitrary-precision integers (`bounded = false`, ADR 0025), IEEE 754 double floats, and all ISO/Cor.2 evaluable functors.
 - **Built-ins (Ch. 8)**: full ISO built-in set (see Section 7).
-- **Flags (7.11)**: ISO flags (`bounded`, `max_integer`, `min_integer`, `integer_rounding_function`, `char_conversion`, `debug`, `max_arity`, `unknown`, `double_quotes`) plus `encoding` (`utf8`), `version`, `version_data`, `dialect` (`mosa`), `iso` (`true`), `japanese_punctuation`, `message_language`, `invalid_utf8`, `trace_gc`, and `argv`.
+- **Flags (7.11)**: ISO flags (`bounded`, `max_integer`, `min_integer`, `integer_rounding_function`, `char_conversion`, `debug`, `max_arity`, `unknown`, `double_quotes`) plus `encoding` (`'UTF-8'`), `version`, `version_data`, `dialect` (`mosa`), `iso` (`true`), `japanese_punctuation`, `message_language`, `invalid_utf8`, `trace_gc`, and `argv`.
 - **Directives (7.4.2)**: `dynamic/1`, `discontiguous/1`, `multifile/1`, `op/3`, `char_conversion/2`, `initialization/1`, `set_prolog_flag/2`, `include/1`, `ensure_loaded/1`.
 
 ### Grammar rules (DCGs)
@@ -139,7 +139,7 @@ When `true`, the lexer maps the following full-width characters to ASCII equival
 
 ### I/O and display width
 
-- Text streams default to `encoding(utf8)`. Invalid UTF-8 raises `representation_error(character)` (or substitutes U+FFFD when `invalid_utf8` is `replace`).
+- Text streams default to `encoding('UTF-8')` (accepting `'UTF-8'`, `utf8`, and `'utf-8'` as input), and text file streams support `open/4` `bom(true/false)` (default `true` on read, `false` on write; ignored on append and binary). Invalid UTF-8 raises `representation_error(character)` (or substitutes U+FFFD when `invalid_utf8` is `replace`).
 - On Windows, `src/platform/console.cpp` configures UTF-8 console I/O (`SetConsoleCP(65001)`, `ReadConsoleW`) and binary mode on standard streams so line endings and `0x1A` match POSIX. File paths use `std::filesystem::path` with full Unicode support.
 - `syntax_error` reports line and code-point column numbers. `format/2,3` tab stops (`~t~|`, `~+`) account for East Asian display width (`W`/`F` = width 2).
 

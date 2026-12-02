@@ -25,3 +25,17 @@ mosa.hpp にストリーム操作を足す案。公開 API は create、consult�
 この ADR の承認後に、ストリームのコードを書いてよい。
 ファイルはバイナリで開く。consult は既に ios::binary である。nl は 0x0A を 1 バイト書く。
 with_output_to/2 のゴールは今の文脈で走る。モジュールの包みはフェーズ4まで足さない。
+
+## 改訂（2026-12-02、持ち主の決定 A）
+
+背景: Logtalk の Unicode スイートは `encoding('UTF-8')`、ファイルテキストストリームの `bom(true/false)`、バイナリストリームでの `encoding/1`・`bom/1` 不在を検査する。
+`encoding(utf8)` の報告と `bom/1` 非対応では該当テストがスキップまたは不合格になった。
+
+決定: 既定の報告名を `'UTF-8'` とし、入力では `'UTF-8'`・`utf8`・`'utf-8'` を受理する。
+ファイルのテキストストリームは `bom/1` オプションと性質を持ち（`open/4` の既定は read が `true`、write が `false`、append は読み書きしない）、先頭 BOM 3 バイト直後を位置 0 とする。
+バイナリストリームは `encoding/1` と `bom/1` を持たず、BOM を読み書きしない。
+
+捨てた案: `encoding(utf8)` を維持する案、バイナリ・標準・メモリストリームにも `bom/1` を持たせる案、`bom(false)` のファイルでも `read/1` 時に先頭 BOM を飛ばす案。
+
+影響: `Stream` に `has_bom_prop`・`bom`・`bom_bytes` を追加し、`reset_at_end` と `set_stream_position` の開始点を `bom_bytes` とする。
+標準・メモリストリームと `consult/1` は従来どおり先頭 U+FEFF のみスキップし、`stream_property/2` はバイナリで `encoding/1`・`bom/1`、標準・メモリで `bom/1` を返さない。
