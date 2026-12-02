@@ -379,6 +379,51 @@ void comment_backslash() {
   check(!line_ends_in_backslash(result.header), "no header line ends in a backslash");
 }
 
+// 8 キー未満の述語は直列 if のまま kKeyN にキー固有節だけを入れ、first_of で kOther と遅延マージする。
+// kOther が空のときは {} を渡し未使用変数を出さない。
+void small_dispatch_merges_other() {
+  const EmitResult with_other = emit_user("sm(a, 1).\nsm(X, 2) :- X = c.\nsm(b, 3).\nsm(_, 4).\nsm(a, 5).\n");
+  check(with_other.translated == 1 && with_other.interpreted == 0, "small_dispatch translated == 1");
+  check(has(with_other.source, "kKey0{rt::state_of(1, 0), rt::state_of(5, 0)}"), "kKey0 has only keyed clauses");
+  check(has(with_other.source, "kKey1{rt::state_of(3, 0)}"), "kKey1 has only keyed clause");
+  check(has(with_other.source, "kOther{rt::state_of(2, 0), rt::state_of(4, 0)}"), "kOther has keyless clauses");
+  check(has(with_other.source, ", kKey0, kOther)"), "kKey0 passes kOther");
+  check(has(with_other.source, ", kKey1, kOther)"), "kKey1 passes kOther");
+  check(!has(with_other.source, "rt::lookup_dispatch"), "under 8 keys does not emit lookup_dispatch");
+  const EmitResult no_other = emit_user("no_other(a).\nno_other(b).\n");
+  check(no_other.translated == 1 && !has(no_other.source, "kOther"), "no kOther when keyless is empty");
+  check(has(no_other.source, ", kKey0, {})"), "empty other passes {}");
+}
+
+// 8 キー以上の述語は kKeyStates と DispatchSpec 表を出し、rt::lookup_dispatch で引いて kOther と遅延マージする。
+void table_dispatch_emitted() {
+  const EmitResult result = emit_user(
+      "td(k0, 0).\ntd(k1, 1).\ntd(k2, 2).\ntd(10, 3).\ntd(-9223372036854775808, 4).\n"
+      "td(1267650600228229401496703205376, 5).\ntd(0.0, 6).\ntd(-0.0, 7).\n"
+      "td([_|_], 8).\ntd(f(_), 9).\ntd(_, fallback).\n");
+  check(result.translated == 1 && result.interpreted == 0, "table_dispatch translated == 1");
+  check(has(result.source, "kKeyStates{"), "table dispatch emits kKeyStates");
+  check(has(result.source, "rt::DispatchSpec"), "table dispatch emits DispatchSpec");
+  check(has(result.source, "kDispatches"), "table dispatch emits kDispatches");
+  check(has(result.source, "rt::lookup_dispatch(m, r, 0, first), kOther)"), "table dispatch calls lookup_dispatch");
+  check(!has(result.source, "kKey0"), "table dispatch does not emit kKey0");
+  check(!has_double_underscore(result.source), "table dispatch has no double underscore");
+}
+
+// 100 個の変数第1引数節と 4,000 個のアトム事実が混在しても、2 次膨張せず 4 MiB 未満に収まること。
+void keyless_no_quadratic_bloat() {
+  std::string source;
+  source.reserve(90000);
+  for (int i = 0; i < 100; ++i) source += "mix(_, " + std::to_string(i) + ").\n";
+  for (int i = 0; i < 4000; ++i) source += "mix(a" + std::to_string(i) + ", " + std::to_string(100 + i) + ").\n";
+  const EmitResult result = emit_user(source);
+  check(result.translated == 1 && result.interpreted == 0, "keyless_no_quadratic_bloat translated == 1");
+  check(result.source.size() < std::size_t{4} * 1024 * 1024,
+        "source size under 4 MiB (got " + std::to_string(result.source.size()) + ")");
+  check(has(result.source, "rt::lookup_dispatch("), "keyless_no_quadratic_bloat uses table dispatch");
+  check(has(result.source, "kOther{"), "keyless_no_quadratic_bloat emits kOther once");
+}
+
 }  // namespace
 
 int main() {
@@ -407,5 +452,8 @@ int main() {
   long_entry_text();
   signed_zero_keys();
   comment_backslash();
+  small_dispatch_merges_other();
+  table_dispatch_emitted();
+  keyless_no_quadratic_bloat();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

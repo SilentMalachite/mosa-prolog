@@ -32,10 +32,14 @@ struct CalleeRef {
 struct UnitTables {
   std::vector<std::uint32_t> atoms;
   std::vector<CalleeRef> calls;
+  std::vector<std::string> dispatches;
 
   [[nodiscard]] std::size_t atom(std::uint32_t id);
   [[nodiscard]] std::size_t call(std::uint32_t module, std::string_view name, std::uint16_t arity);
 };
+
+// 第1引数の異なる鍵がこれ以上の述語は、直列 if ではなく UnitState::dispatches で引く（ADR 0009 改訂）。
+inline constexpr std::size_t kDispatchTableMinKeys = 8;
 
 // 節の変数（スロット）ごとの状態。値は生成コードの局所変数 v<スロット> に入る。
 struct SlotState {
@@ -192,6 +196,9 @@ void walk_term(const IrTerm& root, Visit&& visit) {
     for (auto it = term->args.rbegin(); it != term->args.rend(); ++it) pending.emplace_back(&*it, depth + 1);
   }
 }
+
+// emit_dispatch.cpp。状態 0（第1引数による節の振り分け）を出す。
+[[nodiscard]] std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc);
 
 // emit_head.cpp。body_counts[slot] は本体に出る回数。
 void plan_slots(const Clause& clause, const std::vector<int>& body_counts, ClauseEmit& emit);

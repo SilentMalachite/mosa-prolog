@@ -328,3 +328,11 @@ add_test(NAME diff_conformance COMMAND ${CMAKE_COMMAND}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
 set_tests_properties(diff_conformance PROPERTIES ENVIRONMENT "${mosatest_bench_env}" LABELS diff RESOURCE_LOCK "agreement;suite_scratch"
   TIMEOUT 3000)
+
+# ADR 0009 改訂。2,000 個のキーを持つ静的述語の先頭キーと末尾キーの呼び出し時間が O(1) 比に収まること。
+add_test(NAME mosac_dispatch_scale COMMAND ${CMAKE_COMMAND}
+  -DMOSAC=$<TARGET_FILE:mosac> -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/mosac_dispatch_scale
+  "-DCXX=${mosac_build_cxx}" "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}" -DMOSA_LIB=${CMAKE_SOURCE_DIR}/lib
+  -P ${CMAKE_SOURCE_DIR}/tests/mosac/dispatch_scale_test.cmake)
+set_tests_properties(mosac_dispatch_scale PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "MOSA_WERROR=1" TIMEOUT 600
+  ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${mosac_cmake_dir}")

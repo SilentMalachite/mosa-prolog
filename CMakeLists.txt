@@ -195,6 +195,7 @@ target_sources(mosa_lib PRIVATE
 # mosac の翻訳器（計画 Task 4）。Machine の IR を読むので libmosa の中に置く。
 target_sources(mosa_lib PRIVATE
   src/codegen/emit.cpp
+  src/codegen/emit_dispatch.cpp
   src/codegen/emit_head.cpp
   src/codegen/emit_body.cpp
   src/codegen/emit_control.cpp

@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -27,12 +26,18 @@ namespace {
 constexpr std::string_view kHelpers = R"(using Run = void (*)(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, std::uint32_t state);
 
 // 候補の残りを選択点に積んでから先頭の節に入る。push_alternative はこの時点のヒープとトレイルの高さを
-// 取るので、節の束縛より先に呼ぶ（enter_user と同じ順）。
+// 取るので、節の束縛より先に呼ぶ（enter_user と同じ順）。2 本の span は節の番号の昇順で遅延マージする。
 void first_of(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, rt::NativeProc proc, Run run,
-              std::span<const std::uint32_t> states) {
-  if (states.empty()) return rt::fail(m);
-  if (states.size() > 1) rt::push_alternative(m, r, frame, proc, states.subspan(1));
-  run(m, r, frame, states.front());
+              std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {}) {
+  if (states.empty() && other.empty()) return rt::fail(m);
+  const bool from_states = other.empty() || (!states.empty() && states.front() <= other.front());
+  const std::uint32_t first = from_states ? states.front() : other.front();
+  const auto next_states = from_states ? states.subspan(1) : states;
+  const auto next_other = from_states ? other : other.subspan(1);
+  if (!next_states.empty() || !next_other.empty()) {
+    rt::push_alternative(m, r, frame, proc, next_states, next_other);
+  }
+  run(m, r, frame, first);
 }
 
 // 第1引数の選び方は key_selects（index.cpp）と同じ。NaN どうしは等しく、0.0 と -0.0 は別の鍵（iso-notes 7.2.2）。
@@ -67,11 +72,6 @@ std::string comment_safe(std::string_view text) {
 }
 
 namespace {
-
-bool same_float_value(double left, double right) {
-  if (std::isnan(left) || std::isnan(right)) return std::isnan(left) && std::isnan(right);
-  return std::bit_cast<std::uint64_t>(left) == std::bit_cast<std::uint64_t>(right);
-}
 
 std::size_t node_count(const IrTerm& term) {
   std::size_t count = 0;
@@ -149,90 +149,6 @@ std::size_t scratch_limit(const Impl& machine, std::uint32_t module) {
     }
   }
   return std::max(std::size_t{1} << 14, nodes * 4 + 64);
-}
-
-bool any_key(KeyKind kind) { return kind == KeyKind::Any || kind == KeyKind::Var || kind == KeyKind::None; }
-
-bool same_key(const Clause& left, const Clause& right) {
-  if (left.key != right.key) return false;
-  switch (left.key) {
-    case KeyKind::Atom: return left.key_atom == right.key_atom;
-    case KeyKind::Int:
-    case KeyKind::Big: return left.key_int == right.key_int;
-    case KeyKind::Float: return same_float_value(left.key_float, right.key_float);
-    case KeyKind::Fun: return left.key_atom == right.key_atom && left.key_arity == right.key_arity;
-    default: return true;
-  }
-}
-
-// key_selects（index.cpp）の鍵の等しさと同じ判定を、第1引数のセル first に対して書く。
-std::string key_test(UnitTables& tables, const Clause& clause) {
-  const auto atom = [&] { return "r.atoms[" + std::to_string(tables.atom(clause.key_atom)) + "]"; };
-  switch (clause.key) {
-    case KeyKind::Atom: return "first.raw() == rt::atom_cell(" + atom() + ").raw()";
-    case KeyKind::Int:
-      if (is_small_int(clause.key_int)) return "first.raw() == rt::small_int(" + int_literal(clause.key_int) + ").raw()";
-      return "first.tag() == Tag::IntBox && *rt::cell_words(first) == std::uint64_t{" +
-             hex64(std::bit_cast<std::uint64_t>(clause.key_int)) + "}";
-    // Big の鍵は値でなく big_key の指紋（ADR 0025）。key_selects と同じく鍵の違う節を飛ばすだけで、合うかは頭部が決める。
-    // 指紋は dispatch_text が first_big_key に 1 度だけ求める（最終レビューの Minor 6）。Big でない first では 0 になり、
-    // 指紋が 0 の Big の鍵と取り違えないよう、ここでもタグを先に見る。
-    case KeyKind::Big:
-      return "first.tag() == Tag::Big && first_big_key == std::uint64_t{" +
-             hex64(std::bit_cast<std::uint64_t>(clause.key_int)) + "}";
-    case KeyKind::Float: return "first.tag() == Tag::Float && same_float(first, " + float_literal(clause.key_float) + ")";
-    case KeyKind::List: return "first.tag() == Tag::Lis";
-    default:
-      return "first.tag() == Tag::Str && rt::functor_word(first) == mosa::pack_functor(" + atom() + ", " +
-             std::to_string(clause.key_arity) + ")";
-  }
-}
-
-std::string states_array(std::string_view name, const std::vector<std::uint32_t>& clauses) {
-  std::string items;
-  for (const std::uint32_t clause : clauses) items += (items.empty() ? "" : ", ") + state_text(clause, 0);
-  return "  static constexpr std::array<std::uint32_t, " + std::to_string(clauses.size()) + "> " + std::string{name} +
-         "{" + items + "};\n";
-}
-
-// 状態 0。第1引数が未束縛なら全部の節、束縛済みなら鍵の合う節と鍵の無い節（enter_user と key_selects と同じ）。
-std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc) {
-  const auto& clauses = predicate.clauses;
-  std::vector<std::uint32_t> all;
-  std::vector<std::uint32_t> other;
-  for (std::uint32_t index = 0; index < clauses.size(); ++index) {
-    all.push_back(index + 1);
-    if (any_key(clauses[index].key)) other.push_back(index + 1);
-  }
-  const std::string call = "first_of(m, r, frame, &" + proc + ", &" + proc + "_run, ";
-  std::string out = "void " + proc + "_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {\n";
-  out += states_array("kAll", all);
-  if (predicate.arity == 0 || wraps_first(predicate)) return out + "  return " + call + "kAll);\n}\n\n";
-  std::string tests;
-  std::vector<std::size_t> leaders;
-  bool big_leader = false;
-  for (std::size_t index = 0; index < clauses.size(); ++index) {
-    if (any_key(clauses[index].key)) continue;
-    bool fresh = true;
-    for (const std::size_t leader : leaders) fresh = fresh && !same_key(clauses[leader], clauses[index]);
-    if (!fresh) continue;
-    std::vector<std::uint32_t> chosen;
-    for (std::uint32_t member = 0; member < clauses.size(); ++member) {
-      if (any_key(clauses[member].key) || same_key(clauses[member], clauses[index])) chosen.push_back(member + 1);
-    }
-    const std::string name = "kKey" + std::to_string(leaders.size());
-    out += states_array(name, chosen);
-    tests += "  if (" + key_test(tables, clauses[index]) + ") return " + call + name + ");\n";
-    leaders.push_back(index);
-    big_leader = big_leader || clauses[index].key == KeyKind::Big;
-  }
-  out += states_array("kOther", other);
-  out += "  const Cell first = rt::deref(rt::arg(r, frame, 0));\n";
-  out += "  if (rt::unbound(first)) return " + call + "kAll);\n";
-  // Big の鍵の枝が無い述語に書くと、使わない変数の警告になる。
-  if (big_leader) out += "  const std::uint64_t first_big_key = first.tag() == Tag::Big ? rt::big_key_of(first) : 0;\n";
-  out += tests;
-  return out + "  return " + call + "kOther);\n}\n\n";
 }
 
 std::string run_text(const std::string& proc, const std::vector<std::pair<std::uint32_t, std::string>>& cases) {
@@ -403,6 +319,17 @@ std::string table_text(std::string_view type, std::string_view name, std::size_t
 }
 
 // 長い名前の配列は表より前に置く。pool には述語の行（emit_predicate）の名前がもう入っている。
+std::string dispatch_tables(const UnitTables& tables) {
+  std::string out;
+  std::string items;
+  for (std::size_t index = 0; index < tables.dispatches.size(); ++index) {
+    out += "namespace d" + std::to_string(index) + " {\n" + tables.dispatches[index] + "}  // namespace d" +
+           std::to_string(index) + "\n";
+    items += "    d" + std::to_string(index) + "::kSpecs,\n";
+  }
+  return out + table_text("std::span<const rt::DispatchSpec>", "kDispatches", tables.dispatches.size(), items);
+}
+
 std::string unit_tables(const Impl& machine, const UnitTables& tables, TextPool& pool) {
   std::string atoms;
   for (const std::uint32_t atom : tables.atoms) atoms += "    " + pool.view(machine.atoms.name(atom)) + ",\n";
@@ -414,7 +341,7 @@ std::string unit_tables(const Impl& machine, const UnitTables& tables, TextPool&
   }
   return pool_text(pool) + "constinit rt::UnitTag kUnit{};\n" +
          table_text("std::string_view", "kAtoms", tables.atoms.size(), atoms) +
-         table_text("rt::NativeCallee", "kCalls", tables.calls.size(), calls) + "\n";
+         table_text("rt::NativeCallee", "kCalls", tables.calls.size(), calls) + dispatch_tables(tables) + "\n";
 }
 
 std::string banner(const Impl& machine, std::uint32_t module, std::string_view unit_name) {
@@ -440,7 +367,8 @@ std::string source_text(const Impl& machine, std::uint32_t module, std::string_v
   out += text.helpers + "}  // namespace\n\n" + text.procs + "namespace {\n\n";
   out += table_text("rt::NativeEntry", "kEntries", text.entry_count, text.entries) + "\n}  // namespace\n\n";
   out += "mosa::rt::NativeUnit unit(std::string_view source) {\n";
-  out += "  return mosa::rt::NativeUnit{" + string_literal(unit_name) + ", source, &kUnit, kEntries, kAtoms, kCalls};\n}\n\n";
+  out += "  return mosa::rt::NativeUnit{" + string_literal(unit_name) +
+         ", source, &kUnit, kEntries, kAtoms, kCalls, kDispatches};\n}\n\n";
   return out + "}  // namespace " + space + "\n";
 }
 

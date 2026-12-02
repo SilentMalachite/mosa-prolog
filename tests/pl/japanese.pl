@@ -265,3 +265,28 @@ test(ja_file_bom_roundtrip, (
   read(R, T),
   close(R),
   T == '東京'), true).
+
+% ADR 0009 改訂。日本語アトムと日本語複合項を含む 10 個の異なる第1引数キーと変数節を交互に並べた述語。
+案内(東京, 都心).
+案内(_, 汎用1).
+案内(京都, 古都).
+案内(駅(新宿), 乗り換え).
+案内(大阪, 商都).
+案内(_, 汎用2).
+案内(札幌, 雪国).
+案内(食べ物(寿司), 和食).
+案内(福岡, 博多).
+案内(東京, 首都).
+案内(乗り物(新幹線), 特急).
+案内(_, 汎用3).
+案内(名古屋, 中京).
+案内(場所(富士山, 静岡), 名山).
+test(ja_dispatch_key_multi, 案内(東京, V), solutions([V = 都心, V = 汎用1, V = 汎用2, V = 首都, V = 汎用3])).
+test(ja_dispatch_key_compound_early, 案内(駅(新宿), V), solutions([V = 汎用1, V = 乗り換え, V = 汎用2, V = 汎用3])).
+test(ja_dispatch_key_late_atom, 案内(名古屋, V), solutions([V = 汎用1, V = 汎用2, V = 汎用3, V = 中京])).
+test(ja_dispatch_key_compound_late, 案内(場所(富士山, 静岡), V), solutions([V = 汎用1, V = 汎用2, V = 汎用3, V = 名山])).
+test(ja_dispatch_key_compound_mismatch, 案内(駅(渋谷), V), solutions([V = 汎用1, V = 汎用2, V = 汎用3])).
+test(ja_dispatch_unbound, findall(V, 案内(_, V), L),
+     solutions([L = [都心, 汎用1, 古都, 乗り換え, 商都, 汎用2, 雪国, 和食, 博多, 首都, 特急, 汎用3, 中京, 名山]])).
+test(ja_dispatch_fallback_atom, 案内(未知, V), solutions([V = 汎用1, V = 汎用2, V = 汎用3])).
+test(ja_dispatch_fallback_num, 案内(999, V), solutions([V = 汎用1, V = 汎用2, V = 汎用3])).
