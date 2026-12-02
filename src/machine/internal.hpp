@@ -572,6 +572,11 @@ struct BuiltinPi {
 [[nodiscard]] Cell formal_permission(Impl& machine, std::string_view action, std::string_view type,
                                      Cell culprit);
 
+// encoding に指定できる UTF-8 表記の 3 通りを判定する。
+[[nodiscard]] inline bool is_utf8_encoding(std::string_view text) {
+  return text == "UTF-8" || text == "utf8" || text == "utf-8";
+}
+
 }
 
 // 組込述語の入口と、組込が共に使う誤りの項・リスト・字面の手助け。internal.hpp の 800 行の上限のために分けた。

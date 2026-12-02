@@ -35,11 +35,11 @@ bool atom_is(const Heap& heap, Cell cell, std::string_view name) {
   return cell.tag() == Tag::Atom && atom_text(heap, cell) == name;
 }
 
-// 読み込み元は既に UTF-8。lgt_io の utf8_name と同じ三つだけ捨て、latin1 などは未知のまま失敗させる。
+// 読み込み元は既に UTF-8。is_utf8_encoding の三つだけ捨て、latin1 などは未知のまま失敗させる。
 bool dropped_utf8_encoding(const Heap& heap, Cell inner) {
   if (!functor_is(heap, inner, "encoding", 1)) return false;
-  const Cell name = heap.arg(inner, 0);
-  return atom_is(heap, name, "utf8") || atom_is(heap, name, "UTF-8") || atom_is(heap, name, "utf-8");
+  const Cell name = heap.deref(heap.arg(inner, 0));
+  return name.tag() == Tag::Atom && is_utf8_encoding(atom_text(heap, name));
 }
 
 bool dropped_directive(const Heap& heap, Cell term) {

@@ -7,7 +7,7 @@ test(all_std, stream_property(S, P), solutions([
   (S = '$stream'(0), P = eof_action(reset)),
   (S = '$stream'(0), P = reposition(false)),
   (S = '$stream'(0), P = type(text)),
-  (S = '$stream'(0), P = encoding(utf8)),
+  (S = '$stream'(0), P = encoding('UTF-8')),
   (S = '$stream'(1), P = mode(append)),
   (S = '$stream'(1), P = output),
   (S = '$stream'(1), P = alias(user_output)),
@@ -15,7 +15,7 @@ test(all_std, stream_property(S, P), solutions([
   (S = '$stream'(1), P = eof_action(eof_code)),
   (S = '$stream'(1), P = reposition(false)),
   (S = '$stream'(1), P = type(text)),
-  (S = '$stream'(1), P = encoding(utf8)),
+  (S = '$stream'(1), P = encoding('UTF-8')),
   (S = '$stream'(2), P = mode(append)),
   (S = '$stream'(2), P = output),
   (S = '$stream'(2), P = alias(user_error)),
@@ -23,7 +23,7 @@ test(all_std, stream_property(S, P), solutions([
   (S = '$stream'(2), P = eof_action(eof_code)),
   (S = '$stream'(2), P = reposition(false)),
   (S = '$stream'(2), P = type(text)),
-  (S = '$stream'(2), P = encoding(utf8))
+  (S = '$stream'(2), P = encoding('UTF-8'))
 ])).
 test(input_alias, current_input(user_input), true).
 test(input_term, current_input(S), solutions([S = '$stream'(0)])).
@@ -109,3 +109,13 @@ test(pos_start, (open_string(ab, S), stream_property(S, position(stream_position
 test(pos_after, (open_string(ab, S), get_char(S, _), stream_property(S, position(stream_position(1, 1, 2)))), true).
 test(pos_nl, (open_string([10], S), get_char(S, _), stream_property(S, position(stream_position(1, 2, 1)))), true).
 test(mem_no_alias, (open_string(a, S), stream_property(S, alias(_))), fail).
+test(prop_encoding_utf8_atom_fail, stream_property(user_input, encoding(utf8)), fail).
+test(prop_encoding_utf8_dash_fail, stream_property(user_input, encoding('utf-8')), fail).
+test(prop_encoding_text_upper, (open_string(a, S), stream_property(S, encoding('UTF-8')), close(S)), true).
+test(prop_binary_no_encoding, (
+  open('tests/tmp/prop_bin_enc.bin', write, W, [type(binary)]),
+  \+ stream_property(W, encoding(_)), close(W),
+  open('tests/tmp/prop_bin_enc.bin', read, R, [type(binary)]),
+  \+ stream_property(R, encoding(_)), close(R),
+  open('tests/tmp/prop_bin_enc.bin', append, A, [type(binary)]),
+  \+ stream_property(A, encoding(_)), close(A)), true).

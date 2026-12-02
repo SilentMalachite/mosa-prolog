@@ -34,6 +34,15 @@ test(open_eof_bad, open(a, read, S, [eof_action(drop)]), error(domain_error(stre
 test(open_two_alias, open(a, read, S, [alias(aa), alias(bb)]), error(domain_error(stream_option, alias(bb)))).
 test(open_missing, open('/no/such/mosa-open-file', read, S), error(existence_error(source_sink, '/no/such/mosa-open-file'))).
 test(open_utf8_missing, open('/no/such/mosa-open-file', read, S, [encoding(utf8)]), error(existence_error(source_sink, '/no/such/mosa-open-file'))).
+test(open_encoding_upper_missing, open('/no/such/mosa-open-file', read, S, [encoding('UTF-8')]), error(existence_error(source_sink, '/no/such/mosa-open-file'))).
+test(open_encoding_dash_missing, open('/no/such/mosa-open-file', read, S, [encoding('utf-8')]), error(existence_error(source_sink, '/no/such/mosa-open-file'))).
+test(open_encoding_int, open(a, read, S, [encoding(1)]), error(type_error(atom, 1))).
+test(open_encoding_three_forms, (
+  open('tests/tmp/enc_forms.txt', write, W1, [encoding('UTF-8')]), close(W1),
+  open('tests/tmp/enc_forms.txt', write, W2, [encoding(utf8)]), close(W2),
+  open('tests/tmp/enc_forms.txt', write, W3, [encoding('utf-8')]), close(W3),
+  open('tests/tmp/enc_forms.txt', read, R, [encoding('utf-8')]),
+  stream_property(R, encoding(E)), close(R), E == 'UTF-8'), true).
 test(open_alias_after_missing, open('/no/such/mosa-open-file', read, S, [alias(user_input)]), error(existence_error(source_sink, '/no/such/mosa-open-file'))).
 test(open_alias_user_input, open('/no/such/mosa-open-file', write, S, [alias(user_input)]), error(permission_error(open, source_sink, alias(user_input)))).
 % 開けなかった open は、閉じた流れが持つ別名を消さない。その別名の誤りは existence_error のまま。

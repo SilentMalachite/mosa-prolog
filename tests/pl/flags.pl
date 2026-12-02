@@ -5,7 +5,12 @@ test(flag_min_integer, (current_prolog_flag(min_integer, X), Y is -9223372036854
 test(flag_max_arity, current_prolog_flag(max_arity, 1024), true).
 test(flag_double_quotes, current_prolog_flag(double_quotes, codes), true).
 test(flag_unknown, current_prolog_flag(unknown, error), true).
-test(flag_encoding, current_prolog_flag(encoding, utf8), true).
+test(flag_encoding, current_prolog_flag(encoding, 'UTF-8'), true).
+test(flag_encoding_set_upper, set_prolog_flag(encoding, 'UTF-8'), error(permission_error(modify, flag, encoding))).
+test(flag_encoding_set_plain, set_prolog_flag(encoding, utf8), error(permission_error(modify, flag, encoding))).
+test(flag_encoding_set_dash, set_prolog_flag(encoding, 'utf-8'), error(permission_error(modify, flag, encoding))).
+test(flag_encoding_set_latin1, set_prolog_flag(encoding, latin1), error(domain_error(flag_value, encoding+latin1))).
+test(flag_encoding_set_int, set_prolog_flag(encoding, 1), error(domain_error(flag_value, encoding+1))).
 test(flag_ja_punct, current_prolog_flag(japanese_punctuation, false), true).
 test(flag_float_overflow, current_prolog_flag(float_overflow, error), true).
 test(flag_float_zero_div, current_prolog_flag(float_zero_div, error), true).

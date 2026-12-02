@@ -122,6 +122,7 @@ bool has_prop(const Stream& stream, int prop) {
   // 閉じた流れは collect が除く。開いていればモードで一つだけ持つ。
   if (prop == Input) return stream.mode == Stream::Mode::Read;
   if (prop == Output) return stream.mode == Stream::Mode::Write || stream.mode == Stream::Mode::Append;
+  if (prop == Encoding) return stream.data == Stream::Data::Text;
   return true;
 }
 
@@ -136,7 +137,7 @@ Cell prop_cell(Impl& machine, Stream& stream, int prop) {
     case Eof: return atom_arg(machine, "eof_action", eof_name(stream.eof_action));
     case Reposition: return atom_arg(machine, "reposition", stream.reposition ? "true" : "false");
     case Type: return atom_arg(machine, "type", stream.data == Stream::Data::Text ? "text" : "binary");
-    case Encoding: return atom_arg(machine, "encoding", "utf8");
+    case Encoding: return atom_arg(machine, "encoding", "UTF-8");
     default: break;
   }
   const std::array<Cell, 3> args{machine.heap.integer(static_cast<std::int64_t>(stream.char_no)),
@@ -193,7 +194,7 @@ bool value_ok(const Impl& machine, int prop, Cell arg) {
     case Eof: return atom_in(machine, arg, "error", "eof_code", "reset");
     case Reposition: return atom_in(machine, arg, "true", "false");
     case Type: return atom_in(machine, arg, "text", "binary");
-    case Encoding: return atom_in(machine, arg, "utf8");
+    case Encoding: return atom_in(machine, arg, "UTF-8", "utf8", "utf-8");
     case Position: return position_shape(machine, arg);
     default: return false;
   }

@@ -244,7 +244,7 @@ bool set_atom_option(OpenChoice& choice, std::string_view name, std::string_view
   else if (name == "eof_action" && text == "error") choice.eof = Stream::EofAction::Error;
   else if (name == "eof_action" && text == "eof_code") choice.eof = Stream::EofAction::EofCode;
   else if (name == "eof_action" && text == "reset") choice.eof = Stream::EofAction::Reset;
-  else if (name == "encoding" && text == "utf8") return true;
+  else if (name == "encoding" && is_utf8_encoding(text)) return true;
   else return false;
   return true;
 }

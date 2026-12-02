@@ -243,8 +243,6 @@ bool byte_contents(const Heap& heap, Cell cell, std::string& out) {
   return true;
 }
 
-bool utf8_name(std::string_view text) { return text == "utf8" || text == "UTF-8" || text == "utf-8"; }
-
 bool take_opt(const Heap& heap, Cell item, IoOpt& opt) {
   item = heap.deref(item);
   if (item.tag() != Tag::Str || heap.functor_arity(item) != 1) return false;
@@ -277,7 +275,7 @@ bool take_opt(const Heap& heap, Cell item, IoOpt& opt) {
     return true;
   }
   if (name == "alias") return true;
-  return name == "encoding" && utf8_name(text);
+  return name == "encoding" && is_utf8_encoding(text);
 }
 
 bool read_options(const Heap& heap, Cell list, IoOpt& opt) {

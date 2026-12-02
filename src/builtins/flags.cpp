@@ -99,7 +99,7 @@ Cell flag_value(Impl& machine, std::size_t index) {
       if (machine.quotes == DoubleQuotes::Atom) return atom_named(machine, "atom");
       return atom_named(machine, "codes");
     case 6: return atom_named(machine, machine.unknown_fail ? "fail" : "error");
-    case 7: return atom_named(machine, "utf8");
+    case 7: return atom_named(machine, "UTF-8");
     case 8: return atom_named(machine, machine.japanese_punct ? "true" : "false");
     case 12: return atom_named(machine, machine.char_conv.enabled ? "on" : "off");
     case 13: return atom_named(machine, machine.utf8_replace ? "replace" : "error");
@@ -148,7 +148,7 @@ bool flag_accepts(Cell value, const Impl& machine, std::size_t index) {
       const auto text = machine.atoms.name(atom_id(value));
       return text == "error" || text == "fail";
     }
-    case 7: return same_atom(machine, value, "utf8");
+    case 7: return value.tag() == Tag::Atom && is_utf8_encoding(machine.atoms.name(atom_id(value)));
     case 8: return same_atom(machine, value, "true") || same_atom(machine, value, "false");
     case 12: return same_atom(machine, value, "on") || same_atom(machine, value, "off");
     case 13: return same_atom(machine, value, "error") || same_atom(machine, value, "replace");
