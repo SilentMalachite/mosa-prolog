@@ -31,3 +31,10 @@ Task 3 は計画の Task 3 の **Interfaces** の宣言を書く。これはそ�
 決めた後の直し。上の各節を 3 行に収めるため分けた（レビュー R-L24）。
 後に（レビュー H-13）: meta_predicate の `^` の引数は `rt::qualify_caret` で限定する。`meta_argument` と同じく先頭の `^` の鎖の内側のゴールを包むので、bagof/3 と setof/3 はその鎖を外せる。ほかのメタ引数の生成コードは変わらない。
 後に（レビュー H-27）: プログラムの単位は位置から `mosa_gen::u<k>` と `u<k>.cpp` と名付ける。`m<マングルした名前>` はキーワード（`utable`）、入口のファイル（`ain`）、大文字小文字だけ違う名前、長すぎるファイル名を作ったからである。`mosa_gen::m<マングルした名前>` を保つのは翻訳済みの同梱ライブラリの単位だけである（ADR 0030）。
+
+## 改訂（2026-12-02、レビュー N-07、持ち主の選択 1）
+
+背景: `mosac` の `dispatch_text` は `key_test` の直列 `if` 鎖（呼び出しごと O(K)）を出し、各 `kKeyN` 配列に鍵の無い節を重ねて入れていたため鍵付き節と鍵無し節が混在すると生成コードが `O(C^2)` に膨らみ、`push_alternative` も非決定呼び出しごとに `IdList` を確保して候補を写していた。
+決定: 第1引数の異なる鍵が 8 個以上の静的述語は `kKeyStates` 配列と `rt::DispatchSpec` 列を `NativeUnit::dispatches` に登録し、`build_unit` が単位ごとに 1 回だけ `UnitState::dispatches` に 2 のべき乗オープンアドレス表を作って `first_key` と `IndexKeyHash` で引く。8 キー未満は `kKeyN` にキー固有節だけを入れ、`push_alternative` は `candidates` を確保せず 2 本の静的 span（`native_states` と `native_other`）を持って `first_of` と `redo_native` が節順で遅延マージする（`push_branch` / `push_soft` は従来の `candidates` を維持）。
+捨てた案: 直列 `if` 鎖のままにする案や生成 C++ 内に二分探索を出す案（キーごとの呼び出し費用や生成コード増が残る）、および `push_alternative` 内で毎回マージ済み配列を確保する案。
+影響: 第1引数の振り分けは期待 O(1)・コード量 O(C) になり、アトム番号がずれた複数の `Machine` でも表を共有できる。`NativeUnit` に 6 引数・7 引数コンストラクタを置いて互換を保ち、`clause_alternative` / `hold_alternatives`（H-05）と `native_has_more` は 2 本の span の両方をみる。
