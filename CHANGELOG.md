@@ -5,6 +5,20 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
+## 0.5.2 (2026-12-03)
+
+Maintenance release adding UTF-8 BOM support, canonical `'UTF-8'` encoding reporting, and constant-time first-argument dispatch in `mosac`.
+
+### Added
+
+- **`open/4` and `stream_property/2` `bom(true/false)`**: Text file streams now support `bom(true/false)` ([Chapter 14](docs/manual/en/14-reference.md)). `read` defaults to `true` (auto-detecting and skipping a leading 3-byte UTF-8 BOM, placing position 0 immediately after it), `write` defaults to `false` (writing a BOM only when `bom(true)` is requested), and `append` / `type(binary)` never read or write a BOM. BOM detection reads at most 3 bytes on `open/3,4`, preserving lazy file reading and heap-budget safety.
+
+### Changed
+
+- **Canonical `'UTF-8'` encoding reporting**: `current_prolog_flag(encoding, 'UTF-8')` and `stream_property(S, encoding('UTF-8'))` now report `'UTF-8'` instead of `utf8`, while input options accept `'UTF-8'`, `utf8`, and `'utf-8'`. Binary streams (`type(binary)`) no longer report `encoding/1` or `bom/1`. ISO conformance improved from `2295/2333 (98.4%)` to `2317/2334 (99.3%)` with 0 failures in Logtalk's Unicode built-ins suite.
+- **Strict file BOM handling in `read_term/2,3`**: File text streams handle BOM at `open/3,4` rather than skipping U+FEFF in the lexer, so `bom(false)` on BOM-prefixed files and duplicate BOMs raise `syntax_error(illegal_character)`.
+- **Constant-time first-argument dispatch in `mosac`**: Static predicates with 8 or more distinct first-argument keys now use per-unit open-addressing hash tables for expected O(1) dispatch instead of linear `if` chains, and non-deterministic native calls lazily merge keyed and keyless clause spans without per-call heap allocation or quadratic code duplication.
+
 ## 0.5.1 (2026-11-24)
 
 Maintenance release focused on stability, memory safety, ISO compliance, and test-runner strictness.
