@@ -38,6 +38,23 @@ X = こんにちは.
 ?- halt.
 ```
 
+`mosac` で Prolog ファイルを単体の実行ファイルにコンパイルできます（日本語の変数は `_変数` のように下線で始めます）。
+
+```prolog
+% hello.pl
+:- initialization(main, main).
+挨拶(_名前) :- write('こんにちは、'), write(_名前), write('！'), nl.
+main :- 挨拶(世界).
+```
+
+```console
+$ mosac build hello.pl -o hello
+$ ./hello
+こんにちは、世界！
+```
+
+生成された実行ファイルは `mosa` や C++ コンパイラなしで単体動作します。
+
 ## ソースからビルドする
 
 Git、CMake 3.25 以上、Ninja（macOS・Linux）、および C++20 コンパイラ（Apple Clang 17、GCC 13 以上、Clang 17 以上、または MSVC 2022 v17.8 以上）が必要です。
@@ -61,6 +78,8 @@ OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` の
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
+- [ベンチマーク](docs/bench.ja.md) — `nrev` でインタプリタ比 26.6 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
+- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,319/7,319）
 
 ## ライセンス
 

@@ -36,6 +36,22 @@ X = hello.
 ?- halt.
 ```
 
+Compile a Prolog file into a standalone executable with `mosac`:
+
+```prolog
+% hello.pl
+:- initialization(main, main).
+main :- write('Hello from mosac!'), nl.
+```
+
+```console
+$ mosac build hello.pl -o hello
+$ ./hello
+Hello from mosac!
+```
+
+The resulting executable runs standalone without `mosa` or a C++ compiler.
+
 ## Build from source
 
 Requires Git, CMake 3.25+, Ninja (macOS/Linux), and a C++20 compiler (Apple Clang 17, GCC 13+, Clang 17+, or MSVC 2022 v17.8+).
@@ -59,6 +75,8 @@ Use `macos-clang`, `linux-gcc`, `linux-clang`, or `windows-msvc` for your OS. Ex
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (26.6× speedup on `nrev`) and GC memory stability
+- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,319/7,319)
 
 ## License
 
