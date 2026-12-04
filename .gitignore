@@ -4,3 +4,6 @@
 !/tests/tmp/README.md
 .DS_Store
 .mosac-cache/
+/bug_issue.md
+/review-*.md
+/*-review.md
