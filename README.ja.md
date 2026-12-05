@@ -73,6 +73,22 @@ ctest --preset macos-clang
 
 OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` のいずれかを指定してください。実行ファイルは `build/`（Windows では `build/Release/`）に出力されます。
 
+## パフォーマンス
+
+Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.2` と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
+
+| ベンチマーク | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
+| --- | ---: | ---: | ---: |
+| `nrev` | 142 | 145 | 3117 |
+| `queens` | 432 | 137 | 2410 |
+| `zebra` | 716 | 237 | 1854 |
+| `tak` | 280 | 75 | 1380 |
+| `deriv` | 122 | 90 | 924 |
+| `crypt` | 319 | 88 | 1225 |
+| `bigint` | 2161 | 71 | 2173 |
+
+`mosac` は起動が速く（`nrev` `N=1` で 6 ms 対 26 ms）、決定的なリスト反転（`nrev`）では `swipl -O` と互角である一方、探索・整数再帰では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
+
 ## ドキュメント
 
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス

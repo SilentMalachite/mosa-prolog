@@ -70,6 +70,22 @@ ctest --preset macos-clang
 
 Use `macos-clang`, `linux-gcc`, `linux-clang`, or `windows-msvc` for your OS. Executables are written to `build/` (`build/Release/` on Windows).
 
+## Performance
+
+Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2.1, Apple Clang 21.0.0, Release), comparing `mosa 0.5.2` with `SWI-Prolog 11.0.1` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).
+
+| Benchmark | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
+| --- | ---: | ---: | ---: |
+| `nrev` | 142 | 145 | 3117 |
+| `queens` | 432 | 137 | 2410 |
+| `zebra` | 716 | 237 | 1854 |
+| `tak` | 280 | 75 | 1380 |
+| `deriv` | 122 | 90 | 924 |
+| `crypt` | 319 | 88 | 1225 |
+| `bigint` | 2161 | 71 | 2173 |
+
+`mosac` starts quickly (`6 ms` vs. `26 ms` for `swipl -O` on `nrev` `N=1`) and matches `swipl -O` on deterministic list reversal (`nrev`), while WAM-based `swipl -O` is faster on backtracking/integer-heavy benchmarks and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
+
 ## Documentation
 
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
