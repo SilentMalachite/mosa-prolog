@@ -30,6 +30,50 @@ for run in nrev:20000 queens:80 zebra:120 tak:100 deriv:30000 crypt:300 bigint:1
 done
 ```
 
+## Comparison with SWI-Prolog
+
+- **Environment:** Apple M1 Max, macOS 27.2.1 (arm64), Apple clang version 21.0.0 (clang-2100.4.1.1)
+- **Versions:** `mosa 0.5.2` / `SWI-Prolog version 11.0.1 for arm64-darwin` (`swipl -q -O`)
+- **Protocol:** Warmup 1 + median of 5 full-process runs (wall-clock ms). SWI-Prolog was run with its optimization flag (`-O`). `mosac` timings measure the pre-built Release binary and exclude compilation time.
+
+| Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nrev` | 20000 | 142 | 145 | 3117 | 1.0× |
+| `queens` | 80 | 432 | 137 | 2410 | 0.3× |
+| `zebra` | 120 | 716 | 237 | 1854 | 0.3× |
+| `tak` | 100 | 280 | 75 | 1380 | 0.3× |
+| `deriv` | 30000 | 122 | 90 | 924 | 0.7× |
+| `crypt` | 300 | 319 | 88 | 1225 | 0.3× |
+| `bigint` | 12 | 2161 | 71 | 2173 | 0.0× |
+| `nrev` (startup + `check`) | 1 | 6 | 26 | 7 | 4.5× |
+
+- **Reading the numbers:** Pre-built `mosac` binaries start in 6 ms (4.5× faster than `swipl -O` on `nrev` with `N=1`), match `swipl -O` on deterministic list reversal (`nrev`: 142 ms vs. 145 ms), and stay close on symbolic differentiation (`deriv`: 0.7×).
+- On backtracking search (`queens`, `zebra`, `crypt`) and deep integer recursion (`tak`), WAM-based `swipl -O` is roughly 3–4× faster (`0.3×`).
+- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 71 ms vs. 2161 ms gap.
+
+### Reproduce
+
+```sh
+./tools/bench_compare.sh
+```
+
+## First-argument hash dispatch scaling (`mosac`, v0.5.2)
+
+Measured with `tests/mosac/dispatch_scale_test.cmake`: a static 2,000-fact predicate (`f(k0, 0)` through `f(k1999, 1999)`) called 300,000 times for the first key (`k0`) and 300,000 times for the last key (`k1999`), timed internally via `statistics(walltime, _)` on Apple M1 Max (Release).
+
+| Version | Dispatch mechanism | First key `k0` (ms) | Last key `k1999` (ms) | Ratio (`k1999` / `k0`) |
+| --- | --- | ---: | ---: | ---: |
+| `v0.5.1` | Linear `if` chain | 97 | 682 | 7.0× |
+| `v0.5.2` | Open-addressing hash table | 152 | 143 | 0.9× |
+
+- Replacing the linear `if` chain with an open-addressing first-argument hash table eliminates the 7.0× positional penalty between `k0` and `k1999` (`0.9×`, O(1) lookup).
+
+### Reproduce
+
+```sh
+ctest --preset macos-clang -R '^mosac_dispatch_scale$' -V
+```
+
 ## Memory in long-running loops
 
 Measured on Apple M1 Max (Release, default 4 GiB heap limit) at `N`, `10N`, and `100N` iterations to verify GC stability. In all runs, heap capacity remained at 8 MiB and RSS plateaued rather than growing with `N`.
