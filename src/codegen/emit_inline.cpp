@@ -36,6 +36,25 @@ std::string_view compare_cpp_op(std::string_view op) {
   return ">=";
 }
 
+bool compare_holds(std::string_view op, std::int64_t lhs, std::int64_t rhs) {
+  if (op == "Eq") return lhs == rhs;
+  if (op == "Ne") return lhs != rhs;
+  if (op == "Lt") return lhs < rhs;
+  if (op == "Le") return lhs <= rhs;
+  if (op == "Gt") return lhs > rhs;
+  return lhs >= rhs;
+}
+
+bool apply_small_bin(std::string_view name, std::int64_t lhs, std::int64_t rhs, std::int64_t& out) {
+  if (name == "+") return rt::small_add(lhs, rhs, out);
+  if (name == "-") return rt::small_sub(lhs, rhs, out);
+  if (name == "*") return rt::small_mul(lhs, rhs, out);
+  if (name == "//") return rt::small_quot(lhs, rhs, out);
+  if (name == "mod") return rt::small_mod(lhs, rhs, out);
+  if (name == "rem") return rt::small_rem(lhs, rhs, out);
+  return false;
+}
+
 std::optional<std::string_view> small_bin_helper(std::string_view name) {
   static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kBins{
       {{"+", "rt::small_add"},
@@ -101,6 +120,26 @@ bool can_fast_arith(const Impl& machine, const IrTerm& root) {
   return true;
 }
 
+// can_fast_arith を満たす式が変数を含まず 61bit 範囲内で確定するなら、その値を返す。
+// オーバーフローやゼロ除算を含む定数式は nullopt とし、既存のフォールバック経路へ委ねる。
+std::optional<std::int64_t> eval_const_arith(const Impl& machine, const IrTerm& term) {
+  if (term.tag == IrTag::Int) return rt::is_small_int(term.integer) ? std::optional{term.integer} : std::nullopt;
+  if (term.tag != IrTag::Fun) return std::nullopt;
+  const std::string_view name = machine.atoms.name(term.atom);
+  if (term.args.size() == 1) {
+    const auto inner = eval_const_arith(machine, term.args[0]);
+    if (!inner.has_value()) return std::nullopt;
+    if (name == "+") return inner;
+    std::int64_t out = 0;
+    return rt::small_neg(*inner, out) ? std::optional{out} : std::nullopt;
+  }
+  const auto lhs = eval_const_arith(machine, term.args[0]);
+  const auto rhs = eval_const_arith(machine, term.args[1]);
+  if (!lhs.has_value() || !rhs.has_value()) return std::nullopt;
+  std::int64_t out = 0;
+  return apply_small_bin(name, *lhs, *rhs, out) ? std::optional{out} : std::nullopt;
+}
+
 // can_fast_arith で深さ 32 以下を保証した式木を左から右へ短絡評価する。
 std::string emit_arith_expr(ClauseEmit& emit, const IrTerm& term, const std::string& ok) {
   if (term.tag == IrTag::Int) return int_literal(term.integer);
@@ -151,6 +190,12 @@ void emit_fast_is(ClauseEmit& emit, const IrTerm& goal) {
     emit_arith_fallback(emit, goal, "is");
     return;
   }
+  // 右辺が 61bit 範囲内で確定する純定数式なら、到達不能な else フォールバックを出さず直接単一化する。
+  if (const auto value = eval_const_arith(emit.machine, goal.args[1]); value.has_value()) {
+    const std::string left = emit_build(emit, goal.args[0]);
+    emit.line("if (!rt::unify(m, " + left + ", rt::small_int(" + int_literal(*value) + "))) return rt::fail(m);");
+    return;
+  }
   const std::string ok = emit.fresh("ok");
   emit.line("{");
   emit.depth += 1;
@@ -177,20 +222,30 @@ void emit_fast_compare(ClauseEmit& emit, const IrTerm& goal, std::string_view op
     emit_arith_fallback(emit, goal, op);
     return;
   }
+  // 両辺が 61bit 範囲内で確定する純定数式なら、到達不能な else フォールバックを出さない。
+  // 偽のときも MSVC /W4 の C4127（定数条件式）と C4702（到達不能コード）を避けるため非 const 変数経由で判定する。
+  const auto const_lhs = eval_const_arith(emit.machine, goal.args[0]);
+  const auto const_rhs = eval_const_arith(emit.machine, goal.args[1]);
+  if (const_lhs.has_value() && const_rhs.has_value()) {
+    if (compare_holds(op, *const_lhs, *const_rhs)) return;
+    const std::string held = emit.fresh("iv");
+    emit.line("{");
+    emit.depth += 1;
+    emit.line("std::int64_t " + held + " = " + int_literal(*const_lhs) + ";");
+    emit.line("if (!(" + held + " " + std::string{compare_cpp_op(op)} + " " + int_literal(*const_rhs) +
+              ")) return rt::fail(m);");
+    emit.depth -= 1;
+    emit.line("}");
+    return;
+  }
   const std::string ok = emit.fresh("ok");
   emit.line("{");
   emit.depth += 1;
   emit.line("bool " + ok + " = true;");
-  std::string lhs = emit_arith_expr(emit, goal.args[0], ok);
+  const std::string lhs = emit_arith_expr(emit, goal.args[0], ok);
   const std::string rhs = emit_arith_expr(emit, goal.args[1], ok);
   emit.line("if (" + ok + ") {");
   emit.depth += 1;
-  // 両辺とも定数リテラルの場合、MSVC /W4 の C4127（定数条件式）を避けるため非 const の局所変数へ受ける。
-  if (!lhs.starts_with("iv") && !rhs.starts_with("iv")) {
-    const std::string held = emit.fresh("iv");
-    emit.line("std::int64_t " + held + " = " + lhs + ";");
-    lhs = held;
-  }
   emit.line("if (!(" + lhs + " " + std::string{compare_cpp_op(op)} + " " + rhs + ")) return rt::fail(m);");
   emit.depth -= 1;
   emit.line("} else {");

@@ -461,9 +461,9 @@ constexpr bool small_int_mul_div_ok() {
 static_assert(small_int_add_sub_ok(), "small_int_add_sub_ok");
 static_assert(small_int_mul_div_ok(), "small_int_mul_div_ok");
 
-std::string balanced_sum(int leaves) {
-  if (leaves <= 1) return "1";
-  return "(" + balanced_sum(leaves / 2) + " + " + balanced_sum(leaves - leaves / 2) + ")";
+std::string balanced_sum(int leaves, std::string_view leaf = "1") {
+  if (leaves <= 1) return std::string{leaf};
+  return "(" + balanced_sum(leaves / 2, leaf) + " + " + balanced_sum(leaves - leaves / 2, leaf) + ")";
 }
 
 std::string repeated_neg(int depth) {
@@ -491,8 +491,14 @@ void arith_fast_path() {
         "calc emits all small-int operators");
   check(!has_double_underscore(ops.source), "arith fast path has no double underscore");
 
-  const EmitResult lit = emit_user("lit :- 1 < 2.\n");
-  check(has(lit.source, "std::int64_t iv"), "constant comparison holds lhs in non-const variable");
+  const EmitResult lit =
+      emit_user("lit_ok :- 1 < 2.\nlit_ng :- 2 < 1.\nlit_is(Y) :- Y is 10 + 20 * 3.\nlit_ov(Y) :- Y is 1152921504606846975 + 1.\n");
+  check(has(lit.source, "std::int64_t iv"), "false constant comparison holds lhs in non-const variable");
+  check(has(lit.source, "rt::small_int(70)"), "constant is/2 folds expression directly");
+  check(has(lit.source, "rt::arith_is("), "overflowing constant expression still falls back to rt::arith_is");
+  const EmitResult pure_const = emit_user("pc_ok :- 1 < 2.\npc_ng :- 2 < 1.\npc_is(Y) :- Y is 10 + 20 * 3.\n");
+  check(!has(pure_const.source, "rt::arith_compare(") && !has(pure_const.source, "rt::arith_is("),
+        "constant small-int arithmetic omits dead fallback");
 
   // 浮動小数・範囲外整数・Big・アトム・未対応関数子・深さ>32・節点数>64 はファストパス非対象でフォールバックのみ。
   for (const std::string& prog : {
@@ -509,9 +515,12 @@ void arith_fast_path() {
           "non-fast expression emits fallback only: " + prog);
   }
 
-  // 深さ 32・節点数 63 の境界内式はファストパスを通る。
-  const EmitResult edge = emit_user("d32(X, Y) :- Y is " + repeated_neg(32) + ".\nn63(Y) :- Y is " + balanced_sum(32) + ".\n");
-  check(has(edge.source, "rt::small_neg(") && has(edge.source, "rt::small_add("), "depth 32 and nodes 63 use fast path");
+  // 深さ 32・節点数 63 の境界内式はファストパス（定数式は定数畳み込み）を通る。
+  const EmitResult edge = emit_user("d32(X, Y) :- Y is " + repeated_neg(32) + ".\nn63v(X, Y) :- Y is " +
+                                    balanced_sum(32, "X") + ".\nn63c(Y) :- Y is " + balanced_sum(32) + ".\n");
+  check(has(edge.source, "rt::small_neg(") && has(edge.source, "rt::small_add(") &&
+            has(edge.source, "rt::small_int(32)"),
+        "depth 32 and nodes 63 use fast path and constant folding");
 }
 
 void basic_builtins_inlined() {
