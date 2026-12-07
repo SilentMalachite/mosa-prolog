@@ -1,5 +1,6 @@
 /build/
 /build-asan/
+/.worktrees/
 /tests/tmp/*
 !/tests/tmp/README.md
 .DS_Store
