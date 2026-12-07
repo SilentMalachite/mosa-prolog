@@ -196,6 +196,11 @@ void flatten_into(ClauseCtx& ctx, const IrTerm& root, std::uint32_t root_module,
       continue;
     }
     out.push_back(item);
+    // 裸の -> や *-> の条件が呼び出し無しに fail/throw で終わるなら、後続のゴールには届かない。
+    if ((term.tag == IrTag::IfThen || term.tag == IrTag::SoftIf) &&
+        !body_uses_cont(ctx, term.args[0], item.module)) {
+      return;
+    }
   }
 }
 
@@ -213,7 +218,7 @@ void goal_parts(ClauseCtx& ctx, const GoalRef& ref, Branch&& branch, Term&& term
       const IrTerm& left = goal.args[0];
       if (left.tag == IrTag::IfThen || left.tag == IrTag::SoftIf) {
         flat(left.args[0]);
-        flat(left.args[1]);
+        if (body_uses_cont(ctx, left.args[0], ref.module)) flat(left.args[1]);
       } else {
         flat(left);
       }
@@ -223,7 +228,7 @@ void goal_parts(ClauseCtx& ctx, const GoalRef& ref, Branch&& branch, Term&& term
     case IrTag::IfThen:
     case IrTag::SoftIf:
       flat(goal.args[0]);
-      flat(goal.args[1]);
+      if (body_uses_cont(ctx, goal.args[0], ref.module)) flat(goal.args[1]);
       return;
     case IrTag::Catch:
       flat(goal.args[0]);
@@ -452,6 +457,39 @@ const IrTerm* dead_end(ClauseCtx& ctx, const IrTerm& body, std::uint32_t module)
     if (ref.term->tag != IrTag::Cut) return nullptr;
   }
   return nullptr;
+}
+
+bool body_uses_cont(ClauseCtx& ctx, const IrTerm& body, std::uint32_t module) {
+  const IrTerm* cur_body = &body;
+  std::uint32_t cur_mod = module;
+  while (true) {
+    const std::span<const GoalRef> goals = flat_list(ctx, *cur_body, cur_mod);
+    bool descended = false;
+    for (std::size_t index = 0; index < goals.size(); ++index) {
+      const GoalRef& ref = goals[index];
+      const IrTerm& goal = *ref.term;
+      switch (goal.tag) {
+        case IrTag::Fail:
+        case IrTag::Throw: return false;
+        case IrTag::Cut:
+          if (runs_inline(ctx, goals.subspan(index + 1))) return true;
+          continue;
+        case IrTag::Or:
+        case IrTag::Catch: return true;
+        case IrTag::IfThen:
+        case IrTag::SoftIf:
+          cur_body = &goal.args[0];
+          cur_mod = ref.module;
+          descended = true;
+          break;
+        default:
+          if (inline_goal(ctx.machine, goal)) continue;
+          return true;
+      }
+      if (descended) break;
+    }
+    if (!descended) return true;
+  }
 }
 
 const IrTerm* negated_goal(ClauseCtx& ctx, const IrTerm& term) {

@@ -219,6 +219,8 @@ void emit_head(ClauseEmit& emit, const IrTerm& head, const Predicate& predicate)
 // body が呼び出しを 1 つも経ずに終わるなら、その fail か throw のゴール（! だけを挟んでよい）。他は nullptr。
 // そのような並びは継続を使わないので、成功の側の継続枠を作ると未使用の変数で生成コードが通らない。
 [[nodiscard]] const IrTerm* dead_end(ClauseCtx& ctx, const IrTerm& body, std::uint32_t module);
+// body が env.cont に到達しうるか。インラインゴールと ! だけで fail/throw に直進終了する条件では false になる。
+[[nodiscard]] bool body_uses_cont(ClauseCtx& ctx, const IrTerm& body, std::uint32_t module);
 // \+ の中を生成コードに展開できるなら、ゴールの形に直した中身。組み込みの \+/1 に任せる形は nullptr。
 [[nodiscard]] const IrTerm* negated_goal(ClauseCtx& ctx, const IrTerm& term);
 // goals が使う変数を、出現の数で数える（節の入口の変数の計画）。
@@ -232,6 +234,8 @@ void count_body(ClauseCtx& ctx, std::span<const GoalRef> goals, std::vector<int>
 void emit_inline(ClauseEmit& emit, const IrTerm& goal);
 
 // emit_body.cpp
+// rest がこの関数の中で動く文で始まるか。カット直後の yield_after_cut と body_uses_cont が使う。
+[[nodiscard]] bool runs_inline(const ClauseCtx& ctx, std::span<const GoalRef> rest);
 // goals のあとに動くものを置く状態の継続の式。goals が空なら env.cont をそのまま返す。
 [[nodiscard]] std::string make_rest(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> rest,
                                     const BodyEnv& env);

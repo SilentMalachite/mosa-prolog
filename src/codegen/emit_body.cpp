@@ -155,8 +155,6 @@ std::string mark_cell(std::string_view value) {
   return "rt::small_int(static_cast<std::int64_t>(" + std::string{value} + "))";
 }
 
-namespace {
-
 // rest がこの関数の中で動く文（算術・基本組み込み、構文の入口と条件、\+、throw/1、次のカット）で始まるか。呼び出しと fail は
 // 歩みを終えるだけで、後始末より先に束縛を読みも作りもしない。throw/1 は投げる項が変数かをその場で見るので、
 // 後始末の束縛を見るには回す（Codex レビュー）。巻き戻しは propagate_throw が後始末の後へ回す。
@@ -175,8 +173,6 @@ bool runs_inline(const ClauseCtx& ctx, std::span<const GoalRef> rest) {
   }
   return inline_goal(ctx.machine, goal) || is_name(ctx.machine, goal, "\\+", 1);
 }
-
-}  // namespace
 
 // カットが setup_call_cleanup/3 の後始末を外したら、rest を次の歩みへ回す。後始末は run_loop が歩みの間で動かすので、
 // 回さないと rest のうちこの関数の中で動く文が先に動き、インタプリタと違う束縛を後始末が見る（ADR 0016、敵対的

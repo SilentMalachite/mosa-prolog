@@ -55,9 +55,14 @@ void emit_condition(ClauseCtx& ctx, ClauseEmit& emit, const IrTerm& cond, std::u
 void emit_if_then_else(ClauseCtx& ctx, ClauseEmit& emit, const IrTerm& ite, const IrTerm& other_branch,
                        std::uint32_t module, std::span<const GoalRef> rest, const BodyEnv& env) {
   const std::string cont = make_rest(ctx, emit, rest, env);
+  const std::string other = branch_frame(ctx, emit, "else", other_branch, module, env.cut, cont);
+  if (!body_uses_cont(ctx, ite.args[0], module)) {
+    emit.line("rt::push_branch(m, " + other + ", " + env.cut + ");");
+    emit_condition(ctx, emit, ite.args[0], module, "");
+    return;
+  }
   const std::string mark = emit.fresh("mark");
   emit.line("const std::size_t " + mark + " = rt::choice_mark(m);");
-  const std::string other = branch_frame(ctx, emit, "else", other_branch, module, env.cut, cont);
   const std::string then = then_frame(ctx, emit, ite.args[1], module, env.cut, cont, mark);
   emit.line("rt::push_branch(m, " + other + ", " + env.cut + ");");
   emit_condition(ctx, emit, ite.args[0], module, then);
@@ -68,6 +73,11 @@ void emit_soft_else(ClauseCtx& ctx, ClauseEmit& emit, const IrTerm& soft, const 
                     std::uint32_t module, std::span<const GoalRef> rest, const BodyEnv& env) {
   const std::string cont = make_rest(ctx, emit, rest, env);
   const std::string other = branch_frame(ctx, emit, "else", other_branch, module, env.cut, cont);
+  if (!body_uses_cont(ctx, soft.args[0], module)) {
+    emit.line("rt::push_branch(m, " + other + ", " + env.cut + ");");
+    emit_condition(ctx, emit, soft.args[0], module, "");
+    return;
+  }
   const std::string id = emit.fresh("soft");
   emit.line("const std::size_t " + id + " = rt::push_soft(m, " + other + ", " + env.cut + ");");
   // then の枠だけは選択点のあとに作る。push_soft が返す印を運ぶからで、else の選択点が生きている間しか届かないので、
@@ -98,6 +108,10 @@ void emit_or(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<co
 // (A -> B)。else が無いので、A を始める高さまで切って B へ（launch_if_then）。A が失敗すれば全体が失敗する。
 void emit_if_then(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<const GoalRef> rest,
                   const BodyEnv& env) {
+  if (!body_uses_cont(ctx, goal.term->args[0], goal.module)) {
+    emit_condition(ctx, emit, goal.term->args[0], goal.module, "");
+    return;
+  }
   const std::string cont = make_rest(ctx, emit, rest, env);
   const std::string mark = emit.fresh("mark");
   emit.line("const std::size_t " + mark + " = rt::choice_mark(m);");
@@ -108,6 +122,10 @@ void emit_if_then(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::sp
 // (A *-> B)。else が無いので印は要らない。A を局所のカット境界で動かし、成功のたびに B へ（launch_soft）。
 void emit_soft(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<const GoalRef> rest,
                const BodyEnv& env) {
+  if (!body_uses_cont(ctx, goal.term->args[0], goal.module)) {
+    emit_condition(ctx, emit, goal.term->args[0], goal.module, "");
+    return;
+  }
   const std::string cont = make_rest(ctx, emit, rest, env);
   const std::string then = branch_frame(ctx, emit, "then", goal.term->args[1], goal.module, env.cut, cont);
   emit_condition(ctx, emit, goal.term->args[0], goal.module, then);
@@ -118,6 +136,11 @@ void emit_soft(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<
 void emit_not(ClauseCtx& ctx, ClauseEmit& emit, const IrTerm& inner, std::uint32_t module,
               std::span<const GoalRef> rest, const BodyEnv& env) {
   const std::string cont = make_rest(ctx, emit, rest, env);
+  if (!body_uses_cont(ctx, inner, module)) {
+    emit.line("rt::push_negation(m, " + cont + ");");
+    emit_condition(ctx, emit, inner, module, "");
+    return;
+  }
   const std::string mark = emit.fresh("mark");
   emit.line("const std::size_t " + mark + " = rt::choice_mark(m);");
   StateSpec spec;
@@ -141,8 +164,8 @@ void emit_catch(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span
   recover.local_cut = true;
   const std::string recovery = make_frame(ctx, emit, "recover", recover, env.cut, cont, {});
   std::string exit = cont;
-  // G が呼び出し無しに throw で終われば（catch(throw(x), ...)）抜けることがなく、枠を作っても使われない。
-  if (dead_end(ctx, term.args[0], goal.module) == nullptr) {
+  // G が呼び出し無しに fail/throw で終われば抜けることがなく、枠を作っても使われない。
+  if (body_uses_cont(ctx, term.args[0], goal.module)) {
     const std::string mark = emit.fresh("mark");
     emit.line("const std::size_t " + mark + " = rt::choice_mark(m);");
     StateSpec spec;
