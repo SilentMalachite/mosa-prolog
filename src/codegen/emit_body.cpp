@@ -97,34 +97,7 @@ void emit_call(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& ref, std::span<c
   emit.line("rt::call_goal(m, r, " + std::to_string(callee) + ", " + args + ", " + cont + ", " + env.cut + ");");
 }
 
-// is/2 と算術比較なら rt::Compare の名前（is は "is"）。他は nullopt。
-std::optional<std::string_view> arith_op(const Impl& machine, const IrTerm& goal) {
-  static constexpr std::array<std::pair<std::string_view, std::string_view>, 7> kOps{
-      {{"is", "is"}, {"=:=", "Eq"}, {"=\\=", "Ne"}, {"<", "Lt"}, {"=<", "Le"}, {">", "Gt"}, {">=", "Ge"}}};
-  for (const auto& [name, op] : kOps) {
-    if (is_name(machine, goal, name, 2)) return op;
-  }
-  return std::nullopt;
-}
-
-// is/2 と算術比較は組み込みの C++ を直に呼び、同じ関数で続きを進める（計画 Task 7）。失敗と例外は機械に記してあるので、
-// false なら戻るだけ。組み込みは run_builtin が先に取るので、どのモジュールでも利用者の同名の述語には行かない。
-// 述語のアトムは誤りの文脈のために単位の表から渡す（呼び出しのたびに名前を引かない）。
-void emit_arith(ClauseEmit& emit, const IrTerm& goal, std::string_view op) {
-  const std::string left = emit_build(emit, goal.args[0]);
-  const std::string right = emit_build(emit, goal.args[1]);
-  const std::string name = "r.atoms[" + std::to_string(emit.tables.atom(goal.atom)) + "]";
-  if (op == "is") {
-    emit.line("if (!rt::arith_is(m, " + name + ", " + left + ", " + right + ")) return;");
-    return;
-  }
-  emit.line("if (!rt::arith_compare(m, rt::Compare::" + std::string{op} + ", " + name + ", " + left + ", " + right +
-            ")) return;");
-}
-
 }  // namespace
-
-bool arith_goal(const Impl& machine, const IrTerm& goal) { return arith_op(machine, goal).has_value(); }
 
 bool uses_identifier(std::string_view text, std::string_view ident) {
   std::size_t at = 0;
@@ -184,7 +157,7 @@ std::string mark_cell(std::string_view value) {
 
 namespace {
 
-// rest がこの関数の中で動く文（算術、構文の入口と条件、\+、throw/1、次のカット）で始まるか。呼び出しと fail は
+// rest がこの関数の中で動く文（算術・基本組み込み、構文の入口と条件、\+、throw/1、次のカット）で始まるか。呼び出しと fail は
 // 歩みを終えるだけで、後始末より先に束縛を読みも作りもしない。throw/1 は投げる項が変数かをその場で見るので、
 // 後始末の束縛を見るには回す（Codex レビュー）。巻き戻しは propagate_throw が後始末の後へ回す。
 bool runs_inline(const ClauseCtx& ctx, std::span<const GoalRef> rest) {
@@ -200,7 +173,7 @@ bool runs_inline(const ClauseCtx& ctx, std::span<const GoalRef> rest) {
     case IrTag::Catch: return true;
     default: break;
   }
-  return arith_op(ctx.machine, goal).has_value() || is_name(ctx.machine, goal, "\\+", 1);
+  return inline_goal(ctx.machine, goal) || is_name(ctx.machine, goal, "\\+", 1);
 }
 
 }  // namespace
@@ -234,8 +207,8 @@ void emit_seq(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> goals, 
       case IrTag::Catch: emit_catch(ctx, emit, ref, rest, env); return;
       default: break;
     }
-    if (const auto op = arith_op(ctx.machine, *ref.term); op.has_value()) {
-      emit_arith(emit, *ref.term, *op);
+    if (inline_goal(ctx.machine, *ref.term)) {
+      emit_inline(emit, *ref.term);
       continue;
     }
     if (const IrTerm* inner = negated_goal(ctx, *ref.term); inner != nullptr) {

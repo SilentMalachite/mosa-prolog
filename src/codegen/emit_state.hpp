@@ -1,7 +1,7 @@
 #pragma once
 
 // 翻訳器の内部。emit.cpp（単位と述語）、emit_dispatch.cpp（第1引数の振り分け）、emit_head.cpp（節の変数、頭部、項の組み立て）、
-// emit_body.cpp（本体の並びと再開の状態）、emit_control.cpp（制御構文）が共有する。
+// emit_body.cpp（本体の並びと再開の状態）、emit_inline.cpp（算術・基本組み込みのインライン化）、emit_control.cpp（制御構文）が共有する。
 // 生成コードの名前は native_units.cpp の手書きに合わせる。
 
 #include "../machine/internal.hpp"
@@ -156,7 +156,7 @@ struct ClauseCtx {
   std::map<const IrTerm*, std::map<std::uint32_t, std::span<const GoalRef>>> flat;
   // 条件が呼び出し無しに fail で終わる構文の代わりに置く fail（1 つを共有する）。
   const IrTerm* fail_goal = nullptr;
-  // 継続枠が始まりうる接尾（並びの先頭と、算術でないゴールの後）の先頭の番地ごとに、その接尾が使う変数（昇順）。並びは
+  // 継続枠が始まりうる接尾（並びの先頭と、インラインでないゴールの後）の先頭の番地ごとに、その接尾が使う変数（昇順）。並びは
   // 終わりから 1 度に覚え（filled に先頭の番地を置く）、list_of_end は接尾の終わりの番地からその並びの全体を引く。
   // live_cells は覚えた変数の数の和で、kFrameCells を超えたら oversized を立てて覚えるのを止める。
   std::map<const GoalRef*, std::vector<std::uint32_t>> live;
@@ -226,9 +226,12 @@ void count_body(ClauseCtx& ctx, std::span<const GoalRef> goals, std::vector<int>
 // goals（ctx.lists の中の並びの接尾）が使う変数を昇順に。継続枠が運ぶ変数で、接尾ごとに 1 度だけ求める。
 [[nodiscard]] const std::vector<std::uint32_t>& live_of(ClauseCtx& ctx, std::span<const GoalRef> goals);
 
+// emit_inline.cpp。is/2 と算術比較の 61bit 高速経路、および例外を投げない基本組み込みのインライン発出。
+// 同じ状態関数で直進するため、このゴールの後ろからは継続枠が始まらない（live_of）。
+[[nodiscard]] bool inline_goal(const Impl& machine, const IrTerm& goal);
+void emit_inline(ClauseEmit& emit, const IrTerm& goal);
+
 // emit_body.cpp
-// is/2 と算術比較か。発出はその場で動かして同じ関数で続けるので、その後ろからは継続枠が始まらない（live_of）。
-[[nodiscard]] bool arith_goal(const Impl& machine, const IrTerm& goal);
 // goals のあとに動くものを置く状態の継続の式。goals が空なら env.cont をそのまま返す。
 [[nodiscard]] std::string make_rest(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> rest,
                                     const BodyEnv& env);

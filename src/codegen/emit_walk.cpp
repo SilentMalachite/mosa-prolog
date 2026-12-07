@@ -295,14 +295,14 @@ void remember(ClauseCtx& ctx, const GoalRef* at, const LiveAcc& acc) {
   ctx.live.emplace(at, std::move(sorted));
 }
 
-// list の接尾のうち継続枠が始まりうる物（先頭と、算術でないゴールの後）の変数を、終わりから 1 度に覚える。
-// 算術はその場で動いて同じ関数で続くので、その後ろの接尾は覚えない（g, X1 is 1, ..., Xn is n のような本体の覚えが
+// list の接尾のうち継続枠が始まりうる物（先頭と、インラインでないゴールの後）の変数を、終わりから 1 度に覚える。
+// インラインゴールはその場で動いて同じ関数で続くので、その後ろの接尾は覚えない（g, X1 = 1, ..., Xn = n のような本体の覚えが
 // n の 2 乗にならないように）。
 void fill_list(ClauseCtx& ctx, std::span<const GoalRef> list) {
   LiveAcc acc = fresh_acc(ctx);
   for (std::size_t index = list.size(); index-- > 0;) {
     add_goal(ctx, list[index], acc);
-    if (index == 0 || !arith_goal(ctx.machine, *list[index - 1].term)) remember(ctx, &list[index], acc);
+    if (index == 0 || !inline_goal(ctx.machine, *list[index - 1].term)) remember(ctx, &list[index], acc);
     if (ctx.oversized) return;
   }
   ctx.filled.insert(list.data());
@@ -484,7 +484,7 @@ const std::vector<std::uint32_t>& live_of(ClauseCtx& ctx, std::span<const GoalRe
   fill_lists(ctx, ctx.list_of_end.at(goals.data() + goals.size()));
   if (ctx.oversized) return none;
   if (const auto found = ctx.live.find(goals.data()); found != ctx.live.end()) return found->second;
-  // 継続枠が始まらないはずの接尾（算術の後）を求められた。発出と覚え方がずれても誤らないよう、次に覚えた接尾まで
+  // 継続枠が始まらないはずの接尾（インラインゴールの後）を求められた。発出と覚え方がずれても誤らないよう、次に覚えた接尾まで
   // 足して覚える。
   std::size_t next = 1;
   while (next < goals.size() && !ctx.live.contains(&goals[next])) ++next;

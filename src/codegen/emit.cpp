@@ -1,5 +1,5 @@
 // 計画 Task 4、ADR 0009。モジュールの静的述語から翻訳単位の C++ を組み立てる。
-// 述語ごとに、節の関数（emit_head.cpp、emit_body.cpp、emit_control.cpp）、第1引数で節を選ぶ関数（emit_dispatch.cpp）、状態の switch、
+// 述語ごとに、節の関数（emit_head.cpp、emit_body.cpp、emit_inline.cpp、emit_control.cpp）、第1引数で節を選ぶ関数（emit_dispatch.cpp）、状態の switch、
 // 生成関数 p_名前_アリティを出し、最後にアトムと呼び先と NativeEntry の表と unit() を置く。
 // 生成関数を出す述語は install_unit と同じ native_eligible で選び、指紋も同じ clause_fingerprint で出す。
 
@@ -456,9 +456,7 @@ std::string state_text(std::uint32_t clause, std::uint32_t goal) {
 }
 
 // Heap::integer と同じ境界（61 ビットの即値）。
-bool is_small_int(std::int64_t value) {
-  return value >= -(std::int64_t{1} << 60) && value < (std::int64_t{1} << 60);
-}
+bool is_small_int(std::int64_t value) { return rt::is_small_int(value); }
 
 // materialize は名前 '.' の 2 引数の構造をリストにする。翻訳でも同じ形を作る。
 bool is_dot(const Impl& machine, const IrTerm& term) {

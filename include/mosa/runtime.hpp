@@ -91,6 +91,71 @@ inline constexpr std::uint32_t kCall = 0;
   return Cell{(static_cast<std::uint64_t>(atom) << 3) | static_cast<std::uint64_t>(Tag::Atom)};
 }
 
+// 61 ビット即値整数（Tag::Int）の範囲とオーバーフロー検査付きの constexpr 補助（ADR 0009 改訂）。
+// 呼び手は Tag::Int から取り出した値（[-2^60, 2^60 - 1]）だけを渡す前提で、符号付き 64 ビット UB を起こさない。
+inline constexpr std::int64_t kSmallMin = -(std::int64_t{1} << 60);
+inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
+
+[[nodiscard]] constexpr bool is_small_int(std::int64_t value) {
+  return value >= kSmallMin && value <= kSmallMax;
+}
+
+[[nodiscard]] constexpr bool small_neg(std::int64_t a, std::int64_t& out) {
+  out = -a;  // |a| <= 2^60 のため int64_t では溢れない。-kSmallMin == 2^60 のみ false
+  return is_small_int(out);
+}
+
+[[nodiscard]] constexpr bool small_add(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  out = a + b;  // |a + b| <= 2^61 < 2^63 - 1 のため UB なし
+  return is_small_int(out);
+}
+
+[[nodiscard]] constexpr bool small_sub(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  out = a - b;  // |a - b| <= 2^61 < 2^63 - 1 のため UB なし
+  return is_small_int(out);
+}
+
+[[nodiscard]] constexpr bool small_mul(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  const std::uint64_t ua =
+      a < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(a) : static_cast<std::uint64_t>(a);
+  const std::uint64_t ub =
+      b < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(b) : static_cast<std::uint64_t>(b);
+  if ((ua | ub) < (std::uint64_t{1} << 30)) {
+    out = a * b;  // |a * b| < 2^60 のため符号付き乗算でも溢れない
+    return true;
+  }
+  if (ua == 0 || ub == 0) {
+    out = 0;
+    return true;
+  }
+  const bool neg = (a < 0) != (b < 0);
+  const std::uint64_t limit = neg ? (std::uint64_t{1} << 60) : ((std::uint64_t{1} << 60) - 1);
+  if (ua > limit / ub) return false;
+  const std::uint64_t prod = ua * ub;
+  out = neg ? static_cast<std::int64_t>(std::uint64_t{0} - prod) : static_cast<std::int64_t>(prod);
+  return true;
+}
+
+[[nodiscard]] constexpr bool small_quot(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  if (b == 0) return false;
+  out = a / b;  // C++20 の 0 方向丸め（ISO // と一致）。kSmallMin / -1 == 2^60 は is_small_int で false
+  return is_small_int(out);
+}
+
+[[nodiscard]] constexpr bool small_mod(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  if (b == 0) return false;
+  std::int64_t r = a % b;
+  if (r != 0 && ((r < 0) != (b < 0))) r += b;  // ISO 床剰余（結果は常に 61bit 範囲内）
+  out = r;
+  return true;
+}
+
+[[nodiscard]] constexpr bool small_rem(std::int64_t a, std::int64_t b, std::int64_t& out) {
+  if (b == 0) return false;
+  out = a % b;  // C++20 剰余（ISO rem と一致、結果は常に 61bit 範囲内）
+  return true;
+}
+
 // 即値の範囲だけ。外は put_int_box。Heap::integer と同じ境界で、翻訳器が値で振り分ける。
 [[nodiscard]] inline Cell small_int(std::int64_t value) {
   return Cell{(static_cast<std::uint64_t>(value) << 3) | static_cast<std::uint64_t>(Tag::Int)};
