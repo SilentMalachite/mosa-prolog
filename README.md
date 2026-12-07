@@ -72,26 +72,26 @@ Use `macos-clang`, `linux-gcc`, `linux-clang`, or `windows-msvc` for your OS. Ex
 
 ## Performance
 
-Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2.1, Apple Clang 21.0.0, Release), comparing `mosa 0.5.2` with `SWI-Prolog 11.0.1` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).
+Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2.1, Apple Clang 21.0.0, Release), comparing `mosa 0.5.2` (`main`) with `SWI-Prolog 11.0.1` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).
 
 | Benchmark | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 135 | 142 | 3048 |
-| `queens` | 155 | 131 | 2372 |
-| `zebra` | 699 | 231 | 1815 |
-| `tak` | 102 | 75 | 1368 |
-| `deriv` | 107 | 88 | 904 |
-| `crypt` | 47 | 86 | 1195 |
-| `bigint` | 2117 | 72 | 2126 |
+| `nrev` | 138 | 144 | 3112 |
+| `queens` | 159 | 133 | 2389 |
+| `zebra` | 706 | 233 | 1835 |
+| `tak` | 101 | 74 | 1373 |
+| `deriv` | 109 | 90 | 915 |
+| `crypt` | 47 | 86 | 1208 |
+| `bigint` | 2138 | 69 | 2148 |
 
-`mosac` starts quickly (`5 ms` vs. `23 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`47 ms` vs. `86 ms`) and `nrev` (`135 ms` vs. `142 ms`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
+`mosac` starts quickly (`5 ms` vs. `23 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`47 ms` vs. `86 ms`, `1.8×`) and `nrev` (`138 ms` vs. `144 ms`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
 
 ## Documentation
 
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
-- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 26.3× speedup) and GC memory stability
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 27.1× speedup) and GC memory stability
 - [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,382/7,382)
 
 ## License

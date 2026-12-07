@@ -75,26 +75,26 @@ OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` の
 
 ## パフォーマンス
 
-Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.2` と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
+Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.2`（`main`）と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
 
 | ベンチマーク | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 135 | 142 | 3048 |
-| `queens` | 155 | 131 | 2372 |
-| `zebra` | 699 | 231 | 1815 |
-| `tak` | 102 | 75 | 1368 |
-| `deriv` | 107 | 88 | 904 |
-| `crypt` | 47 | 86 | 1195 |
-| `bigint` | 2117 | 72 | 2126 |
+| `nrev` | 138 | 144 | 3112 |
+| `queens` | 159 | 133 | 2389 |
+| `zebra` | 706 | 233 | 1835 |
+| `tak` | 101 | 74 | 1373 |
+| `deriv` | 109 | 90 | 915 |
+| `crypt` | 47 | 86 | 1208 |
+| `bigint` | 2138 | 69 | 2148 |
 
-`mosac` は起動が速く（`nrev` `N=1` で 5 ms 対 23 ms）、`crypt`（47 ms 対 86 ms）と `nrev`（135 ms 対 142 ms）で `swipl -O` を上回り、`queens`・`deriv`・`tak` でも近い水準である一方、`zebra` では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
+`mosac` は起動が速く（`nrev` `N=1` で 5 ms 対 23 ms）、`crypt`（47 ms 対 86 ms、1.8 倍）と `nrev`（138 ms 対 144 ms）で `swipl -O` を上回り、`queens`・`deriv`・`tak` でも近い水準である一方、`zebra` では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
 
 ## ドキュメント
 
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
-- [ベンチマーク](docs/bench.ja.md) — 最大 26.3 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
+- [ベンチマーク](docs/bench.ja.md) — 最大 27.1 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
 - [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,382/7,382）
 
 ## ライセンス
