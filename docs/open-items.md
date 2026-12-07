@@ -45,9 +45,10 @@ All items below currently run on **default A**.
 - **Parser & writer**: Invalid UTF-8 bytes in external atoms print by code value as valid UTF-8;
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing first-argument dispatch (>=8 keys) with lazy keyless
-  merge; clauses with >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build
-  cache; CTest parallel jobs fixed at 4 across all presets; `test/1` counted in ISO conformance
-  suite (denominator 2,334).
+  merge; zero-allocation 61-bit small-integer arithmetic fast paths and inline basic built-ins
+  (`true/0`, `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016); clauses with
+  >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel
+  jobs fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
 
 ## Known limits
 
@@ -92,7 +93,6 @@ All items below currently run on **default A**.
 - **Split before next edit**: `src/machine/lgt_exec.cpp` (749 lines, near the 800-line limit).
 - **Unverified environments**: Clean Windows machine build, Japanese Windows console (`chcp 932`),
   aarch64 Linux, and NMake `--runtime-source` with non-ASCII paths.
-- **Performance watch**: Translated `queens` is +8.1% slower than v0.1.4 (likely non-inlined
-  `eval_int_bin` without LTO); monitor CI sanitizer latency on `message_ops`.
+- **Performance watch**: Monitor CI sanitizer latency on `message_ops`.
 - **Small cleanups**: Centralize `kMaxArity = 1024`, avoid rewriting links inside code spans in
   `release_notes.sh`, and fix operator leak on failure in `writeq_minus_postfix`.
