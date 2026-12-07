@@ -79,23 +79,23 @@ Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mo
 
 | ベンチマーク | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 142 | 145 | 3117 |
-| `queens` | 432 | 137 | 2410 |
-| `zebra` | 716 | 237 | 1854 |
-| `tak` | 280 | 75 | 1380 |
-| `deriv` | 122 | 90 | 924 |
-| `crypt` | 319 | 88 | 1225 |
-| `bigint` | 2161 | 71 | 2173 |
+| `nrev` | 135 | 142 | 3048 |
+| `queens` | 155 | 131 | 2372 |
+| `zebra` | 699 | 231 | 1815 |
+| `tak` | 102 | 75 | 1368 |
+| `deriv` | 107 | 88 | 904 |
+| `crypt` | 47 | 86 | 1195 |
+| `bigint` | 2117 | 72 | 2126 |
 
-`mosac` は起動が速く（`nrev` `N=1` で 6 ms 対 26 ms）、決定的なリスト反転（`nrev`）では `swipl -O` と互角である一方、探索・整数再帰では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
+`mosac` は起動が速く（`nrev` `N=1` で 5 ms 対 23 ms）、`crypt`（47 ms 対 86 ms）と `nrev`（135 ms 対 142 ms）で `swipl -O` を上回り、`queens`・`deriv`・`tak` でも近い水準である一方、`zebra` では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
 
 ## ドキュメント
 
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
-- [ベンチマーク](docs/bench.ja.md) — `nrev` でインタプリタ比 26.6 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
-- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,319/7,319）
+- [ベンチマーク](docs/bench.ja.md) — 最大 26.3 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
+- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,382/7,382）
 
 ## ライセンス
 

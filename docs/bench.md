@@ -10,15 +10,15 @@ Measured on Apple M1 Max (macOS, Apple Clang 21.0, Release). The same baseline n
 
 | Program | N | Interpreter (ms) | Translated (ms) | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 3407 | 128 | 26.6× |
-| `queens` | 80 | 2756 | 442 | 6.2× |
-| `zebra` | 120 | 1954 | 782 | 2.5× |
-| `tak` | 100 | 1380 | 302 | 4.6× |
-| `deriv` | 30000 | 928 | 127 | 7.3× |
-| `crypt` | 300 | 1216 | 321 | 3.8× |
-| `bigint` | 12 | 2150 | 2115 | 1.0× |
+| `nrev` | 20000 | 3064 | 135 | 22.7× |
+| `queens` | 80 | 2367 | 158 | 15.0× |
+| `zebra` | 120 | 1818 | 710 | 2.6× |
+| `tak` | 100 | 1357 | 100 | 13.5× |
+| `deriv` | 30000 | 905 | 107 | 8.5× |
+| `crypt` | 300 | 1195 | 45 | 26.3× |
+| `bigint` | 12 | 2121 | 2120 | 1.0× |
 
-- `nrev` meets the ≥ 3× speedup target at 26.6×.
+- `nrev` meets the ≥ 3× speedup target at 22.7×, while inline 61-bit small-integer arithmetic and basic built-in inlining lift `crypt` to 26.3×, `queens` to 15.0×, `tak` to 13.5×, and `deriv` to 8.5×.
 - `bigint` is ~1.0× by design because both sides spend nearly all time in the same `libmosa` arbitrary-precision arithmetic routines.
 - Every benchmark is also tested for correctness and interpreter/`mosac` agreement via `tests/pl/bench_*.pl`.
 
@@ -38,18 +38,18 @@ done
 
 | Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 142 | 145 | 3117 | 1.0× |
-| `queens` | 80 | 432 | 137 | 2410 | 0.3× |
-| `zebra` | 120 | 716 | 237 | 1854 | 0.3× |
-| `tak` | 100 | 280 | 75 | 1380 | 0.3× |
-| `deriv` | 30000 | 122 | 90 | 924 | 0.7× |
-| `crypt` | 300 | 319 | 88 | 1225 | 0.3× |
-| `bigint` | 12 | 2161 | 71 | 2173 | 0.0× |
-| `nrev` (startup + `check`) | 1 | 6 | 26 | 7 | 4.5× |
+| `nrev` | 20000 | 135 | 142 | 3048 | 1.1× |
+| `queens` | 80 | 155 | 131 | 2372 | 0.8× |
+| `zebra` | 120 | 699 | 231 | 1815 | 0.3× |
+| `tak` | 100 | 102 | 75 | 1368 | 0.7× |
+| `deriv` | 30000 | 107 | 88 | 904 | 0.8× |
+| `crypt` | 300 | 47 | 86 | 1195 | 1.8× |
+| `bigint` | 12 | 2117 | 72 | 2126 | 0.0× |
+| `nrev` (startup + `check`) | 1 | 5 | 23 | 5 | 4.3× |
 
-- **Reading the numbers:** Pre-built `mosac` binaries start in 6 ms (4.5× faster than `swipl -O` on `nrev` with `N=1`), match `swipl -O` on deterministic list reversal (`nrev`: 142 ms vs. 145 ms), and stay close on symbolic differentiation (`deriv`: 0.7×).
-- On backtracking search (`queens`, `zebra`, `crypt`) and deep integer recursion (`tak`), WAM-based `swipl -O` is roughly 3–4× faster (`0.3×`).
-- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 71 ms vs. 2161 ms gap.
+- **Reading the numbers:** Pre-built `mosac` binaries start in 5 ms (4.3× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 47 ms vs. 86 ms, 1.8×) and deterministic list reversal (`nrev`: 135 ms vs. 142 ms, 1.1×), and run close on `queens` (0.8×), `deriv` (0.8×), and `tak` (0.7×).
+- On unification-heavy backtracking (`zebra`), WAM-based `swipl -O` remains ~3× faster (`0.3×`).
+- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 72 ms vs. 2117 ms gap.
 
 ### Reproduce
 
