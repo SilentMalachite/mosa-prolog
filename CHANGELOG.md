@@ -5,6 +5,16 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
+## 0.5.3 (2026-12-08)
+
+Maintenance and performance release adding 61-bit small-integer arithmetic fast paths and basic built-in inlining in `mosac`.
+
+### Changed
+
+- **61-bit small-integer arithmetic fast paths and constant folding in `mosac`**: For `is/2` and the six arithmetic comparisons over bounded trees of 61-bit small integers, variables, unary `+`/`-`, and binary `+`, `-`, `*`, `//`, `mod`, `rem`, `mosac` now emits zero-allocation `Tag::Int` fast paths using portable `constexpr` helpers in `runtime.hpp` and folds pure small-integer constant expressions at compile time, falling back to `libmosa` only for floats, big integers, overflow, division by zero, or errors ([ADR 0009](docs/adr/0009-native-code.md)).
+- **Inlined basic built-in predicates in `mosac`**: `true/0`, `=/2` (`rt::unify`), and the eight ISO unary type tests (`var/1`, `nonvar/1`, `atom/1`, `integer/1`, `float/1`, `number/1`, `atomic/1`, `compound/1`) now run inline in the current state function without allocating goal frames or taking trampoline steps, while honoring `setup_call_cleanup/3` post-cut cleanup yielding (ADR 0016) and skipping unreachable continuation frames on dead inline conditions.
+- **Performance and benchmark documentation**: Translated `crypt` improved from 321 ms to 44 ms (27.1× over `mosa`, 1.8× faster than `swipl -O`), `tak` from 302 ms to 101 ms (13.6×), `queens` from 442 ms to 159 ms (15.0×), and `deriv` from 127 ms to 108 ms (8.4×). Added `tools/bench_compare.sh` and updated [Benchmarks](docs/bench.md) and README with SWI-Prolog comparison tables and quick-start `mosac` examples.
+
 ## 0.5.2 (2026-12-03)
 
 Maintenance release adding UTF-8 BOM support, canonical `'UTF-8'` encoding reporting, and constant-time first-argument dispatch in `mosac`.
