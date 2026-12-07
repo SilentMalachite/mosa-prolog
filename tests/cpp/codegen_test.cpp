@@ -491,14 +491,13 @@ void arith_fast_path() {
         "calc emits all small-int operators");
   check(!has_double_underscore(ops.source), "arith fast path has no double underscore");
 
-  const EmitResult lit =
-      emit_user("lit_ok :- 1 < 2.\nlit_ng :- 2 < 1.\nlit_is(Y) :- Y is 10 + 20 * 3.\nlit_ov(Y) :- Y is 1152921504606846975 + 1.\n");
-  check(has(lit.source, "std::int64_t iv"), "false constant comparison holds lhs in non-const variable");
-  check(has(lit.source, "rt::small_int(70)"), "constant is/2 folds expression directly");
-  check(has(lit.source, "rt::arith_is("), "overflowing constant expression still falls back to rt::arith_is");
   const EmitResult pure_const = emit_user("pc_ok :- 1 < 2.\npc_ng :- 2 < 1.\npc_is(Y) :- Y is 10 + 20 * 3.\n");
   check(!has(pure_const.source, "rt::arith_compare(") && !has(pure_const.source, "rt::arith_is("),
         "constant small-int arithmetic omits dead fallback");
+  check(has(pure_const.source, "std::int64_t iv"), "false constant comparison holds lhs in non-const variable");
+  check(has(pure_const.source, "rt::small_int(70)"), "constant is/2 folds expression directly");
+  const EmitResult lit_ov = emit_user("lit_ov(Y) :- Y is 1152921504606846975 + 1.\n");
+  check(has(lit_ov.source, "rt::arith_is("), "overflowing constant expression still falls back to rt::arith_is");
 
   // 浮動小数・範囲外整数・Big・アトム・未対応関数子・深さ>32・節点数>64 はファストパス非対象でフォールバックのみ。
   for (const std::string& prog : {

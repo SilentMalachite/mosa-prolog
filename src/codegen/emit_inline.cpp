@@ -45,28 +45,25 @@ bool compare_holds(std::string_view op, std::int64_t lhs, std::int64_t rhs) {
   return lhs >= rhs;
 }
 
-bool apply_small_bin(std::string_view name, std::int64_t lhs, std::int64_t rhs, std::int64_t& out) {
-  if (name == "+") return rt::small_add(lhs, rhs, out);
-  if (name == "-") return rt::small_sub(lhs, rhs, out);
-  if (name == "*") return rt::small_mul(lhs, rhs, out);
-  if (name == "//") return rt::small_quot(lhs, rhs, out);
-  if (name == "mod") return rt::small_mod(lhs, rhs, out);
-  if (name == "rem") return rt::small_rem(lhs, rhs, out);
-  return false;
-}
+struct SmallBinOp {
+  std::string_view name;
+  std::string_view helper;
+  bool (*eval)(std::int64_t, std::int64_t, std::int64_t&);
+};
 
-std::optional<std::string_view> small_bin_helper(std::string_view name) {
-  static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kBins{
-      {{"+", "rt::small_add"},
-       {"-", "rt::small_sub"},
-       {"*", "rt::small_mul"},
-       {"//", "rt::small_quot"},
-       {"mod", "rt::small_mod"},
-       {"rem", "rt::small_rem"}}};
-  for (const auto& [op_name, helper] : kBins) {
-    if (name == op_name) return helper;
+const SmallBinOp* find_small_bin(std::string_view name) {
+  static constexpr std::array<SmallBinOp, 6> kBins{{
+      {"+", "rt::small_add", rt::small_add},
+      {"-", "rt::small_sub", rt::small_sub},
+      {"*", "rt::small_mul", rt::small_mul},
+      {"//", "rt::small_quot", rt::small_quot},
+      {"mod", "rt::small_mod", rt::small_mod},
+      {"rem", "rt::small_rem", rt::small_rem},
+  }};
+  for (const SmallBinOp& bin : kBins) {
+    if (name == bin.name) return &bin;
   }
-  return std::nullopt;
+  return nullptr;
 }
 
 std::optional<std::string> unary_type_cond(const Impl& machine, const IrTerm& goal, std::string_view cell) {
@@ -110,7 +107,7 @@ bool can_fast_arith(const Impl& machine, const IrTerm& root) {
       pending.emplace_back(&term->args[0], depth + 1);
       continue;
     }
-    if (term->args.size() == 2 && small_bin_helper(name).has_value()) {
+    if (term->args.size() == 2 && find_small_bin(name) != nullptr) {
       pending.emplace_back(&term->args[1], depth + 1);
       pending.emplace_back(&term->args[0], depth + 1);
       continue;
@@ -136,8 +133,9 @@ std::optional<std::int64_t> eval_const_arith(const Impl& machine, const IrTerm& 
   const auto lhs = eval_const_arith(machine, term.args[0]);
   const auto rhs = eval_const_arith(machine, term.args[1]);
   if (!lhs.has_value() || !rhs.has_value()) return std::nullopt;
+  const SmallBinOp* bin = find_small_bin(name);
   std::int64_t out = 0;
-  return apply_small_bin(name, *lhs, *rhs, out) ? std::optional{out} : std::nullopt;
+  return bin != nullptr && bin->eval(*lhs, *rhs, out) ? std::optional{out} : std::nullopt;
 }
 
 // can_fast_arith で深さ 32 以下を保証した式木を左から右へ短絡評価する。
@@ -167,8 +165,8 @@ std::string emit_arith_expr(ClauseEmit& emit, const IrTerm& term, const std::str
   const std::string rhs = emit_arith_expr(emit, term.args[1], ok);
   const std::string out = emit.fresh("iv");
   emit.line("std::int64_t " + out + " = 0;");
-  emit.line("if (" + ok + " && !" + std::string{*small_bin_helper(name)} + "(" + lhs + ", " + rhs + ", " + out + ")) " +
-            ok + " = false;");
+  emit.line("if (" + ok + " && !" + std::string{find_small_bin(name)->helper} + "(" + lhs + ", " + rhs + ", " + out +
+            ")) " + ok + " = false;");
   return out;
 }
 
@@ -223,7 +221,7 @@ void emit_fast_compare(ClauseEmit& emit, const IrTerm& goal, std::string_view op
     return;
   }
   // 両辺が 61bit 範囲内で確定する純定数式なら、到達不能な else フォールバックを出さない。
-  // 偽のときも MSVC /W4 の C4127（定数条件式）と C4702（到達不能コード）を避けるため非 const 変数経由で判定する。
+  // 偽のときは MSVC /W4 の C4127（定数条件式）を避けるため非 const 変数経由で判定する。
   const auto const_lhs = eval_const_arith(emit.machine, goal.args[0]);
   const auto const_rhs = eval_const_arith(emit.machine, goal.args[1]);
   if (const_lhs.has_value() && const_rhs.has_value()) {
