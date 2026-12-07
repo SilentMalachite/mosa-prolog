@@ -38,3 +38,10 @@ Task 3 は計画の Task 3 の **Interfaces** の宣言を書く。これはそ�
 決定: 第1引数の異なる鍵が 8 個以上の静的述語は `kKeyStates` 配列と `rt::DispatchSpec` 列を `NativeUnit::dispatches` に登録し、`build_unit` が単位ごとに 1 回だけ `UnitState::dispatches` に 2 のべき乗オープンアドレス表を作って `first_key` と `IndexKeyHash` で引く。8 キー未満は `kKeyN` にキー固有節だけを入れ、`push_alternative` は `candidates` を確保せず 2 本の静的 span（`native_states` と `native_other`）を持って `first_of` と `redo_native` が節順で遅延マージする（`push_branch` / `push_soft` は従来の `candidates` を維持）。
 捨てた案: 直列 `if` 鎖のままにする案や生成 C++ 内に二分探索を出す案（キーごとの呼び出し費用や生成コード増が残る）、および `push_alternative` 内で毎回マージ済み配列を確保する案。
 影響: 第1引数の振り分けは期待 O(1)・コード量 O(C) になり、アトム番号がずれた複数の `Machine` でも表を共有できる。`NativeUnit` に 6 引数・7 引数コンストラクタを置いて互換を保ち、`clause_alternative` / `hold_alternatives`（H-05）と `native_has_more` は 2 本の span の両方をみる。
+
+## 改訂（2026-12-07、インライン高速経路）
+
+背景: `mosac` は `X1 is X - 1` のような小整数の算術でも毎回 `emit_build` でヒープに式木を組んでから `rt::arith_is` / `rt::arith_compare` を呼び、`=/2`、`true/0`、単項の型検査も `rt::call_goal` で毎回ゴール枠を確保していた。
+決定: `is/2` と 6 種の算術比較のうち、61 ビット即値整数・変数・単項 `+`/`-`・二項 `+`, `-`, `*`, `//`, `mod`, `rem` から成る有界深さの式には、`src/codegen/emit_inline.cpp` が `runtime.hpp` の移植可能な `constexpr` 補助（`rt::is_small_int`、`rt::small_*`）で確保ゼロの `Tag::Int` 高速経路を出し、型不一致・61 ビットあふれ・ゼロ除算の `else` 枝だけで項を組んで `rt::arith_is` / `rt::arith_compare` へ戻す。`true/0`、`=/2`（`rt::unify`）、ISO の単項型検査 8 種（`var/1`、`nonvar/1`、`atom/1`、`integer/1`、`float/1`、`number/1`、`atomic/1`、`compound/1`）も同じ状態関数にインライン展開し、`rt::cleanup_pending` が真のカット直後は次の歩みへ譲るよう `runs_inline` に含める（ADR 0016）。
+捨てた案: 浮動小数・`IntBox`・`Big` の演算や誤り送出まで生成 C++ に展開する案（生成コードが膨らみ ISO の丸め・誤り規則が二重化する）、および乗算あふれ判定に非標準の `__int128` を使う案（MSVC で壊れる）。
+影響: 小整数再帰・単一化・型検査がヒープ確保とトランポリン歩み無しで動き、境界値や誤り文脈は `libmosa` へのフォールバックでインタプリタと完全一致を保つ。生成 C++ は Clang・GCC・MSVC で未定義動作ゼロ・警告ゼロを維持する。
