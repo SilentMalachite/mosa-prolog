@@ -424,6 +424,140 @@ void keyless_no_quadratic_bloat() {
   check(has(result.source, "kOther{"), "keyless_no_quadratic_bloat emits kOther once");
 }
 
+// 61bit 小整数 constexpr 補助の境界・オーバーフロー・符号付き4象限を検証する。
+constexpr bool small_int_add_sub_ok() {
+  namespace rt = mosa::rt;
+  std::int64_t out = 0;
+  if (!rt::is_small_int(rt::kSmallMin) || rt::is_small_int(rt::kSmallMin - 1)) return false;
+  if (!rt::is_small_int(rt::kSmallMax) || rt::is_small_int(rt::kSmallMax + 1)) return false;
+  if (!rt::small_neg(rt::kSmallMax, out) || out != -rt::kSmallMax) return false;
+  if (rt::small_neg(rt::kSmallMin, out)) return false;
+  if (!rt::small_add(rt::kSmallMax, 0, out) || out != rt::kSmallMax) return false;
+  if (rt::small_add(rt::kSmallMax, 1, out) || rt::small_add(rt::kSmallMin, -1, out)) return false;
+  if (!rt::small_sub(rt::kSmallMin, 0, out) || out != rt::kSmallMin) return false;
+  if (rt::small_sub(rt::kSmallMin, 1, out) || rt::small_sub(rt::kSmallMax, -1, out)) return false;
+  return true;
+}
+
+constexpr bool small_int_mul_div_ok() {
+  namespace rt = mosa::rt;
+  std::int64_t out = 0;
+  constexpr std::int64_t p30 = std::int64_t{1} << 30;
+  if (!rt::small_mul(p30 - 1, p30 - 1, out) || out != (p30 - 1) * (p30 - 1)) return false;
+  if (rt::small_mul(p30, p30, out)) return false;
+  if (!rt::small_mul(-p30, p30, out) || out != rt::kSmallMin) return false;
+  if (rt::small_mul(-p30, p30 + 1, out) || rt::small_mul(rt::kSmallMin, -1, out)) return false;
+  if (!rt::small_mul(0, rt::kSmallMin, out) || out != 0) return false;
+  if (rt::small_quot(rt::kSmallMin, -1, out) || rt::small_quot(7, 0, out)) return false;
+  if (!rt::small_quot(-7, 3, out) || out != -2) return false;
+  if (!rt::small_mod(7, 3, out) || out != 1 || !rt::small_mod(-7, 3, out) || out != 2) return false;
+  if (!rt::small_mod(7, -3, out) || out != -2 || !rt::small_mod(-7, -3, out) || out != -1) return false;
+  if (!rt::small_mod(rt::kSmallMin, -1, out) || out != 0 || rt::small_mod(7, 0, out)) return false;
+  if (!rt::small_rem(7, 3, out) || out != 1 || !rt::small_rem(-7, 3, out) || out != -1) return false;
+  if (!rt::small_rem(7, -3, out) || out != 1 || !rt::small_rem(-7, -3, out) || out != -1) return false;
+  return rt::small_rem(rt::kSmallMin, -1, out) && out == 0 && !rt::small_rem(7, 0, out);
+}
+
+static_assert(small_int_add_sub_ok(), "small_int_add_sub_ok");
+static_assert(small_int_mul_div_ok(), "small_int_mul_div_ok");
+
+std::string balanced_sum(int leaves) {
+  if (leaves <= 1) return "1";
+  return "(" + balanced_sum(leaves / 2) + " + " + balanced_sum(leaves - leaves / 2) + ")";
+}
+
+std::string repeated_neg(int depth) {
+  std::string out;
+  for (int i = 0; i < depth; ++i) out += "-(";
+  out += "X";
+  for (int i = 0; i < depth; ++i) out += ")";
+  return out;
+}
+
+void arith_fast_path() {
+  const EmitResult inc = emit_user("inc(X, Y) :- Y is X + 1.\n");
+  check(has(inc.source, "rt::small_add("), "inc emits small_add fast path");
+  check(has(inc.source, "rt::unify(m, "), "inc unifies fast-path result");
+  const auto alloc_pos = inc.source.find("rt::alloc(");
+  const auto else_pos = inc.source.find("} else {");
+  check(alloc_pos != std::string::npos && else_pos != std::string::npos && alloc_pos > else_pos,
+        "inc isolates expression rt::alloc in fallback else branch");
+
+  const EmitResult ops =
+      emit_user("calc(X, Y, Z) :- Z is -(X * 2) + +Y - (Y // 3) + (Y mod 5) + (Y rem 7), X + 1 < Y * 2.\n");
+  check(has(ops.source, "rt::small_neg(") && has(ops.source, "rt::small_mul(") &&
+            has(ops.source, "rt::small_sub(") && has(ops.source, "rt::small_quot(") &&
+            has(ops.source, "rt::small_mod(") && has(ops.source, "rt::small_rem("),
+        "calc emits all small-int operators");
+  check(!has_double_underscore(ops.source), "arith fast path has no double underscore");
+
+  const EmitResult lit = emit_user("lit :- 1 < 2.\n");
+  check(has(lit.source, "std::int64_t iv"), "constant comparison holds lhs in non-const variable");
+
+  // 浮動小数・範囲外整数・Big・アトム・未対応関数子・深さ>32・節点数>64 はファストパス非対象でフォールバックのみ。
+  for (const std::string& prog : {
+           std::string{"fl(X, Y) :- Y is X + 0.5.\n"},
+           std::string{"bigc(X, Y) :- Y is X + 1152921504606846976.\n"},
+           std::string{"biglit(X, Y) :- Y is X + 1267650600228229401496703205376.\n"},
+           std::string{"at(Y) :- Y is pi + 1.\n"},
+           std::string{"fn(X, Y) :- Y is abs(X).\n"},
+           "d33(X, Y) :- Y is " + repeated_neg(33) + ".\n",
+           "n65(Y) :- Y is " + balanced_sum(33) + ".\n",
+       }) {
+    const EmitResult skip = emit_user(prog);
+    check(!has(skip.source, "rt::small_add(") && !has(skip.source, "rt::small_neg("),
+          "non-fast expression emits fallback only: " + prog);
+  }
+
+  // 深さ 32・節点数 63 の境界内式はファストパスを通る。
+  const EmitResult edge = emit_user("d32(X, Y) :- Y is " + repeated_neg(32) + ".\nn63(Y) :- Y is " + balanced_sum(32) + ".\n");
+  check(has(edge.source, "rt::small_neg(") && has(edge.source, "rt::small_add("), "depth 32 and nodes 63 use fast path");
+}
+
+void basic_builtins_inlined() {
+  const EmitResult result = emit_user(
+      "bt(X, Y) :- true, X = Y, var(X), nonvar(Y), atom(X), integer(X), float(X), number(X), atomic(X), compound(X).\n");
+  check(result.translated == 1 && result.interpreted == 0, "bt translated");
+  check(!has(result.source, "rt::call_goal("), "basic builtins emit no call_goal");
+  check(has(result.source, "rt::unify(m, "), "=/2 emits rt::unify");
+  check(has(result.source, "rt::unbound(") && has(result.source, ".tag() == Tag::Atom") &&
+            has(result.source, "mosa::is_integer_tag(") && has(result.source, ".tag() == Tag::Float") &&
+            has(result.source, ".tag() == Tag::Str") && has(result.source, ".tag() == Tag::Lis"),
+        "unary type tests emit inline deref and tag checks");
+  const auto calls_at = result.source.find("kCalls{");
+  const auto calls_end = result.source.find("};", calls_at);
+  check(calls_at != std::string::npos && calls_end != std::string::npos, "kCalls present");
+  if (calls_at != std::string::npos && calls_end != std::string::npos) {
+    check(calls_end - calls_at <= 12, "kCalls table is empty");
+  }
+  check(!has_double_underscore(result.source), "inlined builtins have no double underscore");
+}
+
+void cut_cleanup_yield_inlined() {
+  for (const std::string_view prog : {"yc_eq(X) :- !, X = 1.\n", "yc_ty(X) :- !, integer(X).\n",
+                                      "yc_ar(X, Y) :- !, Y is X + 1.\n", "yc_it(X) :- (p(X) -> X = 1 ; X = 2).\np(1).\n"}) {
+    const EmitResult res = emit_user(prog);
+    check(has(res.source, "if (rt::cleanup_pending(m)) {"), "cut before inline goal yields to pending cleanup");
+    check(has(res.source, "return rt::proceed(m, "), "yield_after_cut proceeds to continuation frame");
+  }
+}
+
+void unreachable_cont_frames_skipped() {
+  const EmitResult result = emit_user(
+      "uc_catch(X, R) :- catch((X = ok, throw(b(X))), b(R), true).\n"
+      "uc_not(X) :- \\+ (X = 1, fail).\n"
+      "uc_ite(X, Z) :- ((X = 1, fail) -> Z = 2 ; Z = 3).\n"
+      "uc_soft_else(X, Z) :- ((X = 1, fail) *-> Z = 2 ; Z = 3).\n"
+      "uc_if(X, Z) :- ((X = 1, fail) -> Z = 2), Z = 3.\n"
+      "uc_soft(X, Z) :- ((X = 1, fail) *-> Z = 2), Z = 3.\n");
+  check(result.translated == 6 && result.interpreted == 0, "unreachable cont cases all translated");
+  check(!has(result.source, "rt::catch_exit("), "inline throw in catch skips exit frame");
+  check(!has(result.source, "rt::cut_to(m, static_cast<std::size_t>(rt::small_value(rt::var(r, frame, 0))));"),
+        "inline dead condition skips done/then cut frames");
+  check(!has(result.source, "rt::push_soft("), "inline dead soft-if skips push_soft");
+  check(!has(result.source, "rt::small_int(2)"), "unreachable then branch is skipped");
+}
+
 }  // namespace
 
 int main() {
@@ -455,5 +589,10 @@ int main() {
   small_dispatch_merges_other();
   table_dispatch_emitted();
   keyless_no_quadratic_bloat();
+  check(small_int_add_sub_ok() && small_int_mul_div_ok(), "small_int constexpr helpers");
+  arith_fast_path();
+  basic_builtins_inlined();
+  cut_cleanup_yield_inlined();
+  unreachable_cont_frames_skipped();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

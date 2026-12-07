@@ -324,3 +324,127 @@ test(native_h05_call_new,
                                 findall(Z, h05_live(Z), N)
                     ; N = [])), L)),
      solutions([L = [1-[10, 20, 30], 2-[], 3-[]]])).
+
+% 算術 61bit ファストパスとフォールバック、および基本組み込み述語インライン化の検査
+nat_add(A, B, R) :- R is A + B.
+nat_sub(A, B, R) :- R is A - B.
+nat_mul(A, B, R) :- R is A * B.
+nat_quot(A, B, R) :- R is A // B.
+nat_mod(A, B, R) :- R is A mod B.
+nat_rem(A, B, R) :- R is A rem B.
+nat_uplus(A, R) :- R is +A.
+nat_neg(A, R) :- R is -A.
+nat_lit_cmp_ok :- 1 < 2.
+nat_lit_cmp_fail :- 2 < 1.
+nat_mixed_float(A, R) :- R is A + 0.5.
+nat_eq_float(A) :- A =:= 1.0.
+nat_left_lit(A) :- 3 is A + 1.
+nat_left_atom(A) :- foo is A + 1.
+nat_left_anon(A) :- _ is A + 1.
+nat_div0_then_inst(B, R) :- R is (1 // 0) + B.
+nat_inst_then_div0(A, R) :- R is A + (1 // 0).
+nat_inline_eq(X, Y) :- X = Y.
+nat_inline_true :- true.
+nat_var(X) :- var(X).
+nat_nonvar(X) :- nonvar(X).
+nat_atom(X) :- atom(X).
+nat_integer(X) :- integer(X).
+nat_float(X) :- float(X).
+nat_number(X) :- number(X).
+nat_atomic(X) :- atomic(X).
+nat_compound(X) :- compound(X).
+nat_scc_note(Key, X) :- ( var(X) -> nb_setval(Key, unbound) ; nb_setval(Key, X) ).
+nat_scc_cut_eq(X) :- setup_call_cleanup(true, (Z = 1 ; Z = 2), nat_scc_note(nat_scc_u, X)), !, X = Z.
+nat_scc_commit_eq(X) :- ( setup_call_cleanup(true, (Z = 1 ; Z = 2), nat_scc_note(nat_scc_cu, X)) -> X = Z ; X = none ).
+nat_scc_cut_type(X, R) :- setup_call_cleanup(true, (true ; true), X = clean), !, ( nat_nonvar(X) -> R = bound ; R = var ).
+nat_scc_commit_type(X, R) :- ( setup_call_cleanup(true, (true ; true), X = clean) -> ( nat_var(X) -> R = var ; R = bound ) ; R = else ).
+nat_scc_cut_arith(X, Y) :- setup_call_cleanup(true, (true ; true), X = 10), !, Y is X + 1.
+nat_scc_commit_arith(X, Y) :- ( setup_call_cleanup(true, (true ; true), X = 10) -> Y is X + 1 ; Y = 0 ).
+
+% 61bit 境界値（kSmallMin = -1152921504606846976, kSmallMax = 1152921504606846975）
+test(nat_fast_add_max_0, nat_add(1152921504606846975, 0, R), solutions([R = 1152921504606846975])).
+test(nat_fast_add_max_1, (nat_add(1152921504606846975, 1, R), R == 1152921504606846976), true).
+test(nat_fast_sub_min_0, nat_sub(-1152921504606846976, 0, R), solutions([R = -1152921504606846976])).
+test(nat_fast_sub_min_1, (nat_sub(-1152921504606846976, 1, R), R == -1152921504606846977), true).
+test(nat_fast_neg_min, (nat_neg(-1152921504606846976, R), R == 1152921504606846976), true).
+test(nat_fast_neg_max, nat_neg(1152921504606846975, R), solutions([R = -1152921504606846975])).
+test(nat_fast_uplus, nat_uplus(42, R), solutions([R = 42])).
+test(nat_fast_quot_min_neg1, (nat_quot(-1152921504606846976, -1, R), R == 1152921504606846976), true).
+test(nat_fast_mul_30_ok, nat_mul(1073741823, 1073741823, R), solutions([R = 1152921502459363329])).
+test(nat_fast_mul_30_over, (nat_mul(1073741824, 1073741824, R), R == 1152921504606846976), true).
+test(nat_fast_mul_min_exact, nat_mul(-1073741824, 1073741824, R), solutions([R = -1152921504606846976])).
+test(nat_fast_mul_61_over, (nat_mul(-1073741824, 1073741825, R), R == -1152921505680588800), true).
+test(nat_fast_mul_big, (nat_mul(1152921504606846975, 1152921504606846975, R), R == 1329227995784915870597964051066650625), true).
+test(nat_fast_mul_zero_min, nat_mul(0, -1152921504606846976, R), solutions([R = 0])).
+
+% 負数 4 象限の //, mod, rem
+test(nat_fast_quot_4q, (nat_quot(7, 3, A), nat_quot(-7, 3, B), nat_quot(7, -3, C), nat_quot(-7, -3, D)),
+     solutions([(A = 2, B = -2, C = -2, D = 2)])).
+test(nat_fast_mod_4q, (nat_mod(7, 3, A), nat_mod(-7, 3, B), nat_mod(7, -3, C), nat_mod(-7, -3, D)),
+     solutions([(A = 1, B = 2, C = -2, D = -1)])).
+test(nat_fast_rem_4q, (nat_rem(7, 3, A), nat_rem(-7, 3, B), nat_rem(7, -3, C), nat_rem(-7, -3, D)),
+     solutions([(A = 1, B = -1, C = 1, D = -1)])).
+test(nat_fast_mod_rem_exact, (nat_mod(-6, 3, A), nat_mod(6, -3, B), nat_rem(-6, 3, C), nat_rem(6, -3, D)),
+     solutions([(A = 0, B = 0, C = 0, D = 0)])).
+test(nat_fast_mod_rem_min_neg1, (nat_mod(-1152921504606846976, -1, A), nat_rem(-1152921504606846976, -1, B)),
+     solutions([(A = 0, B = 0)])).
+
+% フォールバック一致（エラー・浮動小数・複合式変数・左辺形状・定数比較）
+test(nat_fast_quot_zero, nat_quot(1, 0, _), error(evaluation_error(zero_divisor))).
+test(nat_fast_mod_zero, nat_mod(1, 0, _), error(evaluation_error(zero_divisor))).
+test(nat_fast_rem_zero, nat_rem(1, 0, _), error(evaluation_error(zero_divisor))).
+test(nat_fast_add_inst, nat_add(_, 1, _), error(instantiation_error)).
+test(nat_fast_div0_before_inst, nat_div0_then_inst(_, _), error(evaluation_error(zero_divisor))).
+test(nat_fast_inst_before_div0, nat_inst_then_div0(_, _), error(instantiation_error)).
+test(nat_fast_float_var, nat_add(1, 1.5, R), solutions([R = 2.5])).
+test(nat_fast_float_expr, nat_mixed_float(1, R), solutions([R = 1.5])).
+test(nat_fast_eq_float, nat_eq_float(1), true).
+test(nat_fast_expr_in_var, nat_mul(1+1, 3, R), solutions([R = 6])).
+test(nat_fast_left_lit_ok, nat_left_lit(2), true).
+test(nat_fast_left_lit_fail, nat_left_lit(1), fail).
+test(nat_fast_left_atom_fail, nat_left_atom(1), fail).
+test(nat_fast_left_anon_ok, nat_left_anon(1), true).
+test(nat_fast_lit_cmp_ok, nat_lit_cmp_ok, true).
+test(nat_fast_lit_cmp_fail, nat_lit_cmp_fail, fail).
+test(nat_fast_cmp_float_var, (cmp(lt, 1, 1.5), cmp(eq, 2, 2.0), cmp(gt, 1152921504606846976, 1152921504606846975)), true).
+
+% インライン =/2・true/0・単項型判定 8 種
+test(nat_inline_true, nat_inline_true, true).
+test(nat_inline_eq_var, (nat_inline_eq(X, Y), X == Y), true).
+test(nat_inline_eq_struct, (nat_inline_eq(f(A, 1), f(a, B)), A == a, B == 1), true).
+test(nat_inline_eq_fail, nat_inline_eq(1, 2), fail).
+test(nat_inline_eq_signed_zero_fail, nat_inline_eq(0.0, -0.0), fail).
+test(nat_inline_eq_zero_ok, nat_inline_eq(0.0, 0.0), true).
+test(nat_inline_var, (nat_var(_), \+ nat_var(1)), true).
+test(nat_inline_nonvar, (nat_nonvar([]), \+ nat_nonvar(_)), true).
+test(nat_inline_atom, (nat_atom(foo), nat_atom([]), \+ nat_atom(1), \+ nat_atom(_)), true).
+test(nat_inline_integer, (nat_integer(1), nat_integer(1152921504606846976), nat_integer(1267650600228229401496703205376), \+ nat_integer(1.0)), true).
+test(nat_inline_float, (nat_float(1.5), \+ nat_float(1)), true).
+test(nat_inline_number, (nat_number(1), nat_number(1.5), nat_number(1267650600228229401496703205376), \+ nat_number(a)), true).
+test(nat_inline_atomic, (nat_atomic(a), nat_atomic([]), nat_atomic(1), nat_atomic(1.5), \+ nat_atomic(f(1)), \+ nat_atomic(_)), true).
+test(nat_inline_compound, (nat_compound([1]), nat_compound(f(1)), \+ nat_compound([]), \+ nat_compound(a)), true).
+
+% setup_call_cleanup/3 + カット直後のインライン述語譲歩（ADR 0016）
+test(nat_scc_cut_eq, (nat_scc_cut_eq(X), nb_getval(nat_scc_u, V)), solutions([(X = 1, V = unbound)])).
+test(nat_scc_commit_eq, (nat_scc_commit_eq(X), nb_getval(nat_scc_cu, V)), solutions([(X = 1, V = unbound)])).
+test(nat_scc_cut_type, nat_scc_cut_type(_, R), solutions([R = bound])).
+test(nat_scc_commit_type, nat_scc_commit_type(_, R), solutions([R = bound])).
+test(nat_scc_cut_arith, nat_scc_cut_arith(_, Y), solutions([Y = 11])).
+test(nat_scc_commit_arith, nat_scc_commit_arith(_, Y), solutions([Y = 11])).
+
+% インライン条件が fail/throw で終わる制御構文（到達不能な継続枠スキップの検証）
+nat_uc_catch(R) :- catch((X = ok, throw(b(X))), b(R), true).
+nat_uc_not(X) :- \+ (X = 1, fail).
+nat_uc_ite(Z) :- ( (X = 1, fail) -> Z = 2 ; Z = 3 ).
+nat_uc_ite_err(Z) :- ( (Y is foo, fail) -> Z = 2 ; Z = 3 ).
+nat_uc_soft_else(Z) :- ( (_ = 1, fail) *-> Z = 2 ; Z = 3 ).
+nat_uc_if(Z) :- ( (_ = 1, fail) -> Z = 2 ), Z = 3.
+nat_uc_soft(Z) :- ( (_ = 1, fail) *-> Z = 2 ), Z = 3.
+
+test(nat_uc_catch, nat_uc_catch(R), solutions([R = ok])).
+test(nat_uc_not, (nat_uc_not(X), var(X)), true).
+test(nat_uc_ite, nat_uc_ite(Z), solutions([Z = 3])).
+test(nat_uc_ite_err, nat_uc_ite_err(_), error(type_error(evaluable, foo/0))).
+test(nat_uc_soft_else, nat_uc_soft_else(Z), solutions([Z = 3])).
+test(nat_uc_if, nat_uc_if(_), fail).
+test(nat_uc_soft, nat_uc_soft(_), fail).
