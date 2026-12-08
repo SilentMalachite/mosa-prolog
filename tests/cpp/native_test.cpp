@@ -432,9 +432,8 @@ void dispatch_lookup_multi_machine() {
 constinit mosa::rt::UnitTag kMergeTag{};
 std::size_t g_merge_hits = 0;
 
-void merge_p_2(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void merge_p_2(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   ++g_merge_hits;
-  const mosa::rt::Regs r = mosa::rt::regs(m, kMergeTag);
   static constexpr std::array<std::uint32_t, 2> kKeyed{mosa::rt::state_of(1, 0), mosa::rt::state_of(3, 0)};
   static constexpr std::array<std::uint32_t, 2> kOther{mosa::rt::state_of(2, 0), mosa::rt::state_of(4, 0)};
   switch (state) {

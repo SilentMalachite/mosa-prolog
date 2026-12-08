@@ -133,7 +133,7 @@ rt::UnitState build_unit(Impl& machine, const rt::NativeUnit& unit) {
   for (const std::string_view atom : unit.atoms) state.atoms.push_back(machine.atoms.intern(atom));
   for (const rt::NativeCallee& callee : unit.calls) {
     const PredKey key = key_of(machine, callee.module, callee.name, callee.arity);
-    state.calls.push_back(rt::NativeCall{key.module, key.name, key.arity, nullptr});
+    state.calls.push_back(rt::NativeCall{key.module, key.name, key.arity, nullptr, nullptr});
   }
   for (const rt::NativeEntry& entry : unit.entries) {
     state.entries.push_back(key_of(machine, entry.module, entry.name, entry.arity));
@@ -149,13 +149,18 @@ bool attachable(const Impl& machine, const Predicate* predicate, std::uint64_t f
   return clause_fingerprint(machine.atoms, *predicate) == fingerprint;
 }
 
-void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc) {
+void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::UnitState* unit) {
   predicate.native = proc;
+  predicate.native_unit = unit;
+  if (proc != nullptr && unit != nullptr) machine.native_proc_units[proc] = unit->slot;
   // 付けている間は位置で引く。前に外したときの番号は、指紋の同じ今の定義の位置と同じ節を指す。
   predicate.native_ids.clear();
-  for (rt::UnitState& unit : machine.native_units) {
-    for (rt::NativeCall& call : unit.calls) {
-      if (same_key(call, predicate)) call.proc = proc;
+  for (rt::UnitState& item : machine.native_units) {
+    for (rt::NativeCall& call : item.calls) {
+      if (same_key(call, predicate)) {
+        call.proc = proc;
+        call.unit = unit;
+      }
     }
   }
 }
@@ -169,16 +174,18 @@ std::size_t unit_slot(Impl& machine, const rt::UnitTag* tag) {
 }
 
 void attach_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit) {
+  rt::UnitState& state = machine.native_units[slot];
   for (std::size_t index = 0; index < unit.entries.size(); ++index) {
-    Predicate* predicate = find_pred(machine, machine.native_units[slot].entries[index]);
+    Predicate* predicate = find_pred(machine, state.entries[index]);
     if (attachable(machine, predicate, unit.entries[index].fingerprint)) {
-      attach(machine, *predicate, unit.entries[index].proc);
+      attach(machine, *predicate, unit.entries[index].proc, &state);
     }
   }
   // 先に入った単位が付けた述語も、この単位から直に呼ぶ。呼び先は同じモジュールで引き、取り込みは辿らない。
-  for (rt::NativeCall& call : machine.native_units[slot].calls) {
+  for (rt::NativeCall& call : state.calls) {
     const Predicate* predicate = find_pred(machine, PredKey{call.module, call.name, call.arity});
     call.proc = predicate == nullptr ? nullptr : predicate->native;
+    call.unit = predicate == nullptr ? nullptr : predicate->native_unit;
   }
 }
 
@@ -331,17 +338,28 @@ bool native_eligible(const Impl& machine, const Predicate& predicate) {
 void detach_native(Impl& machine, Predicate& predicate) {
   if (predicate.native == nullptr) return;
   hold_native_scans(machine, predicate);
+  // H-05 のもとで開いている Ctrl::Native や push_branch/push_soft の slot >= 1023 解決を残すため、
+  // native_proc_units の登録は消さない（ADR 0031）。
   predicate.native = nullptr;
+  predicate.native_unit = nullptr;
   for (rt::UnitState& unit : machine.native_units) {
     for (rt::NativeCall& call : unit.calls) {
-      if (same_key(call, predicate)) call.proc = nullptr;
+      if (same_key(call, predicate)) {
+        call.proc = nullptr;
+        call.unit = nullptr;
+      }
     }
   }
 }
 
 std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
   const auto slot = unit_slot(machine, unit.tag);
-  machine.native_units[slot] = build_unit(machine, unit);
+  rt::UnitState state = build_unit(machine, unit);
+  state.slot = static_cast<std::uint32_t>(slot);
+  machine.native_units[slot] = std::move(state);
+  for (const rt::NativeEntry& entry : unit.entries) {
+    if (entry.proc != nullptr) machine.native_proc_units.try_emplace(entry.proc, static_cast<std::uint32_t>(slot));
+  }
   return slot;
 }
 
@@ -423,8 +441,9 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   words[3] = cont;
   for (std::size_t index = 0; index < args.size(); ++index) words[kFrameHead + index] = args[index].raw();
   machine.ip = at;
-  // 外した述語と取り込んだ述語の proc は空。枠は普通のゴール枠なので run_builtin と enter_user が引く。
+  // 外した述語と取り込んだ述語の proc/unit は空。枠は普通のゴール枠なので run_builtin と enter_user が引く。
   machine.native_next = callee.proc;
+  machine.native_next_unit = callee.unit;
 }
 
 void cut_to(Machine::Impl& machine, std::size_t barrier) { trim_stack(machine, barrier); }

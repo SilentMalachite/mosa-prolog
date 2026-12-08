@@ -516,6 +516,7 @@ StopKind run_aside(Impl& machine, SavedExec& saved, Cell goal) {
     // スタックは run_parked が戻す。
     machine.pending_cleanups.clear();
     machine.native_next = nullptr;
+    machine.native_next_unit = nullptr;
     restore_state(machine, heap_mark, saved.trail_size, saved.extras_mark);
     throw;
   }

@@ -20,7 +20,8 @@
 
 namespace mosa::rt {
 
-using NativeProc = void (*)(Machine::Impl& machine, std::uint64_t frame, std::uint32_t state);
+struct Regs;
+using NativeProc = void (*)(Machine::Impl& machine, Regs& regs, std::uint64_t frame, std::uint32_t state);
 struct UnitTag { char unused = 0; };  // 翻訳単位ごとに constinit で 1 つ置く。番地だけを使う
 struct UnitState;                     // Machine ごとの単位の表。internal.hpp で定義する
 struct NativeEntry { std::string_view module; std::string_view name; std::uint16_t arity;
@@ -56,6 +57,9 @@ struct Regs { const std::uint64_t* words; const std::uint32_t* atoms; const Unit
 inline constexpr std::size_t kFrameHead = 4;    // ゴール枠の頭。引数は frame + 4 + i
 inline constexpr std::size_t kNativeVars = 5;   // Ctrl::Native の変数は frame + 5 + i
 inline constexpr std::uint64_t kNativeBit = std::uint64_t{1} << 63;
+inline constexpr std::uint64_t kNativeCountMask = 0x1FFFFFU;  // Ctrl::Native 語 1 の変数個数欄（bits 32..52）
+inline constexpr unsigned kNativeUnitShift = 53;              // Ctrl::Native 語 1 の単位スロット欄（bits 53..62）
+inline constexpr std::uint32_t kNativeUnitUnknown = 0x3FFU;
 inline constexpr std::uint32_t kCall = 0;
 
 // 節は 1 から数える。goal 0 は節の頭部に入る状態なので、状態 0（呼び出し）と重ならない。
@@ -222,8 +226,9 @@ void bind(Machine::Impl& machine, Cell variable, Cell value);                 //
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut);
-[[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, NativeProc proc, std::uint32_t state, std::size_t cut,
-                                         std::uint64_t cont, std::span<const Cell> vars);
+[[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
+                                         std::uint32_t state, std::size_t cut, std::uint64_t cont,
+                                         std::span<const Cell> vars);
 void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
                       std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,

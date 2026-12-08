@@ -20,6 +20,7 @@ void push_branch(Machine::Impl& machine, std::uint64_t frame, std::size_t cut) {
   Entry entry;
   entry.pick = Pick::Native;
   entry.native = std::bit_cast<NativeProc>(machine.heap.word_at(frame + 4));
+  entry.native_unit = frame_native_unit(machine, frame);
   entry.redo_goal = frame;
   entry.candidates = id_list(machine);
   entry.candidates.push_back(static_cast<std::uint32_t>(machine.heap.word_at(frame + 1)));

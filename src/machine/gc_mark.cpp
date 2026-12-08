@@ -16,8 +16,6 @@
 namespace mosa {
 namespace {
 
-constexpr std::uint64_t k_count_mask = 0x7FFFFFFFU;
-
 class Marker final : public GcVisitor {
  public:
   Marker(Impl& machine, GcMarks& marks) : GcVisitor(++machine.gc_pass), machine_(machine), marks_(marks) {}
@@ -141,7 +139,7 @@ void Marker::mark_frame(std::size_t at) {
     if (at + rt::kNativeVars > marks_.used) return;
     set(at + 4, WordKind::Raw);
     first = at + rt::kNativeVars;
-    count = static_cast<std::size_t>((info >> 32) & k_count_mask);
+    count = static_cast<std::size_t>((info >> 32) & rt::kNativeCountMask);
   }
   for (std::size_t index = 0; index < count; ++index) mark_cell_word(first + index);
   const std::uint64_t cont = word(at + 3);

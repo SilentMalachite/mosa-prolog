@@ -34,7 +34,7 @@ bool identifier_unit(char unit) {
 
 // fail や throw だけの状態は r や frame を読まないので、使わない引数は名前を伏せる（-Wunused-parameter を誤りにしてある）。
 std::string function_text(const std::string& name, const std::string& body) {
-  const std::string regs = uses_identifier(body, "r") ? "const rt::Regs& r" : "const rt::Regs& /*r*/";
+  const std::string regs = uses_identifier(body, "r") ? "rt::Regs& r" : "rt::Regs& /*r*/";
   const std::string frame = uses_identifier(body, "frame") ? "std::uint64_t frame" : "std::uint64_t /*frame*/";
   return "void " + name + "(Machine::Impl& m, " + regs + ", " + frame + ") {\n" + body + "}\n\n";
 }
@@ -146,7 +146,7 @@ std::string make_frame(ClauseCtx& ctx, ClauseEmit& emit, std::string_view stem, 
   for (const std::uint32_t slot : live) cells.push_back(var_name(slot));
   const std::string kept = cell_list(emit, "k", cells);
   const std::string frame = emit.fresh(stem);
-  emit.line("const auto " + frame + " = rt::resume_frame(m, &" + ctx.name.proc + ", " +
+  emit.line("const auto " + frame + " = rt::resume_frame(m, r, &" + ctx.name.proc + ", " +
             state_text(ctx.name.clause, state) + ", " + cut + ", " + cont + ", " + kept + ");");
   return frame;
 }

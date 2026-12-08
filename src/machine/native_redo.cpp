@@ -12,18 +12,43 @@ namespace mosa {
 
 // 枠の語 4 に関数の番地を語として置く。番地が 1 語に収まらない環境では枠の形が成り立たない。
 static_assert(sizeof(rt::NativeProc) == sizeof(std::uint64_t));
+// Ctrl::Native 語 1 のビット配分（0..31: state、32..52: vars.size、53..62: unit slot、63: kNativeBit）が重ならないこと。
+static_assert(rt::kNativeUnitShift + 10 == 63);
+static_assert(((rt::kNativeCountMask << 32) & (std::uint64_t{rt::kNativeUnitUnknown} << rt::kNativeUnitShift)) == 0);
+static_assert((rt::kNativeBit & (std::uint64_t{rt::kNativeUnitUnknown} << rt::kNativeUnitShift)) == 0);
 
-void call_native(Impl& machine, rt::NativeProc proc, std::uint64_t frame) {
+rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut) {
+  return rt::Regs{machine.heap.data(), unit == nullptr ? nullptr : unit->atoms.data(), unit, cut};
+}
+
+const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame) {
+  const std::uint64_t info = machine.heap.word_at(frame + 1);
+  const auto slot = static_cast<std::uint32_t>((info >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
+  if (slot < rt::kNativeUnitUnknown) {
+    return slot < machine.native_units.size() ? &machine.native_units[slot] : nullptr;
+  }
+  const auto proc = std::bit_cast<rt::NativeProc>(machine.heap.word_at(frame + 4));
+  if (const auto it = machine.native_proc_units.find(proc); it != machine.native_proc_units.end()) {
+    return it->second < machine.native_units.size() ? &machine.native_units[it->second] : nullptr;
+  }
+  return nullptr;
+}
+
+void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, std::uint64_t frame) {
   // enter_user の boundary と同じ。節の選択点を積む前の高さが、この呼び出しのカット境界である。
-  machine.native_cut = machine.stack.size();
-  proc(machine, frame, rt::kCall);
+  const std::size_t cut = machine.stack.size();
+  machine.native_cut = cut;
+  rt::Regs regs = make_native_regs(machine, unit, cut);
+  proc(machine, regs, frame, rt::kCall);
 }
 
 void resume_native(Impl& machine) {
   const auto word = machine.heap.word_at(machine.ip + 1);
   const auto proc = std::bit_cast<rt::NativeProc>(machine.heap.word_at(machine.ip + 4));
+  const rt::UnitState* unit = frame_native_unit(machine, machine.ip);
   // 再開の状態ではカット境界を枠の語 2 から読むので、native_cut は設定しない。
-  proc(machine, machine.ip, static_cast<std::uint32_t>(word));
+  rt::Regs regs = make_native_regs(machine, unit, machine.native_cut);
+  proc(machine, regs, machine.ip, static_cast<std::uint32_t>(word));
 }
 
 bool redo_native(Impl& machine) {
@@ -50,23 +75,29 @@ bool redo_native(Impl& machine) {
     last = top.next >= top.candidates.size();
   }
   const auto proc = top.native;
+  const rt::UnitState* unit = top.native_unit;
   const auto frame = top.redo_goal;
   const auto cut = top.cut;
   // 最後の候補なら選択点を外してから入る。残すと、その節のカットより下に空の選択点が残る。
   if (last) machine.stack.pop_back();
   machine.native_cut = cut;
-  proc(machine, frame, state);
+  rt::Regs regs = make_native_regs(machine, unit, cut);
+  proc(machine, regs, frame, state);
   return true;
 }
 
 namespace rt {
 
-std::uint64_t resume_frame(Machine::Impl& machine, NativeProc proc, std::uint32_t state, std::size_t cut,
-                           std::uint64_t cont, std::span<const Cell> vars) {
+std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc, std::uint32_t state,
+                           std::size_t cut, std::uint64_t cont, std::span<const Cell> vars) {
+  if (vars.size() > kNativeCountMask) throw ResourceLimit("heap_limit");
+  const std::uint32_t slot =
+      (regs.unit != nullptr && regs.unit->slot < kNativeUnitUnknown) ? regs.unit->slot : kNativeUnitUnknown;
   const auto at = machine.heap.allocate_words(kNativeVars + vars.size());
   auto* words = const_cast<std::uint64_t*>(machine.heap.data()) + at;
   words[0] = 0;
-  words[1] = kNativeBit | (static_cast<std::uint64_t>(vars.size()) << 32) | state;
+  words[1] = kNativeBit | (static_cast<std::uint64_t>(slot) << kNativeUnitShift) |
+             (static_cast<std::uint64_t>(vars.size()) << 32) | state;
   words[2] = cut;
   words[3] = cont;
   words[4] = std::bit_cast<std::uint64_t>(proc);
@@ -79,6 +110,7 @@ void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t fr
   Entry entry;
   entry.pick = Pick::Native;
   entry.native = proc;
+  entry.native_unit = regs.unit;
   entry.redo_goal = frame;
   entry.native_states = states;
   entry.native_other = other;

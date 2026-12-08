@@ -151,8 +151,8 @@ std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const 
   std::vector<std::uint32_t> other;
   std::vector<KeyBucket> buckets;
   collect_buckets(clauses, all, other, buckets);
-  const std::string call = "first_of(m, r, frame, &" + proc + ", &" + proc + "_run, ";
-  std::string out = "void " + proc + "_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {\n";
+  const std::string call = "first_of(m, r, frame, &" + proc + ", ";
+  std::string out = "void " + proc + "_call(Machine::Impl& m, rt::Regs& r, std::uint64_t frame) {\n";
   out += states_array("kAll", all);
   if (predicate.arity == 0 || wraps_first(predicate) || buckets.empty()) {
     return out + "  return " + call + "kAll);\n}\n\n";

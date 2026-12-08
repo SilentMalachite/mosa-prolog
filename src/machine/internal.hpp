@@ -24,6 +24,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -47,12 +48,13 @@ class LoadSnapshots;
 
 namespace mosa::rt {
 
-// 呼び先の番号ごとの表。proc は呼び先がそのモジュールで付いているときだけ入る。
+// 呼び先の番号ごとの表。proc と unit は呼び先がそのモジュールで付いているときだけ入る。
 struct NativeCall {
   std::uint32_t module = 0;
   std::uint32_t name = 0;
   std::uint16_t arity = 0;
   NativeProc proc = nullptr;
+  const UnitState* unit = nullptr;
 };
 
 // 第1引数の高速振り分け表の1スロット（ADR 0009 の改訂）。空きスロットは key.kind == KeyKind::Any。
@@ -66,9 +68,10 @@ struct NativeDispatch {
   std::size_t mask = 0;
 };
 
-// Machine ごとの単位の表。番号は単位の中だけで振るので、tag の番地で単位を引く。
+// Machine ごとの単位の表。番号は単位の中だけで振るので、単位の添字 slot と要素番地で O(1) 解決する。
 struct UnitState {
   const UnitTag* tag = nullptr;
+  std::uint32_t slot = 0;
   std::vector<std::uint32_t> atoms;
   std::vector<NativeCall> calls;
   std::vector<PredKey> entries;
@@ -252,10 +255,13 @@ struct Machine::Impl {
   SuiteSuper (*suite_super)(Machine& machine, const LgtIo& io, Cell goal) = nullptr;
   const LgtIo* suite_io = nullptr;
   Machine* suite_self = nullptr;
-  // ADR 0009。単位の表、次の step が run_builtin より先に呼ぶ生成関数、呼び出しとやり直しのカット境界。
-  std::vector<rt::UnitState> native_units;
+  // ADR 0009・ADR 0031。要素番地が不変な単位の表、次の step が呼ぶ生成関数とその単位、呼び出しとやり直しのカット境界、
+  // および 1,023 単位超で Ctrl::Native 語 1 のスロット欄に収まらない場合のフォールバック索引。
+  std::deque<rt::UnitState> native_units;
   rt::NativeProc native_next = nullptr;
+  const rt::UnitState* native_next_unit = nullptr;
   std::size_t native_cut = 0;
+  std::unordered_map<rt::NativeProc, std::uint32_t> native_proc_units;
   TranslationLog* translation = nullptr;
   // mosac の translate_program だけが入れる。プログラム自身の読み込みの後にあったモジュール（実行ファイルが起動時に読む物）。
   // 生成コードが M:G をその場で結ぶのは、この M だけ（emit_body.cpp の qualified_goal）。nullopt（--diff の translate_one

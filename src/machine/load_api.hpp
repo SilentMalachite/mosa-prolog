@@ -99,8 +99,10 @@ void attach_bundled_library(Impl& machine, std::string_view name);
 // file を .pl 付きに直して名前を返す。ほかのパスなら nullopt。
 [[nodiscard]] std::optional<std::string> locate_bundled_plain(Impl& machine, std::filesystem::path& file);
 // 定義は native_redo.cpp。
-void call_native(Impl& machine, rt::NativeProc proc, std::uint64_t frame);
+void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, std::uint64_t frame);
 void resume_native(Impl& machine);
 [[nodiscard]] bool redo_native(Impl& machine);
+[[nodiscard]] rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut);
+[[nodiscard]] const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame);
 
 }

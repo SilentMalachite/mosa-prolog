@@ -162,8 +162,10 @@ void step(Impl& machine) {
   // 生成関数どうしの呼び出し（ADR 0009）。枠は普通のゴール枠のまま、run_builtin と述語の引き当てを飛ばす。
   if (machine.native_next != nullptr) {
     const rt::NativeProc proc = machine.native_next;
+    const rt::UnitState* unit = machine.native_next_unit;
     machine.native_next = nullptr;
-    call_native(machine, proc, machine.ip);
+    machine.native_next_unit = nullptr;
+    call_native(machine, proc, unit, machine.ip);
     return;
   }
   if (machine.heap.word_at(machine.ip) == 0) {
@@ -447,6 +449,7 @@ void drop_run(Impl& machine) {
   machine.exception = false;
   machine.eval_abort = false;
   machine.native_next = nullptr;
+  machine.native_next_unit = nullptr;
   machine.ip = kNoFrame;
   machine.bindings.clear();
   machine.pending_cleanups.clear();

@@ -23,11 +23,9 @@ namespace mosa::codegen {
 namespace {
 
 // 生成コードの補助。どの述語も first_of を使い、same_float は浮動小数の鍵があるときだけ使う。
-constexpr std::string_view kHelpers = R"(using Run = void (*)(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, std::uint32_t state);
-
-// 候補の残りを選択点に積んでから先頭の節に入る。push_alternative はこの時点のヒープとトレイルの高さを
+constexpr std::string_view kHelpers = R"(// 候補の残りを選択点に積んでから先頭の節に入る。push_alternative はこの時点のヒープとトレイルの高さを
 // 取るので、節の束縛より先に呼ぶ（enter_user と同じ順）。2 本の span は節の番号の昇順で遅延マージする。
-void first_of(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, rt::NativeProc proc, Run run,
+void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc proc,
               std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {}) {
   if (states.empty() && other.empty()) return rt::fail(m);
   const bool from_states = other.empty() || (!states.empty() && states.front() <= other.front());
@@ -37,7 +35,7 @@ void first_of(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, rt::Nati
   if (!next_states.empty() || !next_other.empty()) {
     rt::push_alternative(m, r, frame, proc, next_states, next_other);
   }
-  run(m, r, frame, first);
+  proc(m, r, frame, first);
 }
 
 // 第1引数の選び方は key_selects（index.cpp）と同じ。NaN どうしは等しく、0.0 と -0.0 は別の鍵（iso-notes 7.2.2）。
@@ -151,8 +149,12 @@ std::size_t scratch_limit(const Impl& machine, std::uint32_t module) {
   return std::max(std::size_t{1} << 14, nodes * 4 + 64);
 }
 
-std::string run_text(const std::string& proc, const std::vector<std::pair<std::uint32_t, std::string>>& cases) {
-  std::string out = "void " + proc + "_run(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, std::uint32_t state) {\n";
+std::string proc_signature(const std::string& proc) {
+  return "void " + proc + "(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state)";
+}
+
+std::string proc_text(const std::string& proc, const std::vector<std::pair<std::uint32_t, std::string>>& cases) {
+  std::string out = proc_signature(proc) + " {\n";
   out += "  switch (state) {\n    case rt::kCall: return " + proc + "_call(m, r, frame);\n";
   for (const auto& [state, statement] : cases) {
     out += "    case " + state_text(state >> 16, state & 0xFFFFU) + ": " + statement + "\n";
@@ -229,10 +231,6 @@ struct UnitText {
   TextPool texts;
 };
 
-std::string proc_signature(const std::string& proc) {
-  return "void " + proc + "(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state)";
-}
-
 std::string pred_label(const Impl& machine, const Predicate& predicate) {
   return comment_safe(machine.atoms.name(predicate.name)) + "/" + std::to_string(predicate.arity);
 }
@@ -242,15 +240,14 @@ std::pair<std::uint32_t, std::string> interpreted_case(std::uint32_t clause, con
           "return rt::interpret_clause(m, r, " + entry + ", frame, " + std::to_string(clause) + ");"};
 }
 
-// 訳した述語の run 関数、入口、入口の表の行を出す。emit_predicate から分けた（60 行を超えたため、レビュー R-L12）。
+// 訳した述語の定義、入口の宣言、入口の表の行を出す。emit_predicate から分けた（60 行を超えたため、レビュー R-L12）。
 void publish_predicate(const Impl& machine, UnitTables& tables, const Predicate& predicate, const std::string& proc,
                        std::vector<std::pair<std::uint32_t, std::string>>& cases, const std::vector<std::string>& texts,
                        UnitText& text) {
   add_trace(cases, texts);
-  text.helpers += "void " + proc + "_run(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, std::uint32_t state);\n\n";
-  text.helpers += dispatch_text(tables, predicate, proc) + run_text(proc, cases);
+  text.helpers += dispatch_text(tables, predicate, proc);
   text.forward += proc_signature(proc) + ";\n";
-  text.procs += proc_signature(proc) + " {\n  " + proc + "_run(m, rt::regs(m, kUnit), frame, state);\n}\n\n";
+  text.procs += proc_text(proc, cases);
   // 2 つの view は別の文で呼ぶ。+ の被演算子の評価の順は決まっておらず、配列の番号がコンパイラで変わる（GCC で見た）。
   const std::string module_text = text.texts.view(machine.atoms.name(predicate.module));
   const std::string name_text = text.texts.view(machine.atoms.name(predicate.name));
