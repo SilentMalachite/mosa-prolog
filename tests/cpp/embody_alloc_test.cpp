@@ -137,54 +137,29 @@ void check_fallback_above_16_and_order() {
   }
 }
 
-void check_shared_clause_arity(std::size_t arity) {
-  auto machine = mosa::Machine::create();
-  auto& impl = mosa::engine_impl(*machine);
-  const auto f_atom = impl.atoms.intern("f");
-  const auto g_atom = impl.atoms.intern("g");
-  const auto h_atom = impl.atoms.intern("h");
-  const auto head_atom = impl.atoms.intern("sh_head");
-  const auto body_atom = impl.atoms.intern("sh_body");
-  const auto neck_atom = impl.atoms.intern(":-");
-  const auto filler = impl.heap.atom(impl.atoms.intern("x"));
+mosa::Cell make_shared_clause(mosa::Impl& impl, std::size_t arity, std::uint32_t f_atom, std::uint32_t g_atom,
+                              std::uint32_t h_atom) {
   // compile_data.cpp の kShareWeight (= 64) を確実に超えるよう、f(g(1, 2), h(3, 4)) を 4 段重ねた共有項を組む。
   const std::array<mosa::Cell, 2> g_args{impl.heap.integer(1), impl.heap.integer(2)};
   const std::array<mosa::Cell, 2> h_args{impl.heap.integer(3), impl.heap.integer(4)};
-  mosa::Cell shared_term = impl.heap.structure(f_atom, std::array<mosa::Cell, 2>{impl.heap.structure(g_atom, g_args),
-                                                                                  impl.heap.structure(h_atom, h_args)});
+  mosa::Cell shared_term = impl.heap.structure(
+      f_atom, std::array<mosa::Cell, 2>{impl.heap.structure(g_atom, g_args), impl.heap.structure(h_atom, h_args)});
   for (int depth = 0; depth < 4; ++depth) {
     shared_term = impl.heap.structure(f_atom, std::array<mosa::Cell, 2>{shared_term, shared_term});
   }
-
+  const mosa::Cell filler = impl.heap.atom(impl.atoms.intern("x"));
   std::vector<mosa::Cell> body_args(arity, filler);
   body_args[0] = shared_term;
   body_args[arity / 2] = shared_term;
   body_args[arity - 1] = shared_term;
-  const mosa::Cell body = impl.heap.structure(body_atom, body_args);
-  const std::array<mosa::Cell, 2> clause_args{impl.heap.atom(head_atom), body};
-  const mosa::Cell clause_cell = impl.heap.structure(neck_atom, clause_args);
+  const mosa::Cell body = impl.heap.structure(impl.atoms.intern("sh_body"), body_args);
+  const std::array<mosa::Cell, 2> clause_args{impl.heap.atom(impl.atoms.intern("sh_head")), body};
+  return impl.heap.structure(impl.atoms.intern(":-"), clause_args);
+}
 
-  mosa::Clause clause;
-  const std::string label = "shared arity " + std::to_string(arity);
-  mosa_test::check(mosa::compile_asserted(impl.heap, clause_cell, clause), label + ": compile_asserted ok");
-  mosa_test::check(clause.shared != nullptr && !clause.shared->terms.empty(), label + ": shared table created");
-  const std::vector<mosa::Cell> env = mosa::clause_env(impl, clause);
-  const std::uint64_t at =
-      mosa::embody_leaf(impl, *clause.body, mosa::kNoFrame, 0, env, impl.user_module, clause.shared.get());
-  const mosa::Goal before_gc = mosa::read_goal(impl, at);
-  const mosa::Cell a0 = before_gc.arg(impl, 0);
-  const mosa::Cell am = before_gc.arg(impl, arity / 2);
-  const mosa::Cell al = before_gc.arg(impl, arity - 1);
-  mosa_test::check(a0.raw() == am.raw() && am.raw() == al.raw(), label + ": shared args have identical Cell");
-
-  impl.ip = at;
-  mosa::collect_garbage(impl);
-  const mosa::Goal after_gc = mosa::read_goal(impl, impl.ip);
-  const mosa::Cell g0 = after_gc.arg(impl, 0);
-  const mosa::Cell gm = after_gc.arg(impl, arity / 2);
-  const mosa::Cell gl = after_gc.arg(impl, arity - 1);
-  mosa_test::check(g0.raw() == gm.raw() && gm.raw() == gl.raw(), label + ": sharing survives GC");
-  mosa::Cell leaf_pair = g0;
+void verify_shared_term(const mosa::Impl& impl, mosa::Cell root, std::uint32_t f_atom, std::uint32_t g_atom,
+                        std::uint32_t h_atom, const std::string& label) {
+  mosa::Cell leaf_pair = root;
   for (int depth = 0; depth < 4; ++depth) {
     mosa_test::check(leaf_pair.tag() == mosa::Tag::Str && impl.heap.functor_atom(leaf_pair) == f_atom &&
                          impl.heap.functor_arity(leaf_pair) == 2 &&
@@ -202,6 +177,35 @@ void check_shared_clause_arity(std::size_t arity) {
                        impl.heap.integer_value(impl.heap.arg(right, 0)) == 3 &&
                        impl.heap.integer_value(impl.heap.arg(right, 1)) == 4,
                    label + ": h(3, 4) intact after GC");
+}
+
+void check_shared_clause_arity(std::size_t arity) {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto f_atom = impl.atoms.intern("f");
+  const auto g_atom = impl.atoms.intern("g");
+  const auto h_atom = impl.atoms.intern("h");
+  const mosa::Cell clause_cell = make_shared_clause(impl, arity, f_atom, g_atom, h_atom);
+  mosa::Clause clause;
+  const std::string label = "shared arity " + std::to_string(arity);
+  mosa_test::check(mosa::compile_asserted(impl.heap, clause_cell, clause), label + ": compile_asserted ok");
+  mosa_test::check(clause.shared != nullptr && !clause.shared->terms.empty(), label + ": shared table created");
+  const std::vector<mosa::Cell> env = mosa::clause_env(impl, clause);
+  const std::uint64_t at =
+      mosa::embody_leaf(impl, *clause.body, mosa::kNoFrame, 0, env, impl.user_module, clause.shared.get());
+  const mosa::Goal before_gc = mosa::read_goal(impl, at);
+  mosa_test::check(before_gc.arg(impl, 0).raw() == before_gc.arg(impl, arity / 2).raw() &&
+                       before_gc.arg(impl, arity / 2).raw() == before_gc.arg(impl, arity - 1).raw(),
+                   label + ": shared args have identical Cell");
+
+  impl.ip = at;
+  mosa::collect_garbage(impl);
+  const mosa::Goal after_gc = mosa::read_goal(impl, impl.ip);
+  const mosa::Cell g0 = after_gc.arg(impl, 0);
+  mosa_test::check(g0.raw() == after_gc.arg(impl, arity / 2).raw() &&
+                       g0.raw() == after_gc.arg(impl, arity - 1).raw(),
+                   label + ": sharing survives GC");
+  verify_shared_term(impl, g0, f_atom, g_atom, h_atom, label);
 }
 
 void check_heap_limit_case(std::size_t arity, bool fail_during_materialize) {

@@ -3,6 +3,7 @@
 #include "harness.hpp"
 #include "machine/builtin_table.hpp"
 #include "machine/internal.hpp"
+#include "machine/lgt_io.hpp"
 #include "mosa/machine.hpp"
 
 #include <array>
@@ -12,10 +13,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-namespace mosa {
-struct LgtIo {};
-}  // namespace mosa
 
 namespace {
 
