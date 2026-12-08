@@ -10,15 +10,15 @@ Measured on Apple M1 Max (macOS, Apple Clang 21.0, Release). The same baseline n
 
 | Program | N | Interpreter (ms) | Translated (ms) | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 3107 | 131 | 23.7× |
-| `queens` | 80 | 2382 | 159 | 15.0× |
-| `zebra` | 120 | 1831 | 715 | 2.6× |
-| `tak` | 100 | 1367 | 101 | 13.6× |
-| `deriv` | 30000 | 909 | 108 | 8.4× |
-| `crypt` | 300 | 1205 | 44 | 27.1× |
-| `bigint` | 12 | 2147 | 2137 | 1.0× |
+| `nrev` | 20000 | 2257 | 135 | 16.8× |
+| `queens` | 80 | 1940 | 157 | 12.4× |
+| `zebra` | 120 | 1604 | 725 | 2.2× |
+| `tak` | 100 | 1072 | 101 | 10.6× |
+| `deriv` | 30000 | 736 | 108 | 6.8× |
+| `crypt` | 300 | 938 | 47 | 19.9× |
+| `bigint` | 12 | 2147 | 2138 | 1.0× |
 
-- `nrev` meets the ≥ 3× speedup target at 23.7×, while inline 61-bit small-integer arithmetic and basic built-in inlining lift `crypt` to 27.1×, `queens` to 15.0×, `tak` to 13.6×, and `deriv` to 8.4×.
+- `nrev` meets the ≥ 3× speedup target at 16.8× (even after Phase A cut interpreter time by 27%), while inline 61-bit small-integer arithmetic and basic built-in inlining lift `crypt` to 19.9×, `queens` to 12.4×, `tak` to 10.6×, and `deriv` to 6.8×.
 - `bigint` is ~1.0× by design because both sides spend nearly all time in the same `libmosa` arbitrary-precision arithmetic routines.
 - Every benchmark is also tested for correctness and interpreter/`mosac` agreement via `tests/pl/bench_*.pl`.
 
@@ -38,18 +38,18 @@ done
 
 | Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 138 | 144 | 3112 | 1.0× |
-| `queens` | 80 | 159 | 133 | 2389 | 0.8× |
-| `zebra` | 120 | 706 | 233 | 1835 | 0.3× |
-| `tak` | 100 | 101 | 74 | 1373 | 0.7× |
-| `deriv` | 30000 | 109 | 90 | 915 | 0.8× |
-| `crypt` | 300 | 47 | 86 | 1208 | 1.8× |
-| `bigint` | 12 | 2138 | 69 | 2148 | 0.0× |
-| `nrev` (startup + `check`) | 1 | 5 | 23 | 5 | 4.7× |
+| `nrev` | 20000 | 136 | 145 | 2235 | 1.1× |
+| `queens` | 80 | 156 | 132 | 1937 | 0.8× |
+| `zebra` | 120 | 725 | 234 | 1604 | 0.3× |
+| `tak` | 100 | 103 | 74 | 1072 | 0.7× |
+| `deriv` | 30000 | 110 | 89 | 737 | 0.8× |
+| `crypt` | 300 | 48 | 88 | 948 | 1.8× |
+| `bigint` | 12 | 2140 | 70 | 2149 | 0.0× |
+| `nrev` (startup + `check`) | 1 | 6 | 23 | 5 | 4.1× |
 
-- **Reading the numbers:** Pre-built `mosac` binaries start in 5 ms (4.7× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 47 ms vs. 86 ms, 1.8×) and deterministic list reversal (`nrev`: 138 ms vs. 144 ms, 1.0×), and run close on `queens` (0.8×), `deriv` (0.8×), and `tak` (0.7×).
+- **Reading the numbers:** Pre-built `mosac` binaries start in 6 ms (4.1× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 48 ms vs. 88 ms, 1.8×) and deterministic list reversal (`nrev`: 136 ms vs. 145 ms, 1.1×), and run close on `queens` (0.8×), `deriv` (0.8×), and `tak` (0.7×).
 - On unification-heavy backtracking (`zebra`), WAM-based `swipl -O` remains ~3× faster (`0.3×`).
-- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 69 ms vs. 2138 ms gap.
+- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 70 ms vs. 2140 ms gap.
 
 ### Reproduce
 
@@ -96,6 +96,7 @@ Measured on Apple M1 Max (Release, default 4 GiB heap limit) at `N`, `10N`, and 
 
 - **Debugger (`mosa`)**: With the debugger off, interpreter time is within +1.9% (`nrev`) and +0.7% (`queens`) of pre-debugger builds. With `debug/0` and an unused spy point (leap mode), overhead is +2.5% (`nrev_debug`) and +2.4% (`queens_debug`).
 - **Arbitrary-precision integers**: At introduction (compared with 64-bit-only `v0.1.4`), `nrev` was +0.9% (interpreter) / 0.0% (translated), and `queens` was +3.1% (interpreter) / +8.1% (translated).
+- **Interpreter O(1) built-in dispatch & stack-allocated leaf goal arguments (`mosa`, Phase A)**: Replacing the linear ~30-function built-in dispatch chain with a pre-interned atom-indexed table plus direct hot built-in handlers, and removing `std::vector` heap allocation in `embody_leaf` for `arity <= 16`, reduced interpreter time on `nrev` from 3107 ms to 2257 ms (-27.4%), `crypt` from 1205 ms to 938 ms (-22.2%), `tak` from 1367 ms to 1072 ms (-21.6%), `deriv` from 909 ms to 736 ms (-19.0%), `queens` from 2382 ms to 1940 ms (-18.6%), and `zebra` from 1831 ms to 1604 ms (-12.4%).
 - **Inline 61-bit arithmetic & basic built-ins (`mosac`, ADR 0009 amendment)**: Zero-allocation small-integer fast paths with constant folding and inlined `true/0`, `=/2`, and unary type tests cut translated `crypt` from 321 ms to 44 ms (7.3× faster), `tak` from 302 ms to 101 ms (3.0×), and `queens` from 442 ms to 159 ms (2.8×).
 - **Indexing and clause storage** (ADR 0015, 0018): First-argument indexing and open-addressing predicate lookup reduced 40,000-predicate `consult` from 1.41 s to 0.04 s, 100,000 calls beside 40,000 predicates from 5,544 ms to 53 ms, and RSS from 209 MB to 55 MB.
 

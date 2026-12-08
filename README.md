@@ -76,23 +76,23 @@ Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2
 
 | Benchmark | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 138 | 144 | 3112 |
-| `queens` | 159 | 133 | 2389 |
-| `zebra` | 706 | 233 | 1835 |
-| `tak` | 101 | 74 | 1373 |
-| `deriv` | 109 | 90 | 915 |
-| `crypt` | 47 | 86 | 1208 |
-| `bigint` | 2138 | 69 | 2148 |
+| `nrev` | 136 | 145 | 2235 |
+| `queens` | 156 | 132 | 1937 |
+| `zebra` | 725 | 234 | 1604 |
+| `tak` | 103 | 74 | 1072 |
+| `deriv` | 110 | 89 | 737 |
+| `crypt` | 48 | 88 | 948 |
+| `bigint` | 2140 | 70 | 2149 |
 
-`mosac` starts quickly (`5 ms` vs. `23 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`47 ms` vs. `86 ms`, `1.8×`) and `nrev` (`138 ms` vs. `144 ms`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
+`mosac` starts quickly (`6 ms` vs. `23 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`48 ms` vs. `88 ms`, `1.8×`) and `nrev` (`136 ms` vs. `145 ms`, `1.1×`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
 
 ## Documentation
 
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
-- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 27.1× speedup) and GC memory stability
-- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,382/7,382)
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 19.9× speedup) and GC memory stability
+- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,394/7,394)
 
 ## License
 

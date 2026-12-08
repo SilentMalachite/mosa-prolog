@@ -1,12 +1,12 @@
 {"generated":"mosatest --bench --report writes this file. Do not edit by hand.",
  "unit":"median wall-clock milliseconds of 5 runs per side; ratio = interpreter / translated",
  "programs":[
-  {"file":"bench/bigint.pl","count":12,"interpreter_ms":2147,"translated_ms":2137,"ratio":1.0},
-  {"file":"bench/crypt.pl","count":300,"interpreter_ms":1205,"translated_ms":44,"ratio":27.1},
-  {"file":"bench/deriv.pl","count":30000,"interpreter_ms":909,"translated_ms":108,"ratio":8.4},
-  {"file":"bench/nrev.pl","count":20000,"interpreter_ms":3107,"translated_ms":131,"ratio":23.7},
-  {"file":"bench/queens.pl","count":80,"interpreter_ms":2382,"translated_ms":159,"ratio":15.0},
-  {"file":"bench/tak.pl","count":100,"interpreter_ms":1367,"translated_ms":101,"ratio":13.6},
-  {"file":"bench/zebra.pl","count":120,"interpreter_ms":1831,"translated_ms":715,"ratio":2.6}
+  {"file":"bench/bigint.pl","count":12,"interpreter_ms":2147,"translated_ms":2138,"ratio":1.0},
+  {"file":"bench/crypt.pl","count":300,"interpreter_ms":938,"translated_ms":47,"ratio":19.9},
+  {"file":"bench/deriv.pl","count":30000,"interpreter_ms":736,"translated_ms":108,"ratio":6.8},
+  {"file":"bench/nrev.pl","count":20000,"interpreter_ms":2257,"translated_ms":135,"ratio":16.8},
+  {"file":"bench/queens.pl","count":80,"interpreter_ms":1940,"translated_ms":157,"ratio":12.4},
+  {"file":"bench/tak.pl","count":100,"interpreter_ms":1072,"translated_ms":101,"ratio":10.6},
+  {"file":"bench/zebra.pl","count":120,"interpreter_ms":1604,"translated_ms":725,"ratio":2.2}
  ]
 }
