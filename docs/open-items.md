@@ -46,9 +46,11 @@ All items below currently run on **default A**.
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing first-argument dispatch (>=8 keys) with lazy keyless
   merge; zero-allocation 61-bit small-integer arithmetic fast paths and inline basic built-ins
-  (`true/0`, `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016); clauses with
-  >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel
-  jobs fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
+  (`true/0`, `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016);
+  `arity <= 16` argument registers with spill-on-choice/IR/cleanup, O(1) unit resolution, and
+  `kTailLoopBudget = 64` self-tail loops (ADR 0031); clauses with >2^20 resume frame cells fall
+  back to IR; lockless `<hash>/current` build cache; CTest parallel jobs fixed at 4 across all
+  presets; `test/1` counted in ISO conformance suite (denominator 2,334).
 
 ## Known limits
 
