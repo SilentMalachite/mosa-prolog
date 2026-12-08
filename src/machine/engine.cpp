@@ -248,22 +248,28 @@ Goal read_goal(const Impl& machine, std::uint64_t at) {
 
 bool is_call_leaf(IrTag tag) { return tag == IrTag::Atom || tag == IrTag::Fun || tag == IrTag::Call; }
 
-std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont, std::size_t cut,
-                          const std::vector<Cell>& cells, std::uint32_t module, const SharedTable* shared) {
-  std::vector<Cell> args;
-  if (goal.tag != IrTag::Atom) {
-    args.reserve(goal.args.size());
-    // 共有の項（ADR 0022）は、このゴールの引数の間で 1 度だけ組む。前の写しと同じくゴールごとに組み直すので、
-    // ゴールが終われば組んだ項は残らない。
-    if (shared == nullptr) {
-      for (const IrTerm& arg : goal.args) args.push_back(materialize(machine, arg, cells));
-    } else {
-      SharedMemo memo{machine, *shared};
-      for (const IrTerm& arg : goal.args) args.push_back(materialize(machine, arg, cells, memo));
+namespace {
+
+// 共有の項（ADR 0022）は、このゴールの引数の間で 1 度だけ組む。枠の確保より前に左から順に組むことで、
+// 匿名変数のヒープ番地昇順（@<）と途中 ResourceLimit 時の安全性を保つ。
+void materialize_goal_args(Impl& machine, std::span<const IrTerm> terms, const std::vector<Cell>& cells,
+                           const SharedTable* shared, std::span<Cell> out) {
+  if (shared == nullptr) {
+    for (std::size_t index = 0; index < terms.size(); ++index) {
+      out[index] = materialize(machine, terms[index], cells);
     }
+    return;
   }
+  SharedMemo memo{machine, *shared};
+  for (std::size_t index = 0; index < terms.size(); ++index) {
+    out[index] = materialize(machine, terms[index], cells, memo);
+  }
+}
+
+std::uint64_t write_goal_frame(Impl& machine, std::uint32_t atom, std::uint32_t module, std::size_t cut,
+                               std::uint64_t cont, std::span<const Cell> args) {
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
-  machine.heap.set_word(at, goal.atom);
+  machine.heap.set_word(at, atom);
   machine.heap.set_word(at + 1, pack_goal_word(static_cast<std::uint16_t>(args.size()), module));
   machine.heap.set_word(at + 2, cut);
   machine.heap.set_word(at + 3, cont);
@@ -271,6 +277,25 @@ std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont,
     machine.heap.set_word(at + kFrameHead + index, args[index].raw());
   }
   return at;
+}
+
+}  // namespace
+
+std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont, std::size_t cut,
+                          const std::vector<Cell>& cells, std::uint32_t module, const SharedTable* shared) {
+  if (goal.tag == IrTag::Atom || goal.args.empty()) {
+    return write_goal_frame(machine, goal.atom, module, cut, cont, {});
+  }
+  const std::size_t count = goal.args.size();
+  if (count <= kInlineGoalArgs) {
+    std::array<Cell, kInlineGoalArgs> local{};
+    const auto slice = std::span<Cell>{local}.first(count);
+    materialize_goal_args(machine, goal.args, cells, shared, slice);
+    return write_goal_frame(machine, goal.atom, module, cut, cont, slice);
+  }
+  std::vector<Cell> overflow(count);
+  materialize_goal_args(machine, goal.args, cells, shared, overflow);
+  return write_goal_frame(machine, goal.atom, module, cut, cont, overflow);
 }
 
 std::uint64_t embody(Impl& machine, const GoalRef& goal, std::uint64_t cont, std::size_t cut, const EnvRef& env,

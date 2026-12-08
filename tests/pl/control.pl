@@ -570,3 +570,24 @@ test(dollar_once_inst_context, catch('$once'(_), error(instantiation_error, cont
 test(dollar_not_inst_context, catch('$not'(_), error(instantiation_error, context(PI, _)), PI == (\+)/1), true).
 test(dollar_once_type_context, catch('$once'(1), error(type_error(callable, 1), context(PI, _)), PI == once/1), true).
 test(dollar_not_type_context, catch('$not'(1), error(type_error(callable, 1), context(PI, _)), PI == (\+)/1), true).
+
+% embody_leaf の 16 引数境界（スタック固定配列）と 17・20 引数（vector フォールバック）の整合と匿名変数順序。
+wide16(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16) :-
+    A1 @< A2, A2 @< A15, A15 @< A16.
+wide17(A1, A2, _, _, _, _, _, _, _, _, _, _, _, _, _, A16, A17) :-
+    A1 @< A2, A2 @< A16, A16 @< A17.
+wide20(A1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, A20) :-
+    A1 @< A20.
+wide16_shared(S1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, S2) :- S1 == S2.
+wide17_shared(S1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, S2) :- S1 == S2.
+:- dynamic(wide_dyn/1).
+test(embody_wide_16, wide16(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _), true).
+test(embody_wide_17, wide17(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _), true).
+test(embody_wide_20, wide20(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _), true).
+test(embody_wide_shared_assert,
+     (retractall(wide_dyn(_)),
+      S0 = f(g(1, 2), h(3, 4)), S1 = f(S0, S0), S2 = f(S1, S1), S3 = f(S2, S2), S = f(S3, S3),
+      assertz((wide_dyn(16) :- wide16_shared(S, a, a, a, a, a, a, a, a, a, a, a, a, a, a, S))),
+      assertz((wide_dyn(17) :- wide17_shared(S, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, S))),
+      wide_dyn(16), wide_dyn(17)),
+     true).

@@ -481,6 +481,8 @@ struct SharedMemo {
 [[nodiscard]] std::vector<Cell> clause_env(Impl& machine, const Clause& clause);
 // 述語を呼ぶゴール（制御構造でも変数でもない）。env を残さないので、共有の env を作らずに枠にできる。
 [[nodiscard]] bool is_call_leaf(IrTag tag);
+// embody_leaf が動的確保なしでスタック上に並べる引数の上限。超えたゴールだけ std::vector に逃がす。
+inline constexpr std::size_t kInlineGoalArgs = 16;
 [[nodiscard]] std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont, std::size_t cut,
                                         const std::vector<Cell>& cells, std::uint32_t module,
                                         const SharedTable* shared = nullptr);

@@ -1,0 +1,278 @@
+// Phase A: embody_leaf の 16 引数以下ゼロアロケーション・17 引数以上フォールバック・引数順序・共有項・heap_limit 安全性を検証する。
+// 確保回数を数えるため、この試験の実行ファイルだけ大域の operator new と operator delete を置き換える。
+
+#include "harness.hpp"
+#include "machine/internal.hpp"
+#include "mosa/machine.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+std::size_t g_news = 0;
+std::size_t g_live = 0;
+
+}  // namespace
+
+void* operator new(std::size_t size) {
+  ++g_news;
+  void* block = std::malloc(size == 0 ? 1 : size);
+  if (block == nullptr) throw std::bad_alloc{};
+  ++g_live;
+  return block;
+}
+
+void operator delete(void* block) noexcept {
+  if (block == nullptr) return;
+  --g_live;
+  std::free(block);
+}
+
+void operator delete(void* block, std::size_t) noexcept { operator delete(block); }
+
+namespace {
+
+mosa::IrTerm make_leaf_goal(std::uint32_t atom, std::size_t arity, std::uint32_t arg_atom) {
+  mosa::IrTerm goal;
+  goal.atom = atom;
+  goal.arity = static_cast<std::uint16_t>(arity);
+  if (arity == 0) {
+    goal.tag = mosa::IrTag::Atom;
+    return goal;
+  }
+  goal.tag = mosa::IrTag::Fun;
+  goal.args.reserve(arity);
+  for (std::size_t i = 0; i < arity; ++i) {
+    mosa::IrTerm arg;
+    const std::size_t kind = i % 4;
+    if (kind == 0) {
+      arg.tag = mosa::IrTag::Var;
+      arg.slot = 0;
+    } else if (kind == 1) {
+      arg.tag = mosa::IrTag::Atom;
+      arg.atom = arg_atom;
+    } else if (kind == 2) {
+      arg.tag = mosa::IrTag::Int;
+      arg.integer = static_cast<std::int64_t>(i);
+    } else {
+      arg.tag = mosa::IrTag::Anon;
+    }
+    goal.args.push_back(std::move(arg));
+  }
+  return goal;
+}
+
+void check_zero_alloc_up_to_16() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto pred = impl.atoms.intern("leaf_p");
+  const auto val_atom = impl.atoms.intern("leaf_a");
+  const std::vector<mosa::Cell> env{impl.heap.fresh_ref()};
+  const std::array<std::size_t, 5> arities{0, 1, 2, 8, 16};
+  for (const std::size_t arity : arities) {
+    const mosa::IrTerm goal = make_leaf_goal(pred, arity, val_atom);
+    const std::size_t live_before = g_live;
+    const std::size_t before = g_news;
+    const std::uint64_t at = mosa::embody_leaf(impl, goal, 42, 7, env, impl.user_module);
+    const std::size_t news = g_news - before;
+    const std::size_t live_after = g_live;
+    const std::string label = "arity " + std::to_string(arity);
+    mosa_test::check(news == 0, label + ": expected 0 allocations, got " + std::to_string(news));
+    mosa_test::check(live_after == live_before, label + ": live allocations unchanged");
+    const mosa::Goal frame = mosa::read_goal(impl, at);
+    mosa_test::check(frame.name == pred && frame.arity == arity && frame.module == impl.user_module &&
+                         frame.cut == 7 && frame.cont == 42,
+                     label + ": frame header matches");
+    for (std::size_t i = 0; i < arity; ++i) {
+      const mosa::Cell cell = frame.arg(impl, i);
+      const std::size_t kind = i % 4;
+      if (kind == 0) mosa_test::check(cell.raw() == env[0].raw(), label + ": var arg matches");
+      else if (kind == 1) mosa_test::check(cell.raw() == impl.heap.atom(val_atom).raw(), label + ": atom arg matches");
+      else if (kind == 2) mosa_test::check(cell.tag() == mosa::Tag::Int && impl.heap.integer_value(cell) == static_cast<std::int64_t>(i), label + ": int arg matches");
+      else mosa_test::check(impl.heap.unbound(cell), label + ": anon arg is unbound ref");
+    }
+  }
+}
+
+void check_fallback_above_16_and_order() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto pred = impl.atoms.intern("wide_p");
+  const std::vector<mosa::Cell> env;
+  const std::array<std::size_t, 2> arities{17, 32};
+  for (const std::size_t arity : arities) {
+    mosa::IrTerm goal;
+    goal.tag = mosa::IrTag::Fun;
+    goal.atom = pred;
+    goal.arity = static_cast<std::uint16_t>(arity);
+    goal.args.resize(arity);
+    for (mosa::IrTerm& arg : goal.args) arg.tag = mosa::IrTag::Anon;
+    const std::size_t live_before = g_live;
+    const std::size_t before = g_news;
+    const std::uint64_t at = mosa::embody_leaf(impl, goal, mosa::kNoFrame, 3, env, impl.user_module);
+    const std::size_t news = g_news - before;
+    const std::size_t live_after = g_live;
+    const std::string label = "wide arity " + std::to_string(arity);
+    mosa_test::check(news == 1, label + ": expected 1 fallback allocation, got " + std::to_string(news));
+    mosa_test::check(live_after == live_before, label + ": fallback buffer freed");
+    const mosa::Goal frame = mosa::read_goal(impl, at);
+    mosa_test::check(frame.name == pred && frame.arity == arity, label + ": header ok");
+    for (std::size_t i = 0; i < arity; ++i) {
+      const mosa::Cell cur = frame.arg(impl, i);
+      mosa_test::check(cur.tag() == mosa::Tag::Ref && impl.heap.unbound(cur), label + ": arg is unbound Ref");
+      if (i + 1 < arity) {
+        mosa_test::check(mosa::compare_cells(impl, cur, frame.arg(impl, i + 1)) < 0, label + ": @< order preserved");
+      }
+    }
+    const mosa::Cell last = frame.arg(impl, arity - 1);
+    mosa_test::check(impl.heap.word(last) < impl.heap.data() + at, label + ": args allocated before goal frame");
+  }
+}
+
+void check_shared_clause_arity(std::size_t arity) {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto f_atom = impl.atoms.intern("f");
+  const auto g_atom = impl.atoms.intern("g");
+  const auto h_atom = impl.atoms.intern("h");
+  const auto head_atom = impl.atoms.intern("sh_head");
+  const auto body_atom = impl.atoms.intern("sh_body");
+  const auto neck_atom = impl.atoms.intern(":-");
+  const auto filler = impl.heap.atom(impl.atoms.intern("x"));
+  // compile_data.cpp の kShareWeight (= 64) を確実に超えるよう、f(g(1, 2), h(3, 4)) を 4 段重ねた共有項を組む。
+  const std::array<mosa::Cell, 2> g_args{impl.heap.integer(1), impl.heap.integer(2)};
+  const std::array<mosa::Cell, 2> h_args{impl.heap.integer(3), impl.heap.integer(4)};
+  mosa::Cell shared_term = impl.heap.structure(f_atom, std::array<mosa::Cell, 2>{impl.heap.structure(g_atom, g_args),
+                                                                                  impl.heap.structure(h_atom, h_args)});
+  for (int depth = 0; depth < 4; ++depth) {
+    shared_term = impl.heap.structure(f_atom, std::array<mosa::Cell, 2>{shared_term, shared_term});
+  }
+
+  std::vector<mosa::Cell> body_args(arity, filler);
+  body_args[0] = shared_term;
+  body_args[arity / 2] = shared_term;
+  body_args[arity - 1] = shared_term;
+  const mosa::Cell body = impl.heap.structure(body_atom, body_args);
+  const std::array<mosa::Cell, 2> clause_args{impl.heap.atom(head_atom), body};
+  const mosa::Cell clause_cell = impl.heap.structure(neck_atom, clause_args);
+
+  mosa::Clause clause;
+  const std::string label = "shared arity " + std::to_string(arity);
+  mosa_test::check(mosa::compile_asserted(impl.heap, clause_cell, clause), label + ": compile_asserted ok");
+  mosa_test::check(clause.shared != nullptr && !clause.shared->terms.empty(), label + ": shared table created");
+  const std::vector<mosa::Cell> env = mosa::clause_env(impl, clause);
+  const std::uint64_t at =
+      mosa::embody_leaf(impl, *clause.body, mosa::kNoFrame, 0, env, impl.user_module, clause.shared.get());
+  const mosa::Goal before_gc = mosa::read_goal(impl, at);
+  const mosa::Cell a0 = before_gc.arg(impl, 0);
+  const mosa::Cell am = before_gc.arg(impl, arity / 2);
+  const mosa::Cell al = before_gc.arg(impl, arity - 1);
+  mosa_test::check(a0.raw() == am.raw() && am.raw() == al.raw(), label + ": shared args have identical Cell");
+
+  impl.ip = at;
+  mosa::collect_garbage(impl);
+  const mosa::Goal after_gc = mosa::read_goal(impl, impl.ip);
+  const mosa::Cell g0 = after_gc.arg(impl, 0);
+  const mosa::Cell gm = after_gc.arg(impl, arity / 2);
+  const mosa::Cell gl = after_gc.arg(impl, arity - 1);
+  mosa_test::check(g0.raw() == gm.raw() && gm.raw() == gl.raw(), label + ": sharing survives GC");
+  mosa::Cell leaf_pair = g0;
+  for (int depth = 0; depth < 4; ++depth) {
+    mosa_test::check(leaf_pair.tag() == mosa::Tag::Str && impl.heap.functor_atom(leaf_pair) == f_atom &&
+                         impl.heap.functor_arity(leaf_pair) == 2 &&
+                         mosa::compare_cells(impl, impl.heap.arg(leaf_pair, 0), impl.heap.arg(leaf_pair, 1)) == 0,
+                     label + ": nested f/2 intact after GC");
+    leaf_pair = impl.heap.arg(leaf_pair, 0);
+  }
+  const mosa::Cell left = impl.heap.arg(leaf_pair, 0);
+  const mosa::Cell right = impl.heap.arg(leaf_pair, 1);
+  mosa_test::check(left.tag() == mosa::Tag::Str && impl.heap.functor_atom(left) == g_atom &&
+                       impl.heap.integer_value(impl.heap.arg(left, 0)) == 1 &&
+                       impl.heap.integer_value(impl.heap.arg(left, 1)) == 2,
+                   label + ": g(1, 2) intact after GC");
+  mosa_test::check(right.tag() == mosa::Tag::Str && impl.heap.functor_atom(right) == h_atom &&
+                       impl.heap.integer_value(impl.heap.arg(right, 0)) == 3 &&
+                       impl.heap.integer_value(impl.heap.arg(right, 1)) == 4,
+                   label + ": h(3, 4) intact after GC");
+}
+
+void check_heap_limit_case(std::size_t arity, bool fail_during_materialize) {
+  // drop_run 後の回復クエリ X is 1 + 1 が通る極小上限を使い、embody_leaf の途中と枠確保で確実に上限到達させる。
+  constexpr std::size_t kSmallLimit = 512;
+  auto machine = mosa::Machine::create(kSmallLimit);
+  auto& impl = mosa::engine_impl(*machine);
+  const auto pred = impl.atoms.intern("lim_p");
+  const auto box_atom = impl.atoms.intern("box");
+  mosa::IrTerm goal;
+  goal.tag = mosa::IrTag::Fun;
+  goal.atom = pred;
+  goal.arity = static_cast<std::uint16_t>(arity);
+  goal.args.reserve(arity);
+  for (std::size_t i = 0; i < arity; ++i) {
+    mosa::IrTerm arg;
+    if (fail_during_materialize) {
+      arg.tag = mosa::IrTag::Fun;
+      arg.atom = box_atom;
+      arg.arity = 3;
+      for (int k = 0; k < 3; ++k) {
+        mosa::IrTerm item;
+        item.tag = mosa::IrTag::Int;
+        item.integer = k;
+        arg.args.push_back(std::move(item));
+      }
+    } else {
+      arg.tag = mosa::IrTag::Int;
+      arg.integer = static_cast<std::int64_t>(i);
+    }
+    goal.args.push_back(std::move(arg));
+  }
+  if (fail_during_materialize) {
+    // 1 引数あたり 4 語なので、残り 24 語に詰めておけば引数 materialize 途中で確実に heap_limit に達する。
+    (void)impl.heap.allocate_words(kSmallLimit - 24);
+  } else {
+    // 枠確保（kFrameHead + arity 語）だけが上限を超えるように手前まで埋める。
+    const std::size_t pad = kSmallLimit - (mosa::kFrameHead + arity) + 1;
+    (void)impl.heap.allocate_words(pad);
+  }
+  const std::vector<mosa::Cell> env;
+  bool caught = false;
+  try {
+    (void)mosa::embody_leaf(impl, goal, mosa::kNoFrame, 0, env, impl.user_module);
+  } catch (const mosa::ResourceLimit& error) {
+    caught = std::string_view{error.what()} == "heap_limit";
+  }
+  const std::string label =
+      "heap_limit arity " + std::to_string(arity) + (fail_during_materialize ? " materialize" : " frame");
+  mosa_test::check(caught, label + ": threw ResourceLimit(heap_limit)");
+  mosa::drop_run(impl);
+  const mosa::Stop after = machine->query("X is 1 + 1.");
+  mosa_test::check(after.kind == mosa::StopKind::Success && after.bindings.size() == 1, label + ": recovery succeeds");
+  const mosa::Cell val = impl.heap.deref(after.bindings[0].variable);
+  mosa_test::check(val.tag() == mosa::Tag::Int && impl.heap.integer_value(val) == 2, label + ": X is 2");
+}
+
+void check_heap_limit_safety() {
+  check_heap_limit_case(16, true);
+  check_heap_limit_case(16, false);
+  check_heap_limit_case(17, true);
+  check_heap_limit_case(17, false);
+}
+
+}  // namespace
+
+int main() {
+  check_zero_alloc_up_to_16();
+  check_fallback_above_16_and_order();
+  check_shared_clause_arity(16);
+  check_shared_clause_arity(17);
+  check_heap_limit_safety();
+  return mosa_test::failures();
+}
