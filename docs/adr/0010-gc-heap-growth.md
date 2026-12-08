@@ -1,6 +1,6 @@
 English | [日本語](0010-gc-heap-growth.ja.md)
 
-Status: Approved (2026-10-30). Amended 2026-10-30 (owner decision B): unproductive GC near the limit stops the query. Amendment 2 (2026-11-02, review M6, owner decision A; approved by the owner's request to implement M6): words held by running collections count against the limit. Amendment 3 (2026-11-03, review M17; approved by the owner's request to implement M17): the choice stack, `extras`, envs and run-time goals count against the limit. Amendment 4 (2026-11-20, review H-02; approved by the owner's request to implement H-02): the pairs that unification and comparison remember beyond the heap words in use count against the limit.
+Status: Approved (2026-10-30). Amended 2026-10-30 (owner decision B): unproductive GC near the limit stops the query. Amendment 2 (2026-11-02, review M6, owner decision A; approved by the owner's request to implement M6): words held by running collections count against the limit. Amendment 3 (2026-11-03, review M17; approved by the owner's request to implement M17): the choice stack, `extras`, envs and run-time goals count against the limit. Amendment 4 (2026-11-20, review H-02; approved by the owner's request to implement H-02): the pairs that unification and comparison remember beyond the heap words in use count against the limit. Amended by ADR 0031 (2026-12-08).
 
 ## Context
 
