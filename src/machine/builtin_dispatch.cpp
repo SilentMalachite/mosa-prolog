@@ -436,6 +436,21 @@ constexpr auto kBuiltinSpecs = std::to_array<BuiltinSpec>({
     {"^^", 1, kSuiteSuper, false},
 });
 
+// 実行時の範囲外書き込みや重複上書きを防ぐため、kBuiltinSpecs の整合をコンパイル時に保証する。
+consteval bool valid_builtin_specs() {
+  for (std::size_t i = 0; i < kBuiltinSpecs.size(); ++i) {
+    const BuiltinSpec& spec = kBuiltinSpecs[i];
+    if (spec.arity >= kBuiltinArityCap) return false;
+    if (static_cast<std::size_t>(spec.handler) >= kBuiltinHandlers.size()) return false;
+    for (std::size_t j = i + 1; j < kBuiltinSpecs.size(); ++j) {
+      if (spec.name == kBuiltinSpecs[j].name && spec.arity == kBuiltinSpecs[j].arity) return false;
+    }
+  }
+  return true;
+}
+
+static_assert(valid_builtin_specs());
+
 }  // namespace
 
 void init_builtins(Impl& machine) {

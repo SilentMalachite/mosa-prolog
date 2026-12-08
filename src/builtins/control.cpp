@@ -11,7 +11,6 @@
 //   halt/1（catch.cpp の arm_halt）と共に使う）
 // forall/2 (+callable_term, +callable_term) と if/3 (+callable_term, +callable_term, +callable_term) は非 ISO
 //   instantiation_error, type_error(callable, Goal)
-// phrase/2,3 は phrase.cpp（ここは振り分けだけ）
 // '$once'/1 と '$not'/1 は 13211-1 に無い（ADR 0028）。setup_call_cleanup/3 と forall/2 が自分のために積む once/1 と
 //   (\+)/1 の別名で、働きも誤りも元の述語と同じ。デバッガが組込の中のゴールに箱を作らないようにする
 // テスト: tests/pl/control.pl、tests/pl/bigint.pl（halt_*）
@@ -19,8 +18,10 @@
 #include "../machine/internal.hpp"
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace mosa {
@@ -245,6 +246,8 @@ std::optional<Cell> halt_code_problem(Impl& machine, Cell code, int& status) {
   return std::nullopt;
 }
 
+namespace {
+
 // forall/2 は \+ (Cond, \+ Action) を呼び手の文脈で走らせる（iso-notes「Section 7 forall/2」の決定 A）。
 // (Cond, \+ Action) を一度だけ訳して調べる。\+ Action は呼べる葉なので、呼べない部分があればそれは Cond にあり、
 // 誤りは Cond で出す。Action の誤りは、その \+ に届いたときに \+ が出す（レビュー M16）。
@@ -285,8 +288,6 @@ bool run_if(Impl& machine, const Goal& goal) {
   launch(machine, compiled.term, goal.cont, machine.stack.size(), compiled.env, goal.module);
   return true;
 }
-
-namespace {
 
 // 組込が自分のために積む once/1 と \+/1（setup_call_cleanup/3 の Setup、forall/2 の Action）の別名。働きも誤りの
 // 文脈も元の述語と同じにするため、元の名前の Goal で動かす。名前が $ で始まるので、デバッガは箱を作らない（ADR 0028）。

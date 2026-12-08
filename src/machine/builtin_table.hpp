@@ -16,6 +16,8 @@ using BuiltinFn = bool (*)(Machine::Impl& machine, const Goal& goal);
 
 // 組み込み述語のアリティ上限 + 1（0..8、kCallArityMax + 1 に一致させる）。
 inline constexpr std::uint16_t kBuiltinArityCap = 9;
+// proc_mask の各ビットにアリティを割り当てるため、uint16_t の 16 ビット幅に収まることを保証する。
+static_assert(kBuiltinArityCap <= 16);
 
 // 1 アトムあたりの組み込み情報。1 行 12 バイトで全組み込み行が L1 キャッシュに収まる。
 struct BuiltinAtomRow {

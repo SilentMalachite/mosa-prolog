@@ -233,8 +233,6 @@ void bind_ground_number(Impl& machine, const Goal& goal, const WalkedList& walke
   else succeed(machine, goal);
 }
 
-}  // namespace
-
 void run_number_atoms(Impl& machine, const Goal& goal, bool codes) {
   const Cell number = machine.heap.deref(goal.arg(machine, 0));
   const Cell list = machine.heap.deref(goal.arg(machine, 1));
@@ -301,6 +299,23 @@ void run_atom_number(Impl& machine, const Goal& goal) {
   }
   if (!do_unify(machine, number, *parsed.number)) machine.failed = true;
   else succeed(machine, goal);
+}
+
+}  // namespace
+
+bool builtin_number_chars(Impl& machine, const Goal& goal) {
+  run_number_atoms(machine, goal, false);
+  return true;
+}
+
+bool builtin_number_codes(Impl& machine, const Goal& goal) {
+  run_number_atoms(machine, goal, true);
+  return true;
+}
+
+bool builtin_atom_number(Impl& machine, const Goal& goal) {
+  run_atom_number(machine, goal);
+  return true;
 }
 
 }  // namespace mosa

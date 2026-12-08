@@ -1,7 +1,7 @@
 #pragma once
 
-// 組込述語の入口（run_builtin が順に呼ぶ run_* と、やり直しの redo_*）と、組込が共に使う誤りの項・リスト・
-// 字面の手助け。internal.hpp の末尾から読む（Impl と Goal の定義が要る）。
+// 組込述語の入口（builtin_dispatch.cpp のハンドラ表から呼ぶ builtin_* / run_* と、やり直しの redo_*）と、
+// 組込が共に使う誤りの項・リスト・字面の手助け。internal.hpp の末尾から読む（Impl と Goal の定義が要る）。
 
 #include "internal.hpp"
 

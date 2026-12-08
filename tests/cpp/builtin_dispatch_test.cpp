@@ -51,6 +51,12 @@ void check_non_builtins_and_neck() {
   mosa_test::check(!mosa::neck_static(impl, neck, 3), ":-/3 is not neck_static");
   mosa_test::check(!mosa::is_builtin_procedure(impl, neck, 1), ":-/1 is not builtin procedure");
   mosa_test::check(!mosa::is_builtin_procedure(impl, neck, 2), ":-/2 is not builtin procedure");
+  for (const std::uint16_t arity : {std::uint16_t{1}, std::uint16_t{2}}) {
+    mosa::Goal goal;
+    goal.name = neck;
+    goal.arity = arity;
+    mosa_test::check(!mosa::run_builtin(impl, goal), ":-/" + std::to_string(arity) + " bypasses run_builtin");
+  }
 
   const std::array<std::pair<std::string_view, std::uint16_t>, 6> non_builtins = {{
       {"call", 0},
@@ -73,6 +79,7 @@ void check_non_builtins_and_neck() {
   const auto user_id = impl.atoms.intern("user_fast_pred");
   mosa_test::check(user_id >= impl.builtins.rows.size(), "user atom exceeds builtins.rows");
   for (std::uint16_t arity = 0; arity <= 10; ++arity) {
+    mosa_test::check(!mosa::neck_static(impl, user_id, arity), "user_fast_pred not neck_static");
     mosa_test::check(!mosa::is_builtin_procedure(impl, user_id, arity), "user_fast_pred not builtin");
     mosa::Goal goal;
     goal.name = user_id;
@@ -211,6 +218,28 @@ void check_direct_handlers() {
   }
 }
 
+void check_shared_direct_slots() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto slot_of = [&impl](std::string_view name, std::uint16_t arity) -> std::uint8_t {
+    const auto id = impl.atoms.intern(name);
+    if (id >= impl.builtins.rows.size() || arity >= mosa::kBuiltinArityCap) return 0;
+    return impl.builtins.rows[id].slot[arity];
+  };
+  const std::uint8_t call_slot = slot_of("call", 1);
+  mosa_test::check(call_slot != 0, "call/1 has direct slot");
+  for (std::uint16_t arity = 2; arity <= 8; ++arity) {
+    mosa_test::check(slot_of("call", arity) == call_slot,
+                     "call/" + std::to_string(arity) + " shares slot with call/1");
+  }
+  const std::uint8_t halt_slot = slot_of("halt", 0);
+  mosa_test::check(halt_slot != 0 && slot_of("halt", 1) == halt_slot, "halt/1 shares slot with halt/0");
+  const std::uint8_t phrase_slot = slot_of("phrase", 2);
+  mosa_test::check(phrase_slot != 0 && slot_of("phrase", 3) == phrase_slot, "phrase/3 shares slot with phrase/2");
+  const std::uint8_t fail_slot = slot_of("fail", 0);
+  mosa_test::check(fail_slot != 0 && slot_of("false", 0) == fail_slot, "false/0 shares slot with fail/0");
+}
+
 }  // namespace
 
 int main() {
@@ -219,5 +248,6 @@ int main() {
   check_suite_super_hook();
   check_internal_dollar_builtins();
   check_direct_handlers();
+  check_shared_direct_slots();
   return mosa_test::failures();
 }

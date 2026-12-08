@@ -472,8 +472,8 @@ namespace rt {
 
 namespace {
 
-// 生成コードから直に呼ぶときの誤りの文脈（context(is/2, _) など）。run_arith は枠から名前を読むが、ここには枠が無いので、
-// 生成コードが単位の表から渡す述語のアトムを置く。
+// 生成コードから直に呼ぶときの誤りの文脈（context(is/2, _) など）。builtin_is 等は枠から名前を読むが、ここには枠が
+// 無いので、生成コードが単位の表から渡す述語のアトムを置く。
 Goal arith_goal(std::uint32_t name) {
   Goal goal;
   goal.name = name;
@@ -503,7 +503,7 @@ bool arith_compare(Machine::Impl& machine, Compare op, std::uint32_t name, Cell 
   if (!rhs.ok) return false;
   bool compared = false;
   if (!arith::cmp_nums(machine, goal, lhs.num, rhs.num, kModes[static_cast<std::size_t>(op)], compared)) return false;
-  // =\= は =:= の否定（run_arith）。NaN はどちらとも比べられないので =\= だけが成り立つ（cmp_nums）。
+  // =\= は =:= の否定（builtin_arith_ne）。NaN はどちらとも比べられないので =\= だけが成り立つ（cmp_nums）。
   const bool holds = compared != (op == Compare::Ne);
   if (!holds) machine.failed = true;
   return holds;

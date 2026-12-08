@@ -17,6 +17,8 @@
 
 #include "../machine/internal.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -342,8 +344,6 @@ void run_char_code(Impl& machine, const Goal& goal) {
 
 }  // namespace
 
-void run_number_atoms(Impl& machine, const Goal& goal, bool codes);
-void run_atom_number(Impl& machine, const Goal& goal);
 void run_sub_atom(Impl& machine, const Goal& goal);
 bool redo_sub_atom(Impl& machine);
 
@@ -497,21 +497,6 @@ bool builtin_atom_codes(Impl& machine, const Goal& goal) {
 
 bool builtin_char_code(Impl& machine, const Goal& goal) {
   run_char_code(machine, goal);
-  return true;
-}
-
-bool builtin_number_chars(Impl& machine, const Goal& goal) {
-  run_number_atoms(machine, goal, false);
-  return true;
-}
-
-bool builtin_number_codes(Impl& machine, const Goal& goal) {
-  run_number_atoms(machine, goal, true);
-  return true;
-}
-
-bool builtin_atom_number(Impl& machine, const Goal& goal) {
-  run_atom_number(machine, goal);
   return true;
 }
 

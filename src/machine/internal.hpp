@@ -582,8 +582,8 @@ struct BuiltinPi {
   std::string_view name;
   std::uint16_t arity;
 };
-// is_builtin_procedure が真になる名前と引数の数のすべて（kBuiltins、call/1..8、halt/0,1）。マニュアルの述語の表を
-// 処理系と突き合わせる（リリース 0.1.0 Task 5）。
+// is_builtin_procedure が真になる名前と引数の数のすべて（builtin_dispatch.cpp の kBuiltinSpecs）。
+// マニュアルの述語の表を処理系と突き合わせる（リリース 0.1.0 Task 5）。
 [[nodiscard]] std::vector<BuiltinPi> builtin_procedures();
 [[nodiscard]] DoubleQuotes current_double_quotes(const Impl& machine);
 [[nodiscard]] int apply_flag_directive(Impl& machine, Cell directive);

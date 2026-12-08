@@ -53,8 +53,8 @@ struct ParsedManual {
 // 診断に出す形 name/arity。名前は引用しない。組込とライブラリの名前に空白は無いので、空白で区切って並べても読める。
 [[nodiscard]] std::string indicator_text(const PredicateIndicator& item);
 
-// 表の system と比べる一覧。predicate_property(H, built_in) が成り立つ述語（engine.cpp の kBuiltins、call/1..8、
-// halt/0,1）から、$ で始まる内側の補助を除いたもの。system には Prolog で書いた述語が無いので、これで全部。
+// 表の system と比べる一覧。predicate_property(H, built_in) が成り立つ述語（builtin_dispatch.cpp の
+// kBuiltinSpecs）から、$ で始まる内側の補助を除いたもの。system には Prolog で書いた述語が無いので、これで全部。
 [[nodiscard]] std::vector<PredicateIndicator> builtin_indicators();
 
 // std::expected の代わり。exports が nullopt なら error がその理由（読み込みの診断など）。
