@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -163,9 +164,11 @@ void step(Impl& machine) {
   if (machine.native_next != nullptr) {
     const rt::NativeProc proc = machine.native_next;
     const rt::UnitState* unit = machine.native_next_unit;
-    machine.native_next = nullptr;
-    machine.native_next_unit = nullptr;
-    call_native(machine, proc, unit, machine.ip);
+    const std::uint64_t frame = machine.ip;
+    // 呼び先メタデータと引数は残したまま、予約と native_reg_active だけを下ろす（Spill 境界が読めるようにするため）。
+    clear_native_call(machine);
+    if (frame == rt::kRegFrame) machine.ip = kNoFrame;
+    call_native(machine, proc, unit, frame);
     return;
   }
   if (machine.heap.word_at(machine.ip) == 0) {
@@ -362,6 +365,7 @@ void launch(Impl& machine, GoalRef goal, std::uint64_t cont, std::size_t cut, co
 
 Stop run_loop(Impl& machine) {
   while (true) {
+    assert(machine.native_reg_active == (machine.ip == rt::kRegFrame));
     // 2 つの印は隣り合う。止まらない歩みでは、どちらも偽と見るだけで済ませる。
     if (machine.halt_now || machine.abort_now) {
       // abort（ADR 0028）は問い合わせを止めるだけで、プロセスは続く。止める前にこの実行の後始末を動かす（改訂、持ち主の
@@ -379,6 +383,7 @@ Stop run_loop(Impl& machine) {
       if (!backtrack(machine)) {
         // 戻した水位より上の枠は空いた。ip を残すと、問い合わせの後の load_program の指示（run_parked）がそれを外の
         // 枠として退避し、GC が空いた番地の語を枠と読んで、指示のゴール枠の引数を捨てる（レビュー M28）。
+        clear_native_call(machine);
         machine.ip = kNoFrame;
         return Stop{StopKind::Failure, 0, {}, {}, false};
       }
@@ -448,8 +453,7 @@ void drop_run(Impl& machine) {
   machine.failed = false;
   machine.exception = false;
   machine.eval_abort = false;
-  machine.native_next = nullptr;
-  machine.native_next_unit = nullptr;
+  clear_native_call(machine);
   machine.ip = kNoFrame;
   machine.bindings.clear();
   machine.pending_cleanups.clear();

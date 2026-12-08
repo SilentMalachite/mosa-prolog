@@ -284,8 +284,8 @@ bool redo_repeat(Impl& machine) {
 
 bool backtrack(Impl& machine) {
   // 生成関数の呼び先は、次の step が消費しなければ失敗で無効になる。
-  machine.native_next = nullptr;
-  machine.native_next_unit = nullptr;
+  clear_native_call(machine);
+  if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
   machine.failed = false;
   machine.exception = false;
   while (!machine.stack.empty()) {

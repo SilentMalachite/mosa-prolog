@@ -33,7 +33,7 @@ void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc
   const auto next_states = from_states ? states.subspan(1) : states;
   const auto next_other = from_states ? other : other.subspan(1);
   if (!next_states.empty() || !next_other.empty()) {
-    rt::push_alternative(m, r, frame, proc, next_states, next_other);
+    frame = rt::push_alternative(m, r, frame, proc, next_states, next_other);
   }
   proc(m, r, frame, first);
 }

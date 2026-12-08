@@ -112,7 +112,7 @@ void u0_entry_call(Machine::Impl& m, rt::Regs& r, std::uint64_t frame) {
   }
   if (mode.raw() == rt::atom_cell(r.atoms[7]).raw()) {
     static constexpr std::array<std::uint32_t, 1> kAltStates{rt::state_of(4, 0)};
-    rt::push_alternative(m, r, frame, &u0_entry_2, kAltStates);
+    frame = rt::push_alternative(m, r, frame, &u0_entry_2, kAltStates);
     if (!rt::unify(m, rt::atom_cell(r.atoms[2]), out)) return rt::fail(m);
     return rt::proceed(m, rt::frame_cont(r, frame));
   }
@@ -329,10 +329,296 @@ void check_unit_slot_overflow_fallback() {
         "all overflow fallback paths resolved without mismatch");
 }
 
+// テスト 3: check_zero_heap_frame_on_deterministic_calls
+constexpr std::string_view kZeroSource =
+    "z_leaf0.\nz_leaf1(ok).\nz_leaf16(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15).\n"
+    "z_leaf17(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16).\n"
+    "z_chain0 :- z_chain1(ok).\nz_chain1(ok) :- z_leaf16(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15).\nz_unattached(ok).\n";
+constinit rt::UnitTag kZeroTag{};
+constexpr std::array<std::string_view, 18> kZeroAtoms{
+    "ok", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15", "a16"};
+constexpr std::array<rt::NativeCallee, 8> kZeroCalls{
+    rt::NativeCallee{"user", "z_leaf0", 0},      rt::NativeCallee{"user", "z_leaf1", 1},
+    rt::NativeCallee{"user", "z_leaf16", 16},    rt::NativeCallee{"user", "z_leaf17", 17},
+    rt::NativeCallee{"user", "z_chain0", 0},     rt::NativeCallee{"user", "z_chain1", 1},
+    rt::NativeCallee{"user", "z_unattached", 1}, rt::NativeCallee{"user", "=", 2}};
+struct ZeroTrace { std::uint64_t entry_frame = 0; std::array<std::size_t, 3> chain_heap{}; bool args_ok = true; } g_zero{};
+
+template <std::size_t N, std::size_t Offset>
+void z_leaf_n(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if constexpr (N == 16) g_zero.chain_heap[2] = m.heap.size();
+  g_zero.entry_frame = frame;
+  g_zero.args_ok = true;
+  for (std::size_t i = 0; i < N; ++i) g_zero.args_ok &= (rt::arg(r, frame, i).raw() == rt::atom_cell(r.atoms[i + Offset]).raw());
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+void z_chain0_0(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  g_zero.chain_heap[0] = m.heap.size();
+  rt::call_goal(m, r, 5, std::array<Cell, 1>{rt::atom_cell(r.atoms[0])}, rt::frame_cont(r, frame), r.cut);
+}
+void z_chain1_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  g_zero.chain_heap[1] = m.heap.size();
+  if (rt::arg(r, frame, 0).raw() != rt::atom_cell(r.atoms[0]).raw()) return rt::fail(m);
+  std::array<Cell, 16> args{};
+  for (std::size_t i = 0; i < 16; ++i) args[i] = rt::atom_cell(r.atoms[i + 1]);
+  rt::call_goal(m, r, 2, args, rt::frame_cont(r, frame), r.cut);
+}
+void run_zero_call(mosa::Impl& impl, const rt::Regs& regs, std::uint32_t num, std::span<const Cell> args,
+                   std::size_t expected_words, bool expect_reg, std::string_view label) {
+  g_zero = ZeroTrace{};
+  const std::size_t before = impl.heap.size();
+  rt::call_goal(impl, regs, num, args, mosa::kNoFrame, 0);
+  check(impl.heap.size() - before == expected_words && impl.native_reg_active == expect_reg &&
+            (impl.ip == rt::kRegFrame) == expect_reg && mosa::run_loop(impl).kind == mosa::StopKind::Success, label);
+  mosa::drop_run(impl);
+}
+void check_zero_heap_frame_on_deterministic_calls() {
+  const std::vector<NativeEntry> entries{
+      entry_of(kZeroSource, "z_leaf0", 0, &z_leaf_n<0, 0>),   entry_of(kZeroSource, "z_leaf1", 1, &z_leaf_n<1, 0>),
+      entry_of(kZeroSource, "z_leaf16", 16, &z_leaf_n<16, 1>), entry_of(kZeroSource, "z_leaf17", 17, &z_leaf_n<17, 1>),
+      entry_of(kZeroSource, "z_chain0", 0, &z_chain0_0),       entry_of(kZeroSource, "z_chain1", 1, &z_chain1_1)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"zero", kZeroSource, &kZeroTag, entries, kZeroAtoms, kZeroCalls}), "install zero");
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kZeroTag);
+  const Cell ok = rt::atom_cell(regs.atoms[0]);
+  std::array<Cell, 17> a17{};
+  for (std::size_t i = 0; i < 17; ++i) a17[i] = rt::atom_cell(regs.atoms[i + 1]);
+  run_zero_call(impl, regs, 0, {}, 0, true, "arity 0 zero heap");
+  check(g_zero.entry_frame == rt::kRegFrame, "arity 0 kRegFrame");
+  run_zero_call(impl, regs, 1, std::span{&ok, 1}, 0, true, "arity 1 zero heap");
+  check(g_zero.entry_frame == rt::kRegFrame && g_zero.args_ok, "arity 1 kRegFrame");
+  run_zero_call(impl, regs, 2, std::span{a17}.first(16), 0, true, "arity 16 zero heap");
+  check(g_zero.entry_frame == rt::kRegFrame && g_zero.args_ok, "arity 16 kRegFrame");
+  run_zero_call(impl, regs, 4, {}, 0, true, "chain 0->1->16 zero heap");
+  check(g_zero.chain_heap[0] == g_zero.chain_heap[1] && g_zero.chain_heap[1] == g_zero.chain_heap[2] && g_zero.args_ok, "chain unchanged");
+  run_zero_call(impl, regs, 3, a17, rt::kFrameHead + 17, false, "arity 17 heap fallback");
+  check(g_zero.entry_frame != rt::kRegFrame && g_zero.args_ok, "arity 17 heap frame");
+  run_zero_call(impl, regs, 6, std::span{&ok, 1}, rt::kFrameHead + 1, false, "unattached heap fallback");
+  run_zero_call(impl, regs, 7, std::array<Cell, 2>{ok, ok}, rt::kFrameHead + 2, false, "builtin heap fallback");
+  impl.debug.console.emplace();
+  impl.debug_on = true;
+  impl.debug.mode = mosa::DebugMode::Leap;
+  run_zero_call(impl, regs, 1, std::span{&ok, 1}, rt::kFrameHead + 1, false, "debugger active heap fallback");
+  check(g_zero.entry_frame != rt::kRegFrame && g_zero.args_ok, "debugger active heap frame");
+  impl.debug_on = false;
+  impl.debug.console.reset();
+}
+
+// テスト 4: check_spill_on_choice_and_interpret_no_double_alloc
+constexpr std::string_view kSpillSource =
+    "sp_caller(Mode, In, Out) :- sp_target(Mode, In, Out).\nsp_target(a, tag, first).\nsp_target(a, X, second(X)).\n";
+constinit rt::UnitTag kSpillTag{};
+constexpr std::array<std::string_view, 2> kSpillAtoms{"first", "second"};
+constexpr std::array<rt::NativeCallee, 1> kSpillCalls{rt::NativeCallee{"user", "sp_target", 3}};
+struct SpillTrace {
+  bool entered_reg = false, interp_same = false, redo_same = false, redo_ok = false;
+  std::size_t before_push = 0, after_push = 0, heap_mark = 0, before_interp = 0, after_interp = 0, resumed = 0;
+  std::uint64_t pushed = 0, redo_goal = 0;
+} g_spill{};
+
+void sp_caller_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    const auto next = rt::resume_frame(m, r, &sp_caller_3, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame),
+                                       std::array<Cell, 1>{rt::arg(r, frame, 2)});
+    return rt::call_goal(m, r, 0, std::array<Cell, 3>{rt::arg(r, frame, 0), rt::arg(r, frame, 1), rt::arg(r, frame, 2)}, next, r.cut);
+  }
+  if (state == rt::state_of(1, 1)) { ++g_spill.resumed; return rt::proceed(m, rt::frame_cont(r, frame)); }
+  rt::fail(m);
+}
+void sp_target_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
+    g_spill.entered_reg = (frame == rt::kRegFrame);
+    g_spill.before_push = m.heap.size();
+    frame = rt::push_alternative(m, r, frame, &sp_target_3, kRest);
+    g_spill.after_push = m.heap.size();
+    g_spill.pushed = frame;
+    g_spill.heap_mark = m.stack.back().heap_mark;
+    g_spill.redo_goal = m.stack.back().redo_goal;
+    return sp_target_3(m, r, frame, rt::state_of(1, 0));
+  }
+  if (state == rt::state_of(1, 0)) {
+    g_spill.interp_same = (frame != rt::kRegFrame && frame == g_spill.pushed);
+    g_spill.before_interp = m.heap.size();
+    rt::interpret_clause(m, r, 1, frame, 1);
+    g_spill.after_interp = m.heap.size();
+    return;
+  }
+  if (state == rt::state_of(2, 0)) {
+    g_spill.redo_same = (frame != rt::kRegFrame && frame == g_spill.pushed);
+    const auto cont = rt::frame_cont(r, frame);
+    g_spill.redo_ok = (rt::frame_module(r, frame) == m.user_module && cont != rt::kRegFrame && cont != mosa::kNoFrame);
+    const Cell built = rt::put_struct(rt::alloc(m, 2), r.atoms[1], std::array<Cell, 1>{rt::arg(r, frame, 1)});
+    if (!rt::unify(m, built, rt::arg(r, frame, 2))) return rt::fail(m);
+    return rt::proceed(m, cont);
+  }
+  rt::fail(m);
+}
+void check_spill_on_choice_and_interpret_no_double_alloc() {
+  const std::vector<NativeEntry> entries{entry_of(kSpillSource, "sp_caller", 3, &sp_caller_3),
+                                         entry_of(kSpillSource, "sp_target", 3, &sp_target_3)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"spill", kSpillSource, &kSpillTag, entries, kSpillAtoms, kSpillCalls}), "install spill");
+  g_spill = SpillTrace{};
+  auto s1 = machine->query("sp_caller(a, tag, Out).");
+  check(s1.kind == mosa::StopKind::Success && s1.more && mosa::format_answer(*machine, s1) == "Out = first", "spill 1");
+  check(g_spill.entered_reg && g_spill.after_push - g_spill.before_push == rt::kFrameHead + 3 &&
+            g_spill.redo_goal == g_spill.pushed && g_spill.pushed + rt::kFrameHead + 3 <= g_spill.heap_mark,
+        "push_alternative spills once below entry.heap_mark");
+  check(g_spill.interp_same && g_spill.after_interp == g_spill.before_interp, "interpret_clause no double alloc");
+  auto s2 = machine->next();
+  check(s2.kind == mosa::StopKind::Success && !s2.more && mosa::format_answer(*machine, s2) == "Out = second(tag)", "spill 2");
+  check(g_spill.redo_same && g_spill.redo_ok && g_spill.resumed == 2, "redo reads spilled frame, module, cont");
+
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "native_reg";
+  std::filesystem::create_directories(dir);
+  const auto rep = dir / "spill_replace.pl", dfile = dir / "spill_dir.pl";
+  {
+    std::ofstream out1(rep, std::ios::binary | std::ios::trunc), out2(dfile, std::ios::binary | std::ios::trunc);
+    out1 << "sp_target(a, _, replaced).\n";
+    out2 << ":- consult(" << prolog_path(rep) << "), true.\n";
+    check(static_cast<bool>(out1) && static_cast<bool>(out2), "write spill fixtures");
+  }
+  auto d1 = machine->query("sp_caller(a, tag, Out).");
+  check(d1.kind == mosa::StopKind::Success && d1.more && mosa::format_answer(*machine, d1) == "Out = first", "spill detach 1");
+  check(machine->consult(mosa::utf8_from_path(dfile)), "reconsult detaches sp_target");
+  auto d2 = machine->next();
+  check(d2.kind == mosa::StopKind::Success && !d2.more && mosa::format_answer(*machine, d2) == "Out = second(tag)", "spill detach 2");
+}
+
+// テスト 5 & 6: check_gc_roots_and_stale_slots / check_settle_cleanups_spills_reg_frame
+constexpr std::string_view kGcScSource =
+    "gs_16(_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_).\n"
+    "gs_clean_run :- gs_16(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15).\ngs_q(X, X).\ngs_caller(_).\n";
+constinit rt::UnitTag kGcScTag{};
+constexpr std::array<std::string_view, 2> kGcScAtoms{"pair", "hello"};
+constexpr std::array<rt::NativeCallee, 4> kGcScCalls{
+    rt::NativeCallee{"user", "gs_16", 16}, rt::NativeCallee{"user", "gs_clean_run", 0},
+    rt::NativeCallee{"user", "gs_q", 2},   rt::NativeCallee{"user", "setup_call_cleanup", 3}};
+struct GcScTrace { std::uint64_t a0_raw = 0, a1_raw = 0; std::int64_t cont_val = 0; std::size_t hits_16 = 0; bool ran_q = false, ran_cont = false; } g_gs{};
+
+void gs_16_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  ++g_gs.hits_16;
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+void gs_clean_run_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  std::array<Cell, 16> nums{};
+  for (std::size_t i = 0; i < 16; ++i) nums[i] = rt::small_int(static_cast<std::int64_t>(i));
+  rt::call_goal(m, r, 0, nums, rt::frame_cont(r, frame), r.cut);
+}
+void gs_q_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    g_gs.ran_q = true;
+    g_gs.a0_raw = rt::arg(r, frame, 0).raw();
+    g_gs.a1_raw = rt::arg(r, frame, 1).raw();
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::arg(r, frame, 1))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  if (state == rt::state_of(1, 1)) {
+    g_gs.ran_cont = true;
+    g_gs.cont_val = rt::small_value(rt::var(r, frame, 0));
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  rt::fail(m);
+}
+void gs_caller_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    const auto next = rt::resume_frame(m, r, &gs_caller_proc, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame),
+                                       std::array<Cell, 1>{rt::arg(r, frame, 0)});
+    const Cell setup = rt::atom_cell(m.atoms.intern("true"));
+    const Cell alt = rt::put_struct(rt::alloc(m, 3), m.atoms.intern(";"), std::array<Cell, 2>{setup, setup});
+    return rt::call_goal(m, r, 3, std::array<Cell, 3>{setup, alt, rt::atom_cell(m.atoms.intern("gs_clean_run"))}, next, r.cut);
+  }
+  if (state == rt::state_of(1, 1)) {
+    const auto cut = rt::frame_cut(r, frame);
+    rt::cut_to(m, cut);
+    const Cell term = rt::put_struct(rt::alloc(m, 2), r.atoms[0], std::array<Cell, 1>{rt::atom_cell(r.atoms[1])});
+    return rt::call_goal(m, r, 2, std::array<Cell, 2>{term, rt::var(r, frame, 0)}, rt::frame_cont(r, frame), cut);
+  }
+  rt::fail(m);
+}
+std::unique_ptr<Machine> make_gs_machine() {
+  const std::vector<NativeEntry> entries{
+      entry_of(kGcScSource, "gs_16", 16, &gs_16_proc), entry_of(kGcScSource, "gs_clean_run", 0, &gs_clean_run_proc),
+      entry_of(kGcScSource, "gs_q", 2, &gs_q_proc),     entry_of(kGcScSource, "gs_caller", 1, &gs_caller_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"gs", kGcScSource, &kGcScTag, entries, kGcScAtoms, kGcScCalls}), "install gs");
+  return machine;
+}
+void check_gc_roots_and_stale_slots() {
+  auto machine = make_gs_machine();
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kGcScTag);
+  std::array<Cell, 16> a16{};
+  for (std::size_t i = 0; i < 16; ++i) {
+    a16[i] = rt::put_struct(rt::alloc(impl, 3), regs.atoms[0], std::array<Cell, 2>{rt::small_int(static_cast<std::int64_t>(i)), rt::small_int(0)});
+  }
+  // MOSA_GC_STRESS 下では gs_16 完了時の安全点が先に a16 を回収するため、ウォームアップ中だけ一時停止する。
+  const auto saved_stress = impl.gc_stress;
+  const auto saved_trigger = impl.gc_trigger;
+  impl.gc_stress = 0;
+  impl.gc_trigger = impl.gc_threshold;
+  rt::call_goal(impl, regs, 0, a16, mosa::kNoFrame, 0);
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success, "gs_16 warmup runs");
+  impl.gc_stress = saved_stress;
+  impl.gc_trigger = saved_trigger;
+
+  const auto live0 = rt::put_struct(rt::alloc(impl, 3), regs.atoms[0], std::array<Cell, 2>{rt::small_int(10), rt::small_int(20)});
+  const auto live1 = rt::put_struct(rt::alloc(impl, 3), regs.atoms[0], std::array<Cell, 2>{rt::small_int(10), rt::small_int(20)});
+  const auto cont = rt::resume_frame(impl, regs, &gs_q_proc, rt::state_of(1, 1), 0, mosa::kNoFrame, std::array<Cell, 1>{rt::small_int(777)});
+  rt::call_goal(impl, regs, 2, std::array<Cell, 2>{live0, live1}, cont, 0);
+  check(impl.native_reg_active && impl.ip == rt::kRegFrame && impl.native_arity == 2, "gs_q staged in registers");
+  const std::size_t before_gc = impl.heap.size();
+  mosa::collect_garbage(impl);
+  check(impl.heap.size() < before_gc && impl.heap.size() == 12, "GC collects stale native_args[2..15]");
+  check(impl.native_args[0].raw() != live0.raw() && impl.native_args[1].raw() != live1.raw() && impl.native_cont != cont,
+        "GC compacts active native_args[0..1] and native_cont");
+  g_gs = GcScTrace{};
+  const Cell moved0 = impl.native_args[0], moved1 = impl.native_args[1];
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success && g_gs.ran_q && g_gs.ran_cont &&
+            g_gs.a0_raw == moved0.raw() && g_gs.a1_raw == moved1.raw() && g_gs.cont_val == 777,
+        "gs_q and continuation read compacted values");
+
+  const std::array<Cell, 2> dummy{rt::small_int(1), rt::small_int(2)};
+  rt::call_goal(impl, regs, 2, dummy, mosa::kNoFrame, 0);
+  mosa::drop_run(impl);
+  check(!impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr, "drop_run clears reg_active");
+  rt::call_goal(impl, regs, 2, dummy, mosa::kNoFrame, 0);
+  check(!mosa::backtrack(impl) && !impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr, "backtrack clears reg_active");
+  rt::call_goal(impl, regs, 2, dummy, mosa::kNoFrame, 0);
+  mosa::propagate_throw(impl, rt::atom_cell(regs.atoms[0]));
+  check(!impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr, "propagate_throw clears reg_active");
+}
+void check_settle_cleanups_spills_reg_frame() {
+  auto machine = make_gs_machine();
+  g_gs = GcScTrace{};
+  check(answers(*machine, "gs_caller(Out).") == "Out = pair(hello)." && g_gs.hits_16 == 1,
+        "natural cut_to + call_goal runs 16-arg cleanup and succeeds");
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kGcScTag);
+  const Cell out = impl.heap.fresh_ref();
+  const Cell expected = rt::put_struct(rt::alloc(impl, 2), regs.atoms[0], std::array<Cell, 1>{rt::atom_cell(regs.atoms[1])});
+  rt::call_goal(impl, regs, 2, std::array<Cell, 2>{expected, out}, mosa::kNoFrame, 0);
+  check(impl.native_reg_active && impl.ip == rt::kRegFrame, "gs_q staged in register frame");
+  impl.pending_cleanups.push_back(mosa::PendingCleanup{impl.heap.atom(impl.atoms.intern("gs_clean_run")), impl.user_module});
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success && g_gs.hits_16 == 2 && impl.heap.deref(out).raw() == expected.raw(),
+        "settle_cleanups spills reg frame and preserves args after 16-arg cleanup");
+}
+
 }  // namespace
 
 int main() {
   check_o1_unit_resolution_across_deque_growth();
   check_unit_slot_overflow_fallback();
+  check_zero_heap_frame_on_deterministic_calls();
+  check_spill_on_choice_and_interpret_no_double_alloc();
+  check_gc_roots_and_stale_slots();
+  check_settle_cleanups_spills_reg_frame();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

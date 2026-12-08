@@ -18,7 +18,8 @@ static_assert(((rt::kNativeCountMask << 32) & (std::uint64_t{rt::kNativeUnitUnkn
 static_assert((rt::kNativeBit & (std::uint64_t{rt::kNativeUnitUnknown} << rt::kNativeUnitShift)) == 0);
 
 rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut) {
-  return rt::Regs{machine.heap.data(), unit == nullptr ? nullptr : unit->atoms.data(), unit, cut};
+  return rt::Regs{machine.heap.data(), unit == nullptr ? nullptr : unit->atoms.data(), unit, cut,
+                  machine.native_args.data(), &machine.native_cont, &machine.native_module};
 }
 
 const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame) {
@@ -105,8 +106,10 @@ std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc 
   return at;
 }
 
-void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                      std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) {
+std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
+                               std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) {
+  // バックトラックの restore_state で枠ごと消えないよう、entry.heap_mark の取得前にヒープへ実体化する。
+  if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
   Entry entry;
   entry.pick = Pick::Native;
   entry.native = proc;
@@ -118,6 +121,7 @@ void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t fr
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
+  return frame;
 }
 
 }  // namespace rt

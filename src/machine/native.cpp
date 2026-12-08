@@ -352,6 +352,28 @@ void detach_native(Impl& machine, Predicate& predicate) {
   }
 }
 
+void clear_native_call(Impl& machine) {
+  machine.native_next = nullptr;
+  machine.native_next_unit = nullptr;
+  machine.native_reg_active = false;
+}
+
+// 16 引数以下の固定レジスタから標準のヒープゴール枠へ 1 度だけ実体化する（ADR 0031）。
+// clear_native_call 消費後も残っているメタデータと引数を読み、Spill 後は native_reg_active を下ろす。
+std::uint64_t spill_native_regs(Impl& machine, std::size_t cut) {
+  const auto at = machine.heap.allocate_words(kFrameHead + machine.native_arity);
+  auto* words = writable(machine, at);
+  words[0] = machine.native_name;
+  words[1] = pack_goal_word(machine.native_arity, machine.native_module);
+  words[2] = cut;
+  words[3] = machine.native_cont;
+  for (std::uint16_t index = 0; index < machine.native_arity; ++index) {
+    words[kFrameHead + index] = machine.native_args[index].raw();
+  }
+  machine.native_reg_active = false;
+  return at;
+}
+
 std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
   const auto slot = unit_slot(machine, unit.tag);
   rt::UnitState state = build_unit(machine, unit);
@@ -391,9 +413,9 @@ bool install_loaded_unit(Machine& machine, const NativeUnit& unit) {
 Regs regs(Machine::Impl& machine, const UnitTag& unit) {
   // 単位は数個なので番地を順に比べる。1 回の起動に 1 回だけ。
   for (const UnitState& state : machine.native_units) {
-    if (state.tag == &unit) return Regs{machine.heap.data(), state.atoms.data(), &state, machine.native_cut};
+    if (state.tag == &unit) return make_native_regs(machine, &state, machine.native_cut);
   }
-  return Regs{machine.heap.data(), nullptr, nullptr, machine.native_cut};
+  return make_native_regs(machine, nullptr, machine.native_cut);
 }
 
 std::uint64_t* alloc(Machine::Impl& machine, std::size_t count) {
@@ -433,6 +455,20 @@ bool unify(Machine::Impl& machine, Cell left, Cell right) {
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut) {
   const NativeCall& callee = regs.unit->calls[number];
+  // アタッチ済み・16 引数以下・デバッガ非アクティブ・後始末なしの呼び出しはヒープを確保せずレジスタ渡しにする。
+  if (callee.proc != nullptr && args.size() <= kMaxRegArgs && !(machine.debug_on && machine.debug.console) &&
+      machine.pending_cleanups.empty()) {
+    for (std::size_t index = 0; index < args.size(); ++index) machine.native_args[index] = args[index];
+    machine.native_arity = callee.arity;
+    machine.native_name = callee.name;
+    machine.native_module = callee.module;
+    machine.native_cont = cont;
+    machine.native_reg_active = true;
+    machine.ip = kRegFrame;
+    machine.native_next = callee.proc;
+    machine.native_next_unit = callee.unit;
+    return;
+  }
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
   auto* words = writable(machine, at);
   words[0] = callee.name;
@@ -440,6 +476,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   words[2] = cut;
   words[3] = cont;
   for (std::size_t index = 0; index < args.size(); ++index) words[kFrameHead + index] = args[index].raw();
+  machine.native_reg_active = false;
   machine.ip = at;
   // 外した述語と取り込んだ述語の proc/unit は空。枠は普通のゴール枠なので run_builtin と enter_user が引く。
   machine.native_next = callee.proc;
@@ -463,6 +500,7 @@ void fail(Machine::Impl& machine) { machine.failed = true; }
 
 void interpret_clause(Machine::Impl& machine, const Regs& regs, std::uint32_t entry, std::uint64_t frame,
                       std::uint32_t clause) {
+  if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
   const Predicate* predicate = find_pred(machine, regs.unit->entries[entry]);
   // 外したあとも、外す前に始めた呼び出しの選択点はここへ来る。その節は消した節でも試す（7.5.4、レビュー H-05）。
   // 無い節は redo_clause と同じく失敗にする。

@@ -5,6 +5,8 @@
 //
 // ルートの一覧（Serena の find_referencing_symbols で Impl・Entry・Extra・Trail・Binding のフィールドを洗った結果）。
 //   Impl::ip（枠）、Impl::bindings[].variable（セル）、Impl::stack の各 Entry、Impl::gc_roots。
+//   Impl::native_args[0..native_arity) と Impl::native_cont は native_reg_active が真のときだけルートにする（ADR 0031）。
+//   native_arity 以上の古いスロットは辿らず、Marker::frame は kNoFrame と kRegFrame 番兵をスキップする。
 //   Impl::ball は exception が真のときだけルートにする。偽のときは collect_garbage が Cell{} に戻す。入れ子の
 //     run_loop（with_output_to など）が捕まった例外の後に残す古い番地は、切り詰めの後で別の語（枠など）を
 //     指しうる。それを項として辿ると、枠の語に違う種類が付いて枠を辿り損ねる。安全点では exception は常に偽で、
@@ -62,7 +64,7 @@ struct GcStats {
 class GcVisitor {
  public:
   virtual void cell(Cell& slot) = 0;
-  virtual void frame(std::uint64_t& index) = 0;       // kNoFrame は飛ばす
+  virtual void frame(std::uint64_t& index) = 0;       // kNoFrame と kRegFrame は飛ばす
   virtual void heap_mark(std::size_t& mark) = 0;
   virtual void trail_mark(std::size_t& mark) = 0;
   virtual void extras_mark(std::size_t& mark) = 0;

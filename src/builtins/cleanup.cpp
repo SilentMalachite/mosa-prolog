@@ -148,8 +148,7 @@ void run_aborted(Impl& machine, std::span<const PendingCleanup> cleanups) {
   }
   machine.ip = cont;
   // 例外のポートの a は巻き戻しの途中で戻る。印を残すと settle_cleanups が古い ball を投げ直す。
-  machine.native_next = nullptr;
-  machine.native_next_unit = nullptr;
+  clear_native_call(machine);
   machine.failed = false;
   machine.exception = false;
   // 後始末の中で trace を入れて打った a は、入れ子の run_abort_cleanups が残りの Entry を動かす。
@@ -200,11 +199,11 @@ void exit_cleanup(Impl& machine, std::size_t index, std::uint64_t cont) {
 }
 
 void settle_cleanups(Impl& machine) {
+  // 後始末のゴールが固定引数レジスタを上書きする前に、保留中のレジスタ枠をヒープへ退避する（ADR 0031）。
+  if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
+  clear_native_call(machine);
   std::vector<PendingCleanup> pending;
   pending.swap(machine.pending_cleanups);
-  // 前に置く枠は、call_goal が次の歩みに渡した生成関数の呼び先とは違う。呼び先は普通の引き当てに戻す。
-  machine.native_next = nullptr;
-  machine.native_next_unit = nullptr;
   std::uint64_t cont = machine.ip;
   if (machine.exception) {
     cont = frame_of(machine, structure(machine, "throw", std::array<Cell, 1>{machine.ball}), kNoFrame,

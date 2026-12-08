@@ -448,3 +448,49 @@ test(nat_uc_ite_err, nat_uc_ite_err(_), error(type_error(evaluable, foo/0))).
 test(nat_uc_soft_else, nat_uc_soft_else(Z), solutions([Z = 3])).
 test(nat_uc_if, nat_uc_if(_), fail).
 test(nat_uc_soft, nat_uc_soft(_), fail).
+
+% Phase B Task 3。16 引数（レジスタ渡し）・17/20 引数（ヒープ枠）・バックトラック・meta_predicate・setup_call_cleanup カット直後
+nat_p16(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, R) :-
+    nat_q16(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, R).
+nat_q16(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15,
+        r16(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15)).
+
+nat_p17(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, R) :-
+    nat_q17(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, R).
+nat_q17(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16,
+        r17(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16)).
+
+nat_p20(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, R) :-
+    nat_q20(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, R).
+nat_q20(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19,
+        r20(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19)).
+
+nat_nd16(X, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, r1(X, A2, A15)).
+nat_nd16(X, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, r2(X, A3, A14)) :-
+    nat_nd16_tail(A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15).
+nat_nd16_tail(_, _, _, _, _, _, _, _, _, _, _, _, _, _).
+nat_nd16_call(X, R) :- nat_nd16(X, b, c, d, e, f, g, h, i, j, k, l, m, n, o, R).
+
+:- meta_predicate nat_meta16(0, -, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?).
+nat_meta16(G, G, _, _, _, _, _, _, _, _, _, _, _, _, _, _).
+nat_meta16(G, alt(G), _, _, _, _, _, _, _, _, _, _, _, _, _, _).
+nat_meta16_call(G, Q) :- nat_meta16(G, Q, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14).
+
+nat_scc16_clean :- nat_p16(x1,x2,x3,x4,x5,x6,x7,x8,x9,x10,x11,x12,x13,x14,x15, _).
+nat_scc16_after(X, R) :-
+    setup_call_cleanup(true, (Z = 1 ; Z = 2), nat_scc16_clean),
+    !,
+    nat_p16(X, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, Z, R).
+
+test(nat_reg16_det, nat_p16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15, R),
+     solutions([R = r16(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)])).
+test(nat_heap17_det, nat_p17(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, R),
+     solutions([R = r17(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)])).
+test(nat_heap20_det, nat_p20(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19, R),
+     solutions([R = r20(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19)])).
+test(nat_reg16_backtrack, findall(R, nat_nd16_call(a, R), L),
+     solutions([L = [r1(a, b, o), r2(a, c, n)]])).
+test(nat_reg16_meta, findall(Q, nat_meta16_call(foo, Q), L),
+     solutions([L = [user:foo, alt(user:foo)]])).
+test(nat_reg16_scc_cut, nat_scc16_after(hello, R),
+     solutions([R = r16(hello, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1)])).

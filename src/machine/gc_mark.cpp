@@ -22,7 +22,7 @@ class Marker final : public GcVisitor {
 
   void cell(Cell& slot) override { mark_value(slot); }
   void frame(std::uint64_t& index) override {
-    if (index != kNoFrame) frames_.push_back(index);
+    if (index != kNoFrame && index != rt::kRegFrame) frames_.push_back(index);
   }
   void heap_mark(std::size_t& /*mark*/) override {}
   void trail_mark(std::size_t& /*mark*/) override {}

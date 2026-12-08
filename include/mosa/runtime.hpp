@@ -52,7 +52,19 @@ struct NativeUnit {
       : name(unit_name), source(unit_source), tag(unit_tag), entries(unit_entries), atoms(unit_atoms),
         calls(unit_calls), dispatches(unit_dispatches) {}
 };
-struct Regs { const std::uint64_t* words; const std::uint32_t* atoms; const UnitState* unit; std::size_t cut; };
+inline constexpr std::size_t kMaxRegArgs = 16;
+inline constexpr std::uint64_t kRegFrame = ~std::uint64_t{0} - 1;  // kNoFrame (UINT64_MAX) と異なるレジスタ枠番兵
+struct Regs {
+  const std::uint64_t* words;
+  const std::uint32_t* atoms;
+  const UnitState* unit;
+  std::size_t cut;
+  Cell* reg_args;
+  std::uint64_t* reg_cont;
+  std::uint32_t* reg_module;
+  std::uint32_t tail_budget = 0;
+  bool tail_loop = false;
+};
 
 inline constexpr std::size_t kFrameHead = 4;    // ゴール枠の頭。引数は frame + 4 + i
 inline constexpr std::size_t kNativeVars = 5;   // Ctrl::Native の変数は frame + 5 + i
@@ -166,15 +178,22 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
 }
 
 [[nodiscard]] inline Cell arg(const Regs& regs, std::uint64_t frame, std::size_t index) {
+  if (frame == kRegFrame) return regs.reg_args[index];
   return Cell{regs.words[frame + kFrameHead + index]};
 }
+inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.reg_args[index] = value; }
 [[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
   return Cell{regs.words[frame + kNativeVars + index]};
 }
 [[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 2]; }
-[[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 3]; }
-// 呼び手の文脈モジュール（ADR 0006）。節の入口とやり直しで渡る枠はゴール枠なので、語 1 から読める。
+[[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
+  if (frame == kRegFrame) return *regs.reg_cont;
+  return regs.words[frame + 3];
+}
+inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont = cont; }
+// 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
 [[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
+  if (frame == kRegFrame) return *regs.reg_module;
   return goal_word_module(regs.words[frame + 1]);
 }
 
@@ -229,8 +248,8 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
 [[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
                                          std::uint32_t state, std::size_t cut, std::uint64_t cont,
                                          std::span<const Cell> vars);
-void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                      std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
+std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
+                               std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
                                                              std::uint32_t table, Cell first);
 void cut_to(Machine::Impl& machine, std::size_t barrier);

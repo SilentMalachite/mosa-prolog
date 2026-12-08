@@ -261,6 +261,12 @@ struct Machine::Impl {
   rt::NativeProc native_next = nullptr;
   const rt::UnitState* native_next_unit = nullptr;
   std::size_t native_cut = 0;
+  std::array<Cell, rt::kMaxRegArgs> native_args{};
+  std::uint16_t native_arity = 0;
+  std::uint32_t native_name = 0;
+  std::uint32_t native_module = 0;
+  std::uint64_t native_cont = kNoFrame;
+  bool native_reg_active = false;
   std::unordered_map<rt::NativeProc, std::uint32_t> native_proc_units;
   TranslationLog* translation = nullptr;
   // mosac の translate_program だけが入れる。プログラム自身の読み込みの後にあったモジュール（実行ファイルが起動時に読む物）。
@@ -489,6 +495,8 @@ struct SharedMemo {
 [[nodiscard]] bool is_call_leaf(IrTag tag);
 // embody_leaf が動的確保なしでスタック上に並べる引数の上限。超えたゴールだけ std::vector に逃がす。
 inline constexpr std::size_t kInlineGoalArgs = 16;
+static_assert(rt::kMaxRegArgs == kInlineGoalArgs);
+static_assert(rt::kRegFrame != kNoFrame);
 [[nodiscard]] std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont, std::size_t cut,
                                         const std::vector<Cell>& cells, std::uint32_t module,
                                         const SharedTable* shared = nullptr);
@@ -501,6 +509,8 @@ inline constexpr std::size_t kInlineGoalArgs = 16;
 // floor より前の REF を候補ごとに戻す。節の匿名は外側の選択点より新しい。
 [[nodiscard]] bool unify_visible(Impl& machine, std::size_t floor, Cell left, Cell right);
 void enter_clause(Impl& machine, const Predicate& predicate, std::size_t index, std::uint64_t goal, std::size_t cut);
+[[nodiscard]] std::uint64_t spill_native_regs(Impl& machine, std::size_t cut);
+void clear_native_call(Impl& machine);
 void restore_state(Impl& machine, std::size_t heap_mark, std::size_t trail_mark, std::size_t extras_mark);
 void shrink_extras(Impl& machine, std::size_t mark);
 

@@ -68,7 +68,7 @@ void app_rule(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell fir
 // 第1引数が未束縛のときだけ両方の節が候補になる。enter_user と同じ規則。
 void app_unbound(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell first) {
   static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
-  rt::push_alternative(m, r, frame, &app_3, kRest);
+  frame = rt::push_alternative(m, r, frame, &app_3, kRest);
   rt::bind(m, first, nil(r));
   app_fact(m, r, frame);
 }
@@ -111,7 +111,7 @@ void nrev_resume(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
 
 void nrev_unbound(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell first) {
   static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
-  rt::push_alternative(m, r, frame, &nrev_2, kRest);
+  frame = rt::push_alternative(m, r, frame, &nrev_2, kRest);
   rt::bind(m, first, nil(r));
   nrev_fact(m, r, frame);
 }
@@ -169,14 +169,14 @@ void cutc_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
   static constexpr std::array<std::uint32_t, 1> kThirdOnly{rt::state_of(3, 0)};
   const Cell x = rt::deref(rt::arg(r, frame, 0));
   if (rt::unbound(x)) {
-    rt::push_alternative(m, r, frame, &cutc_1, kAll);
+    frame = rt::push_alternative(m, r, frame, &cutc_1, kAll);
     return cutc_fact(m, r, frame, kFirst);
   }
   if (x.raw() == rt::atom_cell(r.atoms[kFirst]).raw()) {
-    rt::push_alternative(m, r, frame, &cutc_1, kSecond);
+    frame = rt::push_alternative(m, r, frame, &cutc_1, kSecond);
     return cutc_fact(m, r, frame, kFirst);
   }
-  if (x.raw() == rt::atom_cell(r.atoms[kThird]).raw()) rt::push_alternative(m, r, frame, &cutc_1, kThirdOnly);
+  if (x.raw() == rt::atom_cell(r.atoms[kThird]).raw()) frame = rt::push_alternative(m, r, frame, &cutc_1, kThirdOnly);
   rt::interpret_clause(m, r, kCutcEntry, frame, 2);
 }
 
