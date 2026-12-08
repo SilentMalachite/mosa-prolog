@@ -67,6 +67,7 @@ target_sources(mosa_lib PRIVATE src/write/spelling.cpp src/write/term_equal.cpp)
 target_sources(mosa_lib PRIVATE src/read/roundtrip.cpp)
 target_sources(mosa_lib PRIVATE
   src/machine/engine.cpp
+  src/machine/builtin_dispatch.cpp
   src/machine/materialize.cpp
   src/machine/query.cpp
   src/machine/gc.cpp

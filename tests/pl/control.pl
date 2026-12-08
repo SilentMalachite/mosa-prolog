@@ -558,3 +558,9 @@ test(h09_shared, h09_shared_run, true).
 :- dynamic(m31_q/1).
 test(m31_clause_head_vars, (length(L, 70000), retractall(m31_p(_)), assertz(m31_p(L)), m31_p(M), sort(M, S), length(S, 70000)), true).
 test(m31_clause_body_vars, (length(L, 70000), retractall(m31_q(_)), assertz((m31_q(X) :- X = L)), m31_q(M), sort(M, S), length(S, 70000)), true).
+
+% 組込と同名だがアリティが異なる述語（call/9・length/3）は利用者述語として定義・呼び出しできる。
+call(A, B, C, D, E, F, G, H, I) :- I is A + B + C + D + E + F + G + H.
+length(A, B, C) :- C is A + B.
+test(user_call_9, call(1, 2, 3, 4, 5, 6, 7, 8, R), solutions([R = 36])).
+test(user_length_3, length(10, 20, R), solutions([R = 30])).

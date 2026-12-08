@@ -10,6 +10,7 @@
 #include "mosa/unify.hpp"
 
 #include "../module/module.hpp"
+#include "builtin_table.hpp"
 #include "clause_index.hpp"
 #include "clause_list.hpp"
 #include "debug_state.hpp"
@@ -143,6 +144,7 @@ struct SharedEntry {
 
 struct Machine::Impl {
   AtomTable atoms;
+  BuiltinTable builtins;
   Heap heap;
   OperatorTable operators;
   // library(...) を読む間に退けた利用者の表。外側の読み込みのものが先（ADR 0006 の改訂 1）。user の op/3 は
@@ -309,6 +311,7 @@ struct Machine::Impl {
 
   explicit Impl(std::size_t limit) : heap(atoms, limit), operators(OperatorTable::iso_core()) {
     install_modules(*this);
+    init_builtins(*this);
     init_gc(*this);
   }
 };
@@ -375,9 +378,10 @@ struct Compiled {
 // 上と同じで、names の変数を答えの束縛にする。字面に書けない値を差し込むテストの入口（query_with_bigs）が使う。
 [[nodiscard]] Stop query_exported(Machine& machine, const ExportedTerm& goal, std::span<const ExportedName> names);
 
-// 組み込みの call/N の N の上限。call/9 からは利用者が定義できる。engine.cpp の組み込みの表と、巡回を見る
+// 組み込みの call/N の N の上限。call/9 からは利用者が定義できる。builtin_dispatch.cpp の組み込みの表と、巡回を見る
 // compile.cpp の wrapped_goal が同じ値を使う。
 inline constexpr std::uint16_t kCallArityMax = 8;
+static_assert(kBuiltinArityCap == kCallArityMax + 1);
 
 [[nodiscard]] Compiled compile_goal(Heap& heap, Cell cell);
 // if/3 が動かす (C *-> T ; E) を訳す。args は動いている if/3 の引数を deref したもので、同じ 3 つの引数の if/3 に

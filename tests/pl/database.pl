@@ -645,3 +645,6 @@ test(asserta_neck_2, asserta(((a :- b) :- true)), error(permission_error(modify,
 test(asserta_neck_1, asserta(((:- b) :- true)), error(permission_error(modify, static_procedure, (:-)/1))).
 test(assert_nested, assertz((nest_phase3 :- (true, 4))), error(type_error(callable, (true, 4)))).
 test(assert_builtin_body, assertz((atom(_) :- (true, 4))), error(type_error(callable, (true, 4)))).
+% ^^/1 はスイート専用のフックであり組込述語ではないため、built_in にならず動的定義できる。
+test(suite_super_not_builtin, predicate_property('^^'(_), built_in), fail).
+test(suite_super_dynamic, (assertz('^^'(phase_a_ok)), retract('^^'(phase_a_ok))), true).
