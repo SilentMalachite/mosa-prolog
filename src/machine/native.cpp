@@ -483,6 +483,24 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   machine.native_next_unit = callee.unit;
 }
 
+bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee) {
+  if (regs.tail_budget == 0) return false;
+  if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) return false;
+  if (machine.halt_now || machine.abort_now || !machine.pending_cleanups.empty()) return false;
+  if (machine.debug_on && machine.debug.console) return false;
+  if (regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
+  const NativeCall& call = regs.unit->calls[callee];
+  if (call.proc == nullptr) return false;
+  --regs.tail_budget;
+  regs.tail_loop = true;
+  machine.native_name = call.name;
+  machine.native_module = call.module;
+  machine.native_arity = call.arity;
+  machine.native_cut = machine.stack.size();
+  regs.cut = machine.native_cut;
+  return true;
+}
+
 void cut_to(Machine::Impl& machine, std::size_t barrier) { trim_stack(machine, barrier); }
 
 bool cleanup_pending(const Machine::Impl& machine) { return !machine.pending_cleanups.empty(); }

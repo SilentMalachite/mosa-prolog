@@ -53,6 +53,7 @@ struct NativeUnit {
         calls(unit_calls), dispatches(unit_dispatches) {}
 };
 inline constexpr std::size_t kMaxRegArgs = 16;
+inline constexpr std::uint32_t kTailLoopBudget = 64;
 inline constexpr std::uint64_t kRegFrame = ~std::uint64_t{0} - 1;  // kNoFrame (UINT64_MAX) と異なるレジスタ枠番兵
 struct Regs {
   const std::uint64_t* words;
@@ -245,6 +246,9 @@ void bind(Machine::Impl& machine, Cell variable, Cell value);                 //
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut);
+// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、未 detach）を判定し、
+// 真なら残り予算を 1 減らして native_name/module/arity/cut と regs.cut・regs.tail_loop を更新して返す。
+[[nodiscard]] bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee);
 [[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
                                          std::uint32_t state, std::size_t cut, std::uint64_t cont,
                                          std::span<const Cell> vars);

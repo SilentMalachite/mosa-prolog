@@ -1,6 +1,6 @@
-// ADR 0031 Decision 1 の単体テスト。
-// std::deque<rt::UnitState> への移行と、O(1) UnitState* 解決（call・resume_frame 再開・push_alternative 再試行・
-// push_branch/push_soft 分岐再試行、および 1,023 単位超えの native_proc_units フォールバックと detach_native 後維持）を確かめる。
+// ADR 0031（Decisions 1–4）の単体テスト。
+// Decision 1: deque 移行と O(1) UnitState* 解決・overflow フォールバック、Decision 2 & 3: 16 引数レジスタ渡し・
+// Spill 境界・GC ルート・巻き戻し解除、Decision 4: kTailLoopBudget = 64 有界自己末尾再帰ループ・中断・上限停止を確かめる。
 
 #include "harness.hpp"
 
@@ -611,6 +611,135 @@ void check_settle_cleanups_spills_reg_frame() {
         "settle_cleanups spills reg frame and preserves args after 16-arg cleanup");
 }
 
+// テスト 7: check_tail_loop_abort_and_heap_limit (ADR 0031 Decision 4)
+constexpr std::string_view kTailSource =
+    "inf :- inf.\ngrow(X) :- grow(f(X)).\ncountdown(0) :- !.\ncountdown(N) :- N > 0, N1 is N - 1, countdown(N1).\n";
+constinit rt::UnitTag kTailTag{};
+constexpr std::array<std::string_view, 1> kTailAtoms{"f"};
+constexpr std::array<rt::NativeCallee, 3> kTailCalls{
+    rt::NativeCallee{"user", "inf", 0}, rt::NativeCallee{"user", "grow", 1}, rt::NativeCallee{"user", "countdown", 1}};
+struct TailTrace { std::size_t inf_entries = 0, inf_steps = 0, abort_at = 0, halt_at = 0, countdown_entries = 0; } g_tl{};
+
+void inf_0_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  ++g_tl.inf_steps;
+  if (g_tl.abort_at != 0 && g_tl.inf_steps == g_tl.abort_at) m.abort_now = true;
+  if (g_tl.halt_at != 0 && g_tl.inf_steps == g_tl.halt_at) m.halt_now = true;
+  const std::uint64_t cont0 = rt::frame_cont(r, frame);
+  if (rt::can_tail_loop(m, r, 0)) { rt::set_reg_cont(r, cont0); return; }
+  rt::call_goal(m, r, 0, {}, cont0, r.cut);
+}
+void inf_0(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  ++g_tl.inf_entries;
+  r.tail_budget = rt::kTailLoopBudget;
+  while (true) {
+    inf_0_step(m, r, frame, state);
+    if (!r.tail_loop) return;
+    r.tail_loop = false;
+    frame = rt::kRegFrame;
+    state = rt::kCall;
+  }
+}
+void grow_1_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const Cell term = rt::put_struct(rt::alloc(m, 2), r.atoms[0], std::array<Cell, 1>{rt::arg(r, frame, 0)});
+  const std::array<Cell, 1> g0{term};
+  const std::uint64_t cont0 = rt::frame_cont(r, frame);
+  if (rt::can_tail_loop(m, r, 1)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
+  rt::call_goal(m, r, 1, g0, cont0, r.cut);
+}
+void grow_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  r.tail_budget = rt::kTailLoopBudget;
+  while (true) {
+    grow_1_step(m, r, frame, state);
+    if (!r.tail_loop) return;
+    r.tail_loop = false;
+    frame = rt::kRegFrame;
+    state = rt::kCall;
+  }
+}
+void countdown_1_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const Cell n_cell = rt::deref(rt::arg(r, frame, 0));
+  if (n_cell.tag() != mosa::Tag::Int) return rt::fail(m);
+  const std::int64_t n = rt::small_value(n_cell);
+  if (n == 0) return rt::proceed(m, rt::frame_cont(r, frame));
+  if (n < 0) return rt::fail(m);
+  const std::array<Cell, 1> g0{rt::small_int(n - 1)};
+  const std::uint64_t cont0 = rt::frame_cont(r, frame);
+  if (rt::can_tail_loop(m, r, 2)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
+  rt::call_goal(m, r, 2, g0, cont0, r.cut);
+}
+void countdown_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  ++g_tl.countdown_entries;
+  r.tail_budget = rt::kTailLoopBudget;
+  while (true) {
+    countdown_1_step(m, r, frame, state);
+    if (!r.tail_loop) return;
+    r.tail_loop = false;
+    frame = rt::kRegFrame;
+    state = rt::kCall;
+  }
+}
+std::vector<NativeEntry> make_tail_entries() {
+  return {entry_of(kTailSource, "inf", 0, &inf_0), entry_of(kTailSource, "grow", 1, &grow_1),
+          entry_of(kTailSource, "countdown", 1, &countdown_1)};
+}
+void check_tail_abort_and_countdown(Machine& machine) {
+  auto& impl = mosa::engine_impl(machine);
+  const rt::Regs regs = rt::regs(impl, kTailTag);
+  g_tl = TailTrace{};
+  rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  impl.abort_now = true;
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_steps == 0, "abort_now before step stops");
+  mosa::drop_run(impl);
+  rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  impl.halt_now = true;
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Halt && g_tl.inf_steps == 0, "halt_now before step stops");
+  impl.halt_now = false;
+  mosa::drop_run(impl);
+  const auto saved_stress = impl.gc_stress;
+  const auto saved_trigger = impl.gc_trigger;
+  impl.gc_stress = 0;
+  impl.gc_trigger = impl.gc_threshold;
+  g_tl = TailTrace{};
+  g_tl.abort_at = 5;
+  {
+    const mosa::RootScope root(impl, [](mosa::GcVisitor&) {});
+    rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+    check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_entries == 1 && g_tl.inf_steps == 5,
+          "mid-loop abort_now under RootScope stops within kTailLoopBudget");
+  }
+  mosa::drop_run(impl);
+  g_tl = TailTrace{};
+  check(answers(machine, "countdown(1000).") == "true." && g_tl.countdown_entries == 16,
+        "countdown(1000) without GC stress takes ceil(1001/65) == 16 outer entries");
+  impl.gc_trigger = 0;
+  g_tl = TailTrace{};
+  check(answers(machine, "countdown(1000).") == "true." && g_tl.countdown_entries == 1001,
+        "countdown(1000) with gc_trigger == 0 returns to trampoline 1001 times");
+  impl.gc_stress = saved_stress;
+  impl.gc_trigger = saved_trigger;
+}
+void check_tail_loop_abort_and_heap_limit() {
+  const auto entries = make_tail_entries();
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"tail", kTailSource, &kTailTag, entries, kTailAtoms, kTailCalls}),
+        "install tail");
+  check_tail_abort_and_countdown(*machine);
+  auto small = Machine::create(4096);
+  check(rt::install_unit(*small, rt::NativeUnit{"tail", kTailSource, &kTailTag, entries, kTailAtoms, kTailCalls}),
+        "install tail small");
+  bool hit_limit = false;
+  try {
+    (void)small->query("grow(a).");
+  } catch (const mosa::ResourceLimit& err) {
+    hit_limit = (std::string_view{err.what()} == "heap_limit");
+  }
+  mosa::drop_run(mosa::engine_impl(*small));
+  check(hit_limit && answers(*small, "X = ok.") == "X = ok.", "grow hits heap_limit and recovers after drop_run");
+}
+
 }  // namespace
 
 int main() {
@@ -620,5 +749,6 @@ int main() {
   check_spill_on_choice_and_interpret_no_double_alloc();
   check_gc_roots_and_stale_slots();
   check_settle_cleanups_spills_reg_frame();
+  check_tail_loop_abort_and_heap_limit();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

@@ -494,3 +494,72 @@ test(nat_reg16_meta, findall(Q, nat_meta16_call(foo, Q), L),
      solutions([L = [user:foo, alt(user:foo)]])).
 test(nat_reg16_scc_cut, nat_scc16_after(hello, R),
      solutions([R = r16(hello, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1)])).
+
+% Phase B Task 4。有界自己末尾再帰ループ（2 周目以降 Spill・カット境界・setup_call_cleanup/3・再 consult detach）
+nat_tail_cut_keep(1, kept) :- !.
+nat_tail_cut_keep(1, dropped).
+nat_tail_cut_keep(N, R) :-
+    N > 1,
+    (   N1 is N - 1,
+        nat_tail_cut_keep(N1, R)
+    ;   R = outer(N)
+    ).
+
+nat_tail_scc_nat(0) :- !.
+nat_tail_scc_nat(N) :-
+    N > 0,
+    setup_call_cleanup(true, true, (nb_getval(nat_tl_n, C), C1 is C + 1, nb_setval(nat_tl_n, C1))),
+    N1 is N - 1,
+    nat_tail_scc_nat(N1).
+
+nat_tail_scc_direct(0) :- !.
+nat_tail_scc_direct(N) :-
+    N > 0,
+    N1 is N - 1,
+    setup_call_cleanup(true, (X = 1 ; X = 2), (nb_getval(nat_tl_d, C), C1 is C + X, nb_setval(nat_tl_d, C1))),
+    !,
+    nat_tail_scc_direct(N1).
+
+nat_tail_throw_loop(0) :- throw(nat_tl_boom).
+nat_tail_throw_loop(N) :- N > 0, N1 is N - 1, nat_tail_throw_loop(N1).
+
+nat_tail_reload(0, []) :- !.
+nat_tail_reload(2, [2|Rest]) :- !,
+    h05_reload(tail_rel, 'nat_tail_reload(_, [reloaded]).\n'),
+    nat_tail_reload(1, Rest).
+nat_tail_reload(N, [N|Rest]) :-
+    N > 0,
+    N1 is N - 1,
+    nat_tail_reload(N1, Rest).
+
+nat_tail_reload_cp(0, []) :- !.
+nat_tail_reload_cp(2, [2|Rest]) :-
+    h05_reload(tail_rel_cp, 'nat_tail_reload_cp(_, [reloaded]).\n'),
+    nat_tail_reload_cp(1, Rest).
+nat_tail_reload_cp(2, [alt2]).
+nat_tail_reload_cp(N, [N|Rest]) :-
+    N > 0, N =\= 2,
+    N1 is N - 1,
+    nat_tail_reload_cp(N1, Rest).
+
+test(nat_tail_spill_all, findall(X-Y, app([1, 2|X], Y, [1, 2, 3, 4]), L),
+     solutions([L = [[]-[3, 4], [3]-[4], [3, 4]-[]]])).
+test(nat_tail_spill_3, app([1, 2|X], [3], [1, 2, 3, 4]), fail).
+test(nat_tail_spill_4, findall(X, app([1, 2|X], [4], [1, 2, 3, 4]), L), solutions([L = [[3]]])).
+test(nat_tail_cut_keep, findall(R, nat_tail_cut_keep(4, R), L),
+     solutions([L = [kept, outer(2), outer(3), outer(4)]])).
+test(nat_tail_cut_keep_over_budget,
+     (findall(R, nat_tail_cut_keep(70, R), L), length(L, Len), L = [First|_], last(L, Last)),
+     solutions([(Len = 70, First = kept, Last = outer(70))])).
+test(nat_tail_scc_natural, (nb_setval(nat_tl_n, 0), nat_tail_scc_nat(5), nb_getval(nat_tl_n, V)),
+     solutions([V = 5])).
+test(nat_tail_scc_cut_direct, (nb_setval(nat_tl_d, 0), nat_tail_scc_direct(5), nb_getval(nat_tl_d, V)),
+     solutions([V = 5])).
+test(nat_tail_scc_throw,
+     (nb_setval(nat_tl_th, init),
+      catch(setup_call_cleanup(true, nat_tail_throw_loop(70), nb_setval(nat_tl_th, cleaned)), nat_tl_boom,
+            nb_getval(nat_tl_th, R))),
+     solutions([R = cleaned])).
+test(nat_tail_reload, nat_tail_reload(5, R), solutions([R = [5, 4, 3, 2, reloaded]])).
+test(nat_tail_reload_cp, findall(R, nat_tail_reload_cp(4, R), L),
+     solutions([L = [[4, 3, 2, reloaded], [4, 3, alt2]]])).

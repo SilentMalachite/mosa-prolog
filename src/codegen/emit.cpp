@@ -25,7 +25,7 @@ namespace {
 // 生成コードの補助。どの述語も first_of を使い、same_float は浮動小数の鍵があるときだけ使う。
 constexpr std::string_view kHelpers = R"(// 候補の残りを選択点に積んでから先頭の節に入る。push_alternative はこの時点のヒープとトレイルの高さを
 // 取るので、節の束縛より先に呼ぶ（enter_user と同じ順）。2 本の span は節の番号の昇順で遅延マージする。
-void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc proc,
+void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc proc, rt::NativeProc run,
               std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {}) {
   if (states.empty() && other.empty()) return rt::fail(m);
   const bool from_states = other.empty() || (!states.empty() && states.front() <= other.front());
@@ -35,7 +35,7 @@ void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc
   if (!next_states.empty() || !next_other.empty()) {
     frame = rt::push_alternative(m, r, frame, proc, next_states, next_other);
   }
-  proc(m, r, frame, first);
+  run(m, r, frame, first);
 }
 
 // 第1引数の選び方は key_selects（index.cpp）と同じ。NaN どうしは等しく、0.0 と -0.0 は別の鍵（iso-notes 7.2.2）。
@@ -153,13 +153,28 @@ std::string proc_signature(const std::string& proc) {
   return "void " + proc + "(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state)";
 }
 
-std::string proc_text(const std::string& proc, const std::vector<std::pair<std::uint32_t, std::string>>& cases) {
-  std::string out = proc_signature(proc) + " {\n";
+std::string proc_text(const std::string& fn_name, const std::string& proc,
+                      const std::vector<std::pair<std::uint32_t, std::string>>& cases) {
+  std::string out = proc_signature(fn_name) + " {\n";
   out += "  switch (state) {\n    case rt::kCall: return " + proc + "_call(m, r, frame);\n";
   for (const auto& [state, statement] : cases) {
     out += "    case " + state_text(state >> 16, state & 0xFFFFU) + ": " + statement + "\n";
   }
   return out + "    default: return rt::fail(m);\n  }\n}\n\n";
+}
+
+// 自己末尾再帰述語の公開エントリ。kTailLoopBudget 周まで run_loop に戻らず内部 1 ステップ関数を繰り返す。
+std::string tail_loop_proc_text(const std::string& proc) {
+  std::string out = proc_signature(proc) + " {\n";
+  out += "  r.tail_budget = rt::kTailLoopBudget;\n";
+  out += "  while (true) {\n";
+  out += "    " + proc + "_step(m, r, frame, state);\n";
+  out += "    if (!r.tail_loop) return;\n";
+  out += "    r.tail_loop = false;\n";
+  out += "    frame = rt::kRegFrame;\n";
+  out += "    state = rt::kCall;\n";
+  out += "  }\n}\n\n";
+  return out;
 }
 
 // 1 つの字面に入れるバイトの上限。MSVC は 1 つの字面に長さの上限があり、隣の字面とつないだ後も 64 KiB を超えると
@@ -243,11 +258,17 @@ std::pair<std::uint32_t, std::string> interpreted_case(std::uint32_t clause, con
 // 訳した述語の定義、入口の宣言、入口の表の行を出す。emit_predicate から分けた（60 行を超えたため、レビュー R-L12）。
 void publish_predicate(const Impl& machine, UnitTables& tables, const Predicate& predicate, const std::string& proc,
                        std::vector<std::pair<std::uint32_t, std::string>>& cases, const std::vector<std::string>& texts,
-                       UnitText& text) {
+                       bool has_tail_loop, UnitText& text) {
   add_trace(cases, texts);
-  text.helpers += dispatch_text(tables, predicate, proc);
+  if (has_tail_loop) text.helpers += proc_signature(proc + "_step") + ";\n\n";
+  text.helpers += dispatch_text(tables, predicate, proc, has_tail_loop);
   text.forward += proc_signature(proc) + ";\n";
-  text.procs += proc_text(proc, cases);
+  if (has_tail_loop) {
+    text.helpers += proc_text(proc + "_step", proc, cases);
+    text.procs += tail_loop_proc_text(proc);
+  } else {
+    text.procs += proc_text(proc, proc, cases);
+  }
   // 2 つの view は別の文で呼ぶ。+ の被演算子の評価の順は決まっておらず、配列の番号がコンパイラで変わる（GCC で見た）。
   const std::string module_text = text.texts.view(machine.atoms.name(predicate.module));
   const std::string name_text = text.texts.view(machine.atoms.name(predicate.name));
@@ -257,7 +278,7 @@ void publish_predicate(const Impl& machine, UnitTables& tables, const Predicate&
 
 // 生成関数を 1 つ出す。どの節も IR のままなら出さない（出しても interpret_clause を呼ぶだけになる）。
 void emit_predicate(const Impl& machine, UnitTables& tables, ClauseText& writer, const Predicate& predicate,
-                    UnitText& text, EmitResult& result) {
+                    UnitText& text, EmitResult& result, bool trace) {
   std::vector<std::string> texts;
   std::string comments;
   for (const Clause& clause : predicate.clauses) {
@@ -287,6 +308,7 @@ void emit_predicate(const Impl& machine, UnitTables& tables, ClauseText& writer,
   const std::string proc = "p" + mangle(machine.atoms.name(predicate.name)) + "_" + std::to_string(predicate.arity);
   const std::string entry = std::to_string(text.entry_count++);
   std::vector<std::pair<std::uint32_t, std::string>> cases;
+  bool has_tail_loop = false;
   text.helpers += comments;
   for (std::uint32_t index = 0; index < predicate.clauses.size(); ++index) {
     const std::uint32_t clause = index + 1;
@@ -294,20 +316,21 @@ void emit_predicate(const Impl& machine, UnitTables& tables, ClauseText& writer,
       cases.push_back(interpreted_case(clause, entry));
       continue;
     }
-    ClauseCode code = emit_clause(machine, tables, predicate, ClauseName{proc, clause});
+    ClauseCode code = emit_clause(machine, tables, predicate, ClauseName{proc, clause}, trace);
     // 再開点の番号が 16 ビットに入らない節と、継続枠の変数が kFrameCells を超えた節は、生成コードを捨てて IR のまま動かす。
     if (code.oversized) {
       native -= 1;
       cases.push_back(interpreted_case(clause, entry));
       continue;
     }
+    has_tail_loop = has_tail_loop || code.has_tail_loop;
     text.helpers += code.functions;
     for (auto& item : code.cases) cases.push_back(std::move(item));
   }
   // 生成コードを捨てた節は IR の数へ入れる。どれも捨てた述語の関数は interpret_clause を呼ぶだけで、訳した数に入れない。
   result.translated += native > 0 ? 1 : 0;
   result.interpreted += predicate.clauses.size() - native;
-  publish_predicate(machine, tables, predicate, proc, cases, texts, text);
+  publish_predicate(machine, tables, predicate, proc, cases, texts, has_tail_loop, text);
 }
 
 std::string table_text(std::string_view type, std::string_view name, std::size_t count, const std::string& items) {
@@ -488,7 +511,7 @@ EmitResult emit_module(const Machine& machine, std::uint32_t module, std::string
       result.interpreted += live_count(predicate);
       continue;
     }
-    emit_predicate(impl, tables, writer, predicate, text, result);
+    emit_predicate(impl, tables, writer, predicate, text, result, trace);
   }
   result.source = source_text(impl, module, unit_name, tables, text, trace, space);
   result.header = header_text(impl, module, unit_name, text, space);

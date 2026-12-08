@@ -566,6 +566,50 @@ void unreachable_cont_frames_skipped() {
   check(!has(result.source, "rt::small_int(2)"), "unreachable then branch is skipped");
 }
 
+std::string tail_arity_prog(std::string_view name, int arity) {
+  std::string head = std::string{name} + "(X0";
+  std::string body = std::string{name} + "(X1";
+  for (int i = 1; i < arity; ++i) {
+    head += ", X" + std::to_string(i);
+    body += ", X" + std::to_string((i + 1) % arity);
+  }
+  return head + ") :- " + body + ").\n";
+}
+
+// Phase B Task 4（ADR 0031 Decision 4）。!kTrace かつ arity <= 16 の真の自己末尾呼び出しでのみ有界ループを出す。
+void self_tail_loop_emitted() {
+  const std::string p16 = tail_arity_prog("t16", 16);
+  const std::string p17 = tail_arity_prog("t17", 17);
+  for (const std::string& prog : {
+           std::string{kApp},
+           std::string{"inf :- inf.\n"},
+           p16,
+           std::string{"rs(0) :- !.\nrs(N) :- h(N), N1 is N - 1, rs(N1).\nh(_).\n"},
+           std::string{"br(N) :- (h(N) -> br(0) ; br(1)).\nh(_).\n"},
+       }) {
+    const EmitResult res = emit_user(prog);
+    check(has(res.source, "rt::can_tail_loop(") && has(res.source, "r.tail_budget = rt::kTailLoopBudget;") &&
+              has(res.source, "_step(") && !has(res.source, "goto") && !has_double_underscore(res.source) &&
+              !has_double_underscore(res.header),
+          "self-tail loop emitted: " + prog);
+  }
+  check(!has(emit_user("inf :- inf.\n").source, "std::array<Cell, 0>"), "0-arity tail loop emits no empty args array");
+  for (const std::string& prog : {
+           p17,
+           std::string{"len([], 0).\nlen([_|T], N) :- len(T, M), N is M + 1.\n"},
+           std::string{"even(0).\neven(N) :- N > 0, N1 is N - 1, odd(N1).\nodd(N) :- N > 0, N1 is N - 1, even(N1).\n"},
+       }) {
+    const EmitResult res = emit_user(prog);
+    check(!has(res.source, "rt::can_tail_loop(") && !has(res.source, "tail_budget") && !has(res.source, "_step"),
+          "non-tail/17-arg/mutual omits tail loop: " + prog);
+  }
+  auto machine = Machine::create();
+  check(machine->load_program(std::string{kApp} + "inf :- inf.\n").ok, "load trace program");
+  const EmitResult traced = emit_module(*machine, mosa::engine_impl(*machine).user_module, "t", {}, true);
+  check(!has(traced.source, "rt::can_tail_loop(") && !has(traced.source, "tail_budget") && !has(traced.source, "_step"),
+        "trace=true disables self-tail loop");
+}
+
 }  // namespace
 
 int main() {
@@ -602,5 +646,6 @@ int main() {
   basic_builtins_inlined();
   cut_cleanup_yield_inlined();
   unreachable_cont_frames_skipped();
+  self_tail_loop_emitted();
   return mosa_test::failures() == 0 ? 0 : 1;
 }
