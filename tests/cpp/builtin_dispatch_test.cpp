@@ -201,8 +201,11 @@ void check_direct_handlers() {
   std::array<bool, 256> seen{};
   for (const auto& [name, arity] : distinct) {
     const auto id = impl.atoms.intern(name);
-    const std::uint8_t slot = impl.builtins.rows[id].slot[arity];
     const std::string label = std::string{name} + "/" + std::to_string(arity);
+    mosa_test::check(id < impl.builtins.rows.size(), label + ": pre-interned");
+    mosa_test::check(arity < mosa::kBuiltinArityCap, label + ": arity within table cap");
+    if (id >= impl.builtins.rows.size() || arity >= mosa::kBuiltinArityCap) continue;
+    const std::uint8_t slot = impl.builtins.rows[id].slot[arity];
     mosa_test::check(slot != 0 && !seen[slot], label + ": has unique direct slot");
     seen[slot] = true;
   }

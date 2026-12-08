@@ -240,6 +240,7 @@ constexpr auto kBuiltinHandlers = std::to_array<BuiltinFn>({
 });
 
 static_assert(kBuiltinHandlers.size() <= 256);
+static_assert(kBuiltinHandlers.size() == static_cast<std::size_t>(kCleanup) + 1);
 
 struct BuiltinSpec {
   std::string_view name;
