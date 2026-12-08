@@ -298,24 +298,14 @@ Goal named_as(Impl& machine, const Goal& goal, std::string_view name) {
 
 }  // namespace
 
-bool run_control(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "call" && goal.arity >= 1 && goal.arity <= 8) return run_call(machine, goal);
-  if (name == "\\+" && goal.arity == 1) return run_not(machine, goal);
-  if (name == "once" && goal.arity == 1) return run_once(machine, goal);
-  if (name == "repeat" && goal.arity == 0) return run_repeat(machine, goal);
-  if (name == "forall" && goal.arity == 2) return run_forall(machine, goal);
-  if (name == "if" && goal.arity == 3) return run_if(machine, goal);
-  if (name == "phrase" && (goal.arity == 2 || goal.arity == 3)) return run_phrase(machine, goal);
-  if (name == "subsumes_term" && goal.arity == 2) return run_subsumes_term(machine, goal);
-  if (name == "$dcg_translate" && goal.arity == 2) return run_dcg_translate(machine, goal);
-  if (name == "halt" && goal.arity <= 1) return run_halt(machine, goal);
-  // 利用者の述語の呼び出しもここを通るので、別名の比べは $ の名前だけにする。
-  if (name.starts_with('$') && goal.arity == 1) {
-    if (name == "$once") return run_once(machine, named_as(machine, goal, "once"));
-    if (name == "$not") return run_not(machine, named_as(machine, goal, "\\+"));
-  }
-  return false;
-}
+bool builtin_call(Impl& machine, const Goal& goal) { return run_call(machine, goal); }
+bool builtin_not(Impl& machine, const Goal& goal) { return run_not(machine, goal); }
+bool builtin_once(Impl& machine, const Goal& goal) { return run_once(machine, goal); }
+bool builtin_repeat(Impl& machine, const Goal& goal) { return run_repeat(machine, goal); }
+bool builtin_forall(Impl& machine, const Goal& goal) { return run_forall(machine, goal); }
+bool builtin_if(Impl& machine, const Goal& goal) { return run_if(machine, goal); }
+bool builtin_halt(Impl& machine, const Goal& goal) { return run_halt(machine, goal); }
+bool builtin_dollar_once(Impl& machine, const Goal& goal) { return run_once(machine, named_as(machine, goal, "once")); }
+bool builtin_dollar_not(Impl& machine, const Goal& goal) { return run_not(machine, named_as(machine, goal, "\\+")); }
 
 }

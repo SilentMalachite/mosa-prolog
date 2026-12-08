@@ -441,33 +441,34 @@ void run_numbervars(Impl& machine, const Goal& goal) {
 
 std::vector<Cell> term_variable_cells(const Impl& machine, Cell term) { return collect_vars(machine, term); }
 
-bool run_terms(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "functor" && goal.arity == 3) {
-    run_functor(machine, goal);
-    return true;
-  }
-  if (name == "arg" && goal.arity == 3) {
-    run_arg(machine, goal);
-    return true;
-  }
-  if (name == "=.." && goal.arity == 2) {
-    run_univ(machine, goal);
-    return true;
-  }
-  if (name == "copy_term" && goal.arity == 2) {
-    run_copy(machine, goal);
-    return true;
-  }
-  if (name == "term_variables" && goal.arity == 2) {
-    run_variables(machine, goal);
-    return true;
-  }
-  if (name == "numbervars" && goal.arity == 3) {
-    run_numbervars(machine, goal);
-    return true;
-  }
-  return false;
+bool builtin_functor(Impl& machine, const Goal& goal) {
+  run_functor(machine, goal);
+  return true;
+}
+
+bool builtin_arg(Impl& machine, const Goal& goal) {
+  run_arg(machine, goal);
+  return true;
+}
+
+bool builtin_univ(Impl& machine, const Goal& goal) {
+  run_univ(machine, goal);
+  return true;
+}
+
+bool builtin_copy_term(Impl& machine, const Goal& goal) {
+  run_copy(machine, goal);
+  return true;
+}
+
+bool builtin_term_variables(Impl& machine, const Goal& goal) {
+  run_variables(machine, goal);
+  return true;
+}
+
+bool builtin_numbervars(Impl& machine, const Goal& goal) {
+  run_numbervars(machine, goal);
+  return true;
 }
 
 }

@@ -127,7 +127,7 @@ void run_with(Impl& machine, const Goal& call) {
 }  // namespace
 
 bool run_with_output(Impl& machine, const Goal& goal) {
-  if (machine.atoms.name(goal.name) != "with_output_to" || goal.arity != 2) return false;
+  if (goal.arity != 2) return false;
   run_with(machine, goal);
   return true;
 }

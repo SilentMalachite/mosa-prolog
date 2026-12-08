@@ -30,7 +30,7 @@ void prove_char_width(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool run_char_width(Impl& machine, const Goal& goal) {
-  if (goal.arity != 2 || machine.atoms.name(goal.name) != "$char_width") return false;
+  if (goal.arity != 2) return false;
   prove_char_width(machine, goal);
   return true;
 }

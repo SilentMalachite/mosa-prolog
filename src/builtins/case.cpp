@@ -35,7 +35,7 @@ void prove_upcase_atom(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool run_case(Impl& machine, const Goal& goal) {
-  if (goal.arity != 2 || machine.atoms.name(goal.name) != "$upcase_atom") return false;
+  if (goal.arity != 2) return false;
   prove_upcase_atom(machine, goal);
   return true;
 }

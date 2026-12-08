@@ -157,58 +157,61 @@ bool typed(Impl& machine, const Goal& goal, bool (*test)(const Impl&, Cell)) {
 
 }  // namespace
 
-bool run_types(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (goal.arity != 1 && !(goal.arity == 2 && (name == "unify_with_occurs_check"))) return false;
-  if (name == "var" && goal.arity == 1) {
-    if (machine.heap.unbound(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "nonvar" && goal.arity == 1) {
-    if (!machine.heap.unbound(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "atom" && goal.arity == 1) {
-    const Cell value = machine.heap.deref(goal.arg(machine, 0));
-    if (value.tag() == Tag::Atom) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "integer" && goal.arity == 1) {
-    if (is_int(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "float" && goal.arity == 1) {
-    if (machine.heap.deref(goal.arg(machine, 0)).tag() == Tag::Float) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "atomic" && goal.arity == 1) return typed(machine, goal, is_atomic);
-  if (name == "compound" && goal.arity == 1) return typed(machine, goal, is_compound);
-  if (name == "number" && goal.arity == 1) {
-    const Cell value = machine.heap.deref(goal.arg(machine, 0));
-    if (is_int(value) || value.tag() == Tag::Float) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "callable" && goal.arity == 1) {
-    // Cor.2 の 8.3.9 は型検査である。変数も数も失敗し、例外は投げない。
-    const Cell value = machine.heap.deref(goal.arg(machine, 0));
-    if (value.tag() == Tag::Atom || is_compound(machine, value)) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "ground" && goal.arity == 1) return typed(machine, goal, ground_term);
-  if (name == "acyclic_term" && goal.arity == 1) return typed(machine, goal, acyclic_one);
-  if (name == "is_list" && goal.arity == 1) return typed(machine, goal, proper_list);
-  if (name == "unify_with_occurs_check" && goal.arity == 2) {
-    occurs_unify(machine, goal);
-    return true;
-  }
-  return false;
+bool builtin_var(Impl& machine, const Goal& goal) {
+  if (machine.heap.unbound(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_nonvar(Impl& machine, const Goal& goal) {
+  if (!machine.heap.unbound(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_atom(Impl& machine, const Goal& goal) {
+  if (machine.heap.deref(goal.arg(machine, 0)).tag() == Tag::Atom) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_integer(Impl& machine, const Goal& goal) {
+  if (is_int(machine.heap.deref(goal.arg(machine, 0)))) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_float(Impl& machine, const Goal& goal) {
+  if (machine.heap.deref(goal.arg(machine, 0)).tag() == Tag::Float) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_atomic(Impl& machine, const Goal& goal) { return typed(machine, goal, is_atomic); }
+bool builtin_compound(Impl& machine, const Goal& goal) { return typed(machine, goal, is_compound); }
+
+bool builtin_number(Impl& machine, const Goal& goal) {
+  const Cell value = machine.heap.deref(goal.arg(machine, 0));
+  if (is_int(value) || value.tag() == Tag::Float) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_callable(Impl& machine, const Goal& goal) {
+  // Cor.2 の 8.3.9 は型検査である。変数も数も失敗し、例外は投げない。
+  const Cell value = machine.heap.deref(goal.arg(machine, 0));
+  if (value.tag() == Tag::Atom || is_compound(machine, value)) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_ground(Impl& machine, const Goal& goal) { return typed(machine, goal, ground_term); }
+bool builtin_acyclic_term(Impl& machine, const Goal& goal) { return typed(machine, goal, acyclic_one); }
+bool builtin_is_list(Impl& machine, const Goal& goal) { return typed(machine, goal, proper_list); }
+
+bool builtin_unify_occurs(Impl& machine, const Goal& goal) {
+  occurs_unify(machine, goal);
+  return true;
 }
 
 }

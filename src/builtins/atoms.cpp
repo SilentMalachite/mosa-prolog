@@ -342,7 +342,7 @@ void run_char_code(Impl& machine, const Goal& goal) {
 
 }  // namespace
 
-void run_number_atoms(Impl& machine, const Goal& goal);
+void run_number_atoms(Impl& machine, const Goal& goal, bool codes);
 void run_atom_number(Impl& machine, const Goal& goal);
 void run_sub_atom(Impl& machine, const Goal& goal);
 bool redo_sub_atom(Impl& machine);
@@ -470,41 +470,49 @@ bool redo_atoms(Impl& machine) {
   return prove_concat(machine, goal, top.next, concat_total(machine, goal));
 }
 
-bool run_atoms(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "atom_length" && goal.arity == 2) {
-    run_atom_length(machine, goal);
-    return true;
-  }
-  if (name == "atom_concat" && goal.arity == 3) {
-    run_atom_concat(machine, goal);
-    return true;
-  }
-  if (name == "sub_atom" && goal.arity == 5) {
-    run_sub_atom(machine, goal);
-    return true;
-  }
-  if (name == "atom_chars" && goal.arity == 2) {
-    run_atom_list(machine, goal, false);
-    return true;
-  }
-  if (name == "atom_codes" && goal.arity == 2) {
-    run_atom_list(machine, goal, true);
-    return true;
-  }
-  if (name == "char_code" && goal.arity == 2) {
-    run_char_code(machine, goal);
-    return true;
-  }
-  if ((name == "number_chars" || name == "number_codes") && goal.arity == 2) {
-    run_number_atoms(machine, goal);
-    return true;
-  }
-  if (name == "atom_number" && goal.arity == 2) {
-    run_atom_number(machine, goal);
-    return true;
-  }
-  return false;
+bool builtin_atom_length(Impl& machine, const Goal& goal) {
+  run_atom_length(machine, goal);
+  return true;
+}
+
+bool builtin_atom_concat(Impl& machine, const Goal& goal) {
+  run_atom_concat(machine, goal);
+  return true;
+}
+
+bool builtin_sub_atom(Impl& machine, const Goal& goal) {
+  run_sub_atom(machine, goal);
+  return true;
+}
+
+bool builtin_atom_chars(Impl& machine, const Goal& goal) {
+  run_atom_list(machine, goal, false);
+  return true;
+}
+
+bool builtin_atom_codes(Impl& machine, const Goal& goal) {
+  run_atom_list(machine, goal, true);
+  return true;
+}
+
+bool builtin_char_code(Impl& machine, const Goal& goal) {
+  run_char_code(machine, goal);
+  return true;
+}
+
+bool builtin_number_chars(Impl& machine, const Goal& goal) {
+  run_number_atoms(machine, goal, false);
+  return true;
+}
+
+bool builtin_number_codes(Impl& machine, const Goal& goal) {
+  run_number_atoms(machine, goal, true);
+  return true;
+}
+
+bool builtin_atom_number(Impl& machine, const Goal& goal) {
+  run_atom_number(machine, goal);
+  return true;
 }
 
 }  // namespace mosa

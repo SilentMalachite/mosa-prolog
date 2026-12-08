@@ -162,6 +162,55 @@ void check_internal_dollar_builtins() {
   }
 }
 
+void check_direct_handlers() {
+  // 55 個の個別ハンドラと単機能直結ハンドラの宣言・定義が揃っていることをコンパイルとリンクで確認する。
+  const std::array<mosa::BuiltinFn, 64> fns = {{
+      &mosa::builtin_is,           &mosa::builtin_arith_eq,     &mosa::builtin_arith_ne,     &mosa::builtin_arith_lt,
+      &mosa::builtin_arith_le,     &mosa::builtin_arith_gt,     &mosa::builtin_arith_ge,     &mosa::builtin_var,
+      &mosa::builtin_nonvar,       &mosa::builtin_atom,         &mosa::builtin_integer,      &mosa::builtin_float,
+      &mosa::builtin_atomic,       &mosa::builtin_compound,     &mosa::builtin_number,       &mosa::builtin_callable,
+      &mosa::builtin_ground,       &mosa::builtin_acyclic_term, &mosa::builtin_is_list,      &mosa::builtin_unify_occurs,
+      &mosa::builtin_term_lt,      &mosa::builtin_term_le,      &mosa::builtin_term_eq,      &mosa::builtin_term_ge,
+      &mosa::builtin_term_gt,      &mosa::builtin_term_ne,      &mosa::builtin_compare,      &mosa::builtin_functor,
+      &mosa::builtin_arg,          &mosa::builtin_univ,         &mosa::builtin_copy_term,    &mosa::builtin_term_variables,
+      &mosa::builtin_numbervars,   &mosa::builtin_length,       &mosa::builtin_sort,         &mosa::builtin_sort4,
+      &mosa::builtin_keysort,      &mosa::builtin_call,         &mosa::builtin_not,          &mosa::builtin_once,
+      &mosa::builtin_repeat,       &mosa::builtin_forall,       &mosa::builtin_if,           &mosa::builtin_halt,
+      &mosa::builtin_dollar_once,  &mosa::builtin_dollar_not,   &mosa::builtin_atom_length,  &mosa::builtin_atom_concat,
+      &mosa::builtin_sub_atom,     &mosa::builtin_atom_chars,   &mosa::builtin_atom_codes,   &mosa::builtin_char_code,
+      &mosa::builtin_number_chars, &mosa::builtin_number_codes, &mosa::builtin_atom_number,  &mosa::run_phrase,
+      &mosa::run_subsumes_term,    &mosa::run_dcg_translate,    &mosa::run_format_float,     &mosa::run_case,
+      &mosa::run_char_width,       &mosa::run_term_text,        &mosa::run_with_output,      &mosa::run_qualify,
+  }};
+  for (const mosa::BuiltinFn fn : fns) mosa_test::check(fn != nullptr, "direct handler non-null");
+
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const std::array<std::pair<std::string_view, std::uint16_t>, 64> distinct = {{
+      {"is", 2},          {"=:=", 2},         {"=\\=", 2},       {"<", 2},           {"=<", 2},
+      {">", 2},           {">=", 2},          {"var", 1},        {"nonvar", 1},      {"atom", 1},
+      {"integer", 1},     {"float", 1},       {"atomic", 1},     {"compound", 1},    {"number", 1},
+      {"callable", 1},    {"ground", 1},      {"acyclic_term", 1}, {"is_list", 1},   {"unify_with_occurs_check", 2},
+      {"@<", 2},          {"@=<", 2},         {"==", 2},         {"@>=", 2},         {"@>", 2},
+      {"\\==", 2},        {"compare", 3},     {"functor", 3},    {"arg", 3},         {"=..", 2},
+      {"copy_term", 2},   {"term_variables", 2}, {"numbervars", 3}, {"length", 2},   {"sort", 2},
+      {"sort", 4},        {"keysort", 2},     {"call", 1},       {"\\+", 1},         {"once", 1},
+      {"repeat", 0},      {"forall", 2},      {"if", 3},         {"halt", 0},        {"$once", 1},
+      {"$not", 1},        {"atom_length", 2}, {"atom_concat", 3}, {"sub_atom", 5},   {"atom_chars", 2},
+      {"atom_codes", 2},  {"char_code", 2},   {"number_chars", 2}, {"number_codes", 2}, {"atom_number", 2},
+      {"phrase", 2},      {"subsumes_term", 2}, {"$dcg_translate", 2}, {"$format_float", 4}, {"$upcase_atom", 2},
+      {"$char_width", 2}, {"term_to_atom", 2}, {"with_output_to", 2}, {":", 2},
+  }};
+  std::array<bool, 256> seen{};
+  for (const auto& [name, arity] : distinct) {
+    const auto id = impl.atoms.intern(name);
+    const std::uint8_t slot = impl.builtins.rows[id].slot[arity];
+    const std::string label = std::string{name} + "/" + std::to_string(arity);
+    mosa_test::check(slot != 0 && !seen[slot], label + ": has unique direct slot");
+    seen[slot] = true;
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -169,5 +218,6 @@ int main() {
   check_non_builtins_and_neck();
   check_suite_super_hook();
   check_internal_dollar_builtins();
+  check_direct_handlers();
   return mosa_test::failures();
 }

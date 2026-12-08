@@ -444,24 +444,22 @@ void run_compare(Impl& machine, const Goal& goal) {
 
 int compare_cells(const Impl& machine, Cell left, Cell right) { return compare_terms(machine, left, right); }
 
-bool run_order(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "@<" && goal.arity == 2) return ordered(machine, goal, -2);
-  if (name == "@=<" && goal.arity == 2) return ordered(machine, goal, -1);
-  if (name == "==" && goal.arity == 2) return ordered(machine, goal, 0);
-  if (name == "@>=" && goal.arity == 2) return ordered(machine, goal, 1);
-  if (name == "@>" && goal.arity == 2) return ordered(machine, goal, 2);
-  if (name == "\\==" && goal.arity == 2) {
-    const int order = compare_terms(machine, goal.arg(machine, 0), goal.arg(machine, 1));
-    if (order != 0) succeed(machine, goal);
-    else machine.failed = true;
-    return true;
-  }
-  if (name == "compare" && goal.arity == 3) {
-    run_compare(machine, goal);
-    return true;
-  }
-  return false;
+bool builtin_term_lt(Impl& machine, const Goal& goal) { return ordered(machine, goal, -2); }
+bool builtin_term_le(Impl& machine, const Goal& goal) { return ordered(machine, goal, -1); }
+bool builtin_term_eq(Impl& machine, const Goal& goal) { return ordered(machine, goal, 0); }
+bool builtin_term_ge(Impl& machine, const Goal& goal) { return ordered(machine, goal, 1); }
+bool builtin_term_gt(Impl& machine, const Goal& goal) { return ordered(machine, goal, 2); }
+
+bool builtin_term_ne(Impl& machine, const Goal& goal) {
+  const int order = compare_terms(machine, goal.arg(machine, 0), goal.arg(machine, 1));
+  if (order != 0) succeed(machine, goal);
+  else machine.failed = true;
+  return true;
+}
+
+bool builtin_compare(Impl& machine, const Goal& goal) {
+  run_compare(machine, goal);
+  return true;
 }
 
 }

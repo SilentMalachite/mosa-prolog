@@ -564,3 +564,9 @@ call(A, B, C, D, E, F, G, H, I) :- I is A + B + C + D + E + F + G + H.
 length(A, B, C) :- C is A + B.
 test(user_call_9, call(1, 2, 3, 4, 5, 6, 7, 8, R), solutions([R = 36])).
 test(user_length_3, length(10, 20, R), solutions([R = 30])).
+
+% 内部別名 $once/1 と $not/1 は個別ハンドラ化後も公開名 once/1・(\+)/1 のエラー文脈で例外を送出する。
+test(dollar_once_inst_context, catch('$once'(_), error(instantiation_error, context(PI, _)), PI == once/1), true).
+test(dollar_not_inst_context, catch('$not'(_), error(instantiation_error, context(PI, _)), PI == (\+)/1), true).
+test(dollar_once_type_context, catch('$once'(1), error(type_error(callable, 1), context(PI, _)), PI == once/1), true).
+test(dollar_not_type_context, catch('$not'(1), error(type_error(callable, 1), context(PI, _)), PI == (\+)/1), true).

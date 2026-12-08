@@ -117,11 +117,9 @@ void run_term_to_atom(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool run_term_text(Impl& machine, const Goal& goal) {
-  if (goal.arity == 2 && machine.atoms.name(goal.name) == "term_to_atom") {
-    run_term_to_atom(machine, goal);
-    return true;
-  }
-  return false;
+  if (goal.arity != 2) return false;
+  run_term_to_atom(machine, goal);
+  return true;
 }
 
 }  // namespace mosa

@@ -235,8 +235,7 @@ void bind_ground_number(Impl& machine, const Goal& goal, const WalkedList& walke
 
 }  // namespace
 
-void run_number_atoms(Impl& machine, const Goal& goal) {
-  const bool codes = machine.atoms.name(goal.name) == "number_codes";
+void run_number_atoms(Impl& machine, const Goal& goal, bool codes) {
   const Cell number = machine.heap.deref(goal.arg(machine, 0));
   const Cell list = machine.heap.deref(goal.arg(machine, 1));
   const bool number_var = machine.heap.unbound(number);

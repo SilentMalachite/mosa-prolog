@@ -267,21 +267,24 @@ bool redo_length_gen(Impl& machine) {
   return true;
 }
 
-bool run_lists(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "length" && goal.arity == 2) {
-    run_length(machine, goal);
-    return true;
-  }
-  if ((name == "sort" || name == "keysort") && goal.arity == 2) {
-    run_sort(machine, goal, name == "keysort");
-    return true;
-  }
-  if (name == "sort" && goal.arity == 4) {
-    run_sort4(machine, goal);
-    return true;
-  }
-  return false;
+bool builtin_length(Impl& machine, const Goal& goal) {
+  run_length(machine, goal);
+  return true;
+}
+
+bool builtin_sort(Impl& machine, const Goal& goal) {
+  run_sort(machine, goal, false);
+  return true;
+}
+
+bool builtin_sort4(Impl& machine, const Goal& goal) {
+  run_sort4(machine, goal);
+  return true;
+}
+
+bool builtin_keysort(Impl& machine, const Goal& goal) {
+  run_sort(machine, goal, true);
+  return true;
 }
 
 }  // namespace mosa

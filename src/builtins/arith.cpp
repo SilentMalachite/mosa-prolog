@@ -426,34 +426,32 @@ bool run_cmp(Impl& machine, const Goal& goal, int mode) {
 }  // namespace
 }  // namespace arith
 
-bool run_arith(Impl& machine, const Goal& goal) {
-  const auto name = machine.atoms.name(goal.name);
-  if (name == "is" && goal.arity == 2) {
-    const arith::BigScope scope(machine);
-    const arith::Ev value = arith::eval_expr(machine, goal, goal.arg(machine, 1));
-    if (!value.ok) return true;
-    if (!do_unify(machine, goal.arg(machine, 0), arith::num_cell(machine, value.num))) machine.failed = true;
-    else machine.ip = goal.cont;
-    return true;
-  }
-  if (goal.arity != 2) return false;
-  if (name == "=:=") return arith::run_cmp(machine, goal, 0);
-  if (name == "=\\=") {
-    if (!arith::run_cmp(machine, goal, 0) || machine.exception || machine.eval_abort) return true;
-    if (machine.failed) {
-      machine.failed = false;
-      machine.ip = goal.cont;
-    } else {
-      machine.failed = true;
-    }
-    return true;
-  }
-  if (name == "<") return arith::run_cmp(machine, goal, -2);
-  if (name == "=<") return arith::run_cmp(machine, goal, -1);
-  if (name == ">") return arith::run_cmp(machine, goal, 2);
-  if (name == ">=") return arith::run_cmp(machine, goal, 1);
-  return false;
+bool builtin_is(Impl& machine, const Goal& goal) {
+  const arith::BigScope scope(machine);
+  const arith::Ev value = arith::eval_expr(machine, goal, goal.arg(machine, 1));
+  if (!value.ok) return true;
+  if (!do_unify(machine, goal.arg(machine, 0), arith::num_cell(machine, value.num))) machine.failed = true;
+  else machine.ip = goal.cont;
+  return true;
 }
+
+bool builtin_arith_eq(Impl& machine, const Goal& goal) { return arith::run_cmp(machine, goal, 0); }
+
+bool builtin_arith_ne(Impl& machine, const Goal& goal) {
+  if (!arith::run_cmp(machine, goal, 0) || machine.exception || machine.eval_abort) return true;
+  if (machine.failed) {
+    machine.failed = false;
+    machine.ip = goal.cont;
+  } else {
+    machine.failed = true;
+  }
+  return true;
+}
+
+bool builtin_arith_lt(Impl& machine, const Goal& goal) { return arith::run_cmp(machine, goal, -2); }
+bool builtin_arith_le(Impl& machine, const Goal& goal) { return arith::run_cmp(machine, goal, -1); }
+bool builtin_arith_gt(Impl& machine, const Goal& goal) { return arith::run_cmp(machine, goal, 2); }
+bool builtin_arith_ge(Impl& machine, const Goal& goal) { return arith::run_cmp(machine, goal, 1); }
 
 std::optional<EvalInt> eval_int_expression(Impl& machine, const Goal& goal, Cell cell) {
   const arith::BigScope scope(machine);
