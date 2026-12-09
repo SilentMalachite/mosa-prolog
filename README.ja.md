@@ -95,7 +95,7 @@ Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mo
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
 - [ベンチマーク](docs/bench.ja.md) — 最大 21.3 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
-- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,410/7,410）
+- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,414/7,414）
 
 ## ライセンス
 

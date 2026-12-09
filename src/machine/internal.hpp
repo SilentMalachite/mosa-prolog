@@ -524,14 +524,16 @@ inline void clear_native_call(Impl& machine) {
   machine.native_next = nullptr;
   machine.native_next_unit = nullptr;
   machine.native_reg_active = false;
+  machine.native_regs.tail_budget = 0;
   machine.native_regs.tail_loop = false;
 }
-// Impl::native_regs の可変 4 語だけを更新して返す（ローカル 64B 構築と外部関数呼び出しを避ける）。
+// Impl::native_regs の可変語だけを更新して返す（ローカル 64B 構築と外部関数呼び出しを避ける）。
 inline rt::Regs& prepare_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut) {
   rt::Regs& regs = machine.native_regs;
   regs.atoms = unit == nullptr ? nullptr : unit->atoms.data();
   regs.unit = unit;
   regs.cut = cut;
+  regs.tail_budget = 0;
   regs.tail_loop = false;
   return regs;
 }

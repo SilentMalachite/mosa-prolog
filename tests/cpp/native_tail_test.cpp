@@ -161,10 +161,62 @@ void check_always_choice_prefers_heap_and_arity_guard() {
   mosa::drop_run(impl);
 }
 
+void bind42_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 1), rt::small_int(42))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+// テスト 3: レジスタ呼び出し予約直後の load_program（指令あり・指令なし再定義）で Spill 枠が truncate されず、
+// 再定義後の旧 native_next も残留しないこと、および tail_budget リセットと tag == nullptr 単位の非衝突を検証。
+void check_load_preserves_reg_frame_and_resets() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kGuardSource, "det", 2, &bind42_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"load_t", kGuardSource, &kGuardTag, entries, kGuardAtoms, kGuardCalls}),
+        "install load_t");
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kGuardTag);
+
+  // 指令付き読み込み: heap_base より下に Spill され、truncate(heap_base) 後も ip が有効で bind42_proc が走る。
+  const Cell out1 = impl.heap.fresh_ref();
+  rt::call_goal(impl, regs, 1, std::array<Cell, 2>{rt::atom_cell(regs.atoms[0]), out1}, mosa::kNoFrame, 0);
+  check(impl.native_reg_active && impl.ip == rt::kRegFrame, "staged before directive load");
+  check(machine->load_program(":- true.\n").ok, "directive load_program succeeds");
+  check(!impl.native_reg_active && impl.ip != rt::kRegFrame && impl.ip < impl.heap.size() && impl.native_next == nullptr,
+        "directive load spills below heap_base and clears native_next");
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success && impl.heap.deref(out1).raw() == rt::small_int(42).raw(),
+        "spilled reg frame survives directive load_program");
+  mosa::drop_run(impl);
+
+  // 指令なし再定義: native_next がクリアされるため旧 bind42_proc ではなく新しい節 det(a, 99) が走る。
+  const Cell out2 = impl.heap.fresh_ref();
+  rt::call_goal(impl, regs, 1, std::array<Cell, 2>{rt::atom_cell(regs.atoms[0]), out2}, mosa::kNoFrame, 0);
+  check(machine->load_program("det(a, 99).\n").ok, "redefine load_program succeeds");
+  check(!impl.native_reg_active && impl.native_next == nullptr, "plain load clears staged native_next");
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success && impl.heap.deref(out2).raw() == rt::small_int(99).raw(),
+        "redefined predicate runs new clause instead of stale native_next");
+  mosa::drop_run(impl);
+
+  // tail_budget リセットと tag == nullptr 単位のスロット非衝突、slot < 1023 の native_proc_units 非登録を確認。
+  impl.native_regs.tail_budget = 42;
+  static_cast<void>(mosa::prepare_native_regs(impl, regs.unit, 0));
+  check(impl.native_regs.tail_budget == 0, "prepare_native_regs resets tail_budget");
+  impl.native_regs.tail_budget = 17;
+  mosa::clear_native_call(impl);
+  check(impl.native_regs.tail_budget == 0, "clear_native_call resets tail_budget");
+  check(impl.native_proc_units.empty(), "units below slot 1023 skip native_proc_units map");
+
+  const std::size_t units_before = impl.native_units.size();
+  check(rt::install_unit(*machine, rt::NativeUnit{"anon1", "anon1.\n", nullptr, {}, {}, {}}), "install null-tag unit 1");
+  check(rt::install_unit(*machine, rt::NativeUnit{"anon2", "anon2.\n", nullptr, {}, {}, {}}), "install null-tag unit 2");
+  check(impl.native_units.size() == units_before + 2, "distinct null-tag units do not overwrite each other");
+}
+
 }  // namespace
 
 int main() {
   check_generated_lists_tail_loop();
   check_always_choice_prefers_heap_and_arity_guard();
+  check_load_preserves_reg_frame_and_resets();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

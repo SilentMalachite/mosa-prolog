@@ -154,7 +154,9 @@ void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::
   predicate.native = proc;
   predicate.native_unit = unit;
   predicate.native_prefers_heap = prefers_heap;
-  if (proc != nullptr && unit != nullptr) machine.native_proc_units[proc] = unit->slot;
+  if (proc != nullptr && unit != nullptr && unit->slot >= rt::kNativeUnitUnknown) {
+    machine.native_proc_units[proc] = unit->slot;
+  }
   // 付けている間は位置で引く。前に外したときの番号は、指紋の同じ今の定義の位置と同じ節を指す。
   predicate.native_ids.clear();
   for (rt::UnitState& item : machine.native_units) {
@@ -169,8 +171,10 @@ void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::
 }
 
 std::size_t unit_slot(Impl& machine, const rt::UnitTag* tag) {
-  for (std::size_t index = 0; index < machine.native_units.size(); ++index) {
-    if (machine.native_units[index].tag == tag) return index;
+  if (tag != nullptr) {
+    for (std::size_t index = 0; index < machine.native_units.size(); ++index) {
+      if (machine.native_units[index].tag == tag) return index;
+    }
   }
   machine.native_units.emplace_back();
   return machine.native_units.size() - 1;
@@ -249,6 +253,10 @@ std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry
   const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
   if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
   if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
+  const Module* caller = find_module(machine, goal_word_module(word1));
+  if ((caller == nullptr || !caller->aliased) && machine.heap.word_at(entry.redo_goal) != predicate.name) {
+    return std::nullopt;
+  }
   if ((*next & 0xFFFFU) != 0) return std::nullopt;
   return *next;
 }
@@ -402,8 +410,10 @@ std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
   machine.native_units[slot] = std::move(state);
   if (machine.native_unit_ptrs.size() <= slot) machine.native_unit_ptrs.resize(slot + 1, nullptr);
   machine.native_unit_ptrs[slot] = &machine.native_units[slot];
-  for (const rt::NativeEntry& entry : unit.entries) {
-    if (entry.proc != nullptr) machine.native_proc_units.try_emplace(entry.proc, static_cast<std::uint32_t>(slot));
+  if (slot >= rt::kNativeUnitUnknown) {
+    for (const rt::NativeEntry& entry : unit.entries) {
+      if (entry.proc != nullptr) machine.native_proc_units.try_emplace(entry.proc, static_cast<std::uint32_t>(slot));
+    }
   }
   return slot;
 }

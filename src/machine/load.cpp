@@ -365,6 +365,9 @@ LoadStatus finish_and_hand_over(Impl& machine, const std::size_t& heap_base, con
 // file_text は、読んだテキストがファイルであること。ファイルの字句の旗だけを、読み終えたら戻す（SPEC 第5節）。
 template <typename Read>
 LoadStatus load_once(Impl& machine, bool file_text, std::vector<std::string>* shared_opening, const Read& read) {
+  // 予約中のレジスタ呼び出し枠は heap_base より下に退避し、truncate(heap_base) での消失や再定義後の旧 native_next 残留を防ぐ。
+  if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
+  clear_native_call(machine);
   // 実行中の consult は、クエリの変数と継続枠より上だけを捨てる。
   std::size_t heap_base = machine.heap.size();
   machine.diagnostic.clear();
