@@ -49,10 +49,12 @@ class LoadSnapshots;
 namespace mosa::rt {
 
 // 呼び先の番号ごとの表。proc と unit は呼び先がそのモジュールで付いているときだけ入る。
+// prefers_heap は呼び先が常に選択点を積むため、レジスタ渡し→即 Spill を避けて最初からヒープ枠で呼ぶ目印。
 struct NativeCall {
   std::uint32_t module = 0;
   std::uint32_t name = 0;
   std::uint16_t arity = 0;
+  bool prefers_heap = false;
   NativeProc proc = nullptr;
   const UnitState* unit = nullptr;
 };
@@ -69,9 +71,11 @@ struct NativeDispatch {
 };
 
 // Machine ごとの単位の表。番号は単位の中だけで振るので、単位の添字 slot と要素番地で O(1) 解決する。
+// packed_slot は resume_frame の語 1 にそのまま OR できるシフト済みスロット値（kNativeUnitUnknown 含む）。
 struct UnitState {
   const UnitTag* tag = nullptr;
   std::uint32_t slot = 0;
+  std::uint64_t packed_slot = std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift;
   std::vector<std::uint32_t> atoms;
   std::vector<NativeCall> calls;
   std::vector<PredKey> entries;
@@ -255,19 +259,19 @@ struct Machine::Impl {
   SuiteSuper (*suite_super)(Machine& machine, const LgtIo& io, Cell goal) = nullptr;
   const LgtIo* suite_io = nullptr;
   Machine* suite_self = nullptr;
-  // ADR 0009・ADR 0031。要素番地が不変な単位の表、次の step が呼ぶ生成関数とその単位、呼び出しとやり直しのカット境界、
-  // および 1,023 単位超で Ctrl::Native 語 1 のスロット欄に収まらない場合のフォールバック索引。
+  // ADR 0009・ADR 0031。要素番地が不変な単位の表、slot -> UnitState* の 1 段直引き配列、
+  // 次の step が呼ぶ生成関数とその単位、呼び出しとやり直しのカット境界、再利用する Regs ブロック。
   std::deque<rt::UnitState> native_units;
+  std::vector<const rt::UnitState*> native_unit_ptrs;
   rt::NativeProc native_next = nullptr;
   const rt::UnitState* native_next_unit = nullptr;
   std::size_t native_cut = 0;
-  std::array<Cell, rt::kMaxRegArgs> native_args{};
   std::uint16_t native_arity = 0;
+  bool native_reg_active = false;
   std::uint32_t native_name = 0;
   std::uint32_t native_module = 0;
   std::uint64_t native_cont = kNoFrame;
-  bool native_reg_active = false;
-  std::unordered_map<rt::NativeProc, std::uint32_t> native_proc_units;
+  rt::Regs native_regs{};
   TranslationLog* translation = nullptr;
   // mosac の translate_program だけが入れる。プログラム自身の読み込みの後にあったモジュール（実行ファイルが起動時に読む物）。
   // 生成コードが M:G をその場で結ぶのは、この M だけ（emit_body.cpp の qualified_goal）。nullopt（--diff の translate_one
@@ -320,8 +324,13 @@ struct Machine::Impl {
   std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();
   std::int64_t last_runtime_ms = 0;
   std::int64_t last_walltime_ms = 0;
+  // ADR 0031。固定引数レジスタ（128 B）と 1,023 単位超フォールバック表は gc_trigger 等のホット領域から離して置く。
+  std::array<Cell, rt::kMaxRegArgs> native_args{};
+  std::unordered_map<rt::NativeProc, std::uint32_t> native_proc_units;
 
   explicit Impl(std::size_t limit) : heap(atoms, limit), operators(OperatorTable::iso_core()) {
+    // Heap::data() と Impl メンバの番地は構築後に不変のため、native_regs の固定ポインタをここで 1 度だけ結ぶ。
+    native_regs = rt::Regs{heap.data(), nullptr, nullptr, 0, native_args.data(), &native_cont, &native_module};
     install_modules(*this);
     init_builtins(*this);
     init_gc(*this);
@@ -509,8 +518,23 @@ static_assert(rt::kRegFrame != kNoFrame);
 // floor より前の REF を候補ごとに戻す。節の匿名は外側の選択点より新しい。
 [[nodiscard]] bool unify_visible(Impl& machine, std::size_t floor, Cell left, Cell right);
 void enter_clause(Impl& machine, const Predicate& predicate, std::size_t index, std::uint64_t goal, std::size_t cut);
+[[nodiscard]] bool always_pushes_choice(const Predicate& predicate);
 [[nodiscard]] std::uint64_t spill_native_regs(Impl& machine, std::size_t cut);
-void clear_native_call(Impl& machine);
+inline void clear_native_call(Impl& machine) {
+  machine.native_next = nullptr;
+  machine.native_next_unit = nullptr;
+  machine.native_reg_active = false;
+  machine.native_regs.tail_loop = false;
+}
+// Impl::native_regs の可変 4 語だけを更新して返す（ローカル 64B 構築と外部関数呼び出しを避ける）。
+inline rt::Regs& prepare_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut) {
+  rt::Regs& regs = machine.native_regs;
+  regs.atoms = unit == nullptr ? nullptr : unit->atoms.data();
+  regs.unit = unit;
+  regs.cut = cut;
+  regs.tail_loop = false;
+  return regs;
+}
 void restore_state(Impl& machine, std::size_t heap_mark, std::size_t trail_mark, std::size_t extras_mark);
 void shrink_extras(Impl& machine, std::size_t mark);
 

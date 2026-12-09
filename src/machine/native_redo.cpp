@@ -23,32 +23,28 @@ rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t 
 }
 
 const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame) {
-  const std::uint64_t info = machine.heap.word_at(frame + 1);
-  const auto slot = static_cast<std::uint32_t>((info >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
+  const std::uint64_t* base = machine.heap.data() + frame;
+  const auto slot = static_cast<std::uint32_t>((base[1] >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
   if (slot < rt::kNativeUnitUnknown) {
-    return slot < machine.native_units.size() ? &machine.native_units[slot] : nullptr;
+    return slot < machine.native_unit_ptrs.size() ? machine.native_unit_ptrs[slot] : nullptr;
   }
-  const auto proc = std::bit_cast<rt::NativeProc>(machine.heap.word_at(frame + 4));
+  const auto proc = std::bit_cast<rt::NativeProc>(base[4]);
   if (const auto it = machine.native_proc_units.find(proc); it != machine.native_proc_units.end()) {
-    return it->second < machine.native_units.size() ? &machine.native_units[it->second] : nullptr;
+    return it->second < machine.native_unit_ptrs.size() ? machine.native_unit_ptrs[it->second] : nullptr;
   }
   return nullptr;
 }
 
-void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, std::uint64_t frame) {
-  // enter_user の boundary と同じ。節の選択点を積む前の高さが、この呼び出しのカット境界である。
-  const std::size_t cut = machine.stack.size();
-  machine.native_cut = cut;
-  rt::Regs regs = make_native_regs(machine, unit, cut);
-  proc(machine, regs, frame, rt::kCall);
-}
-
 void resume_native(Impl& machine) {
-  const auto word = machine.heap.word_at(machine.ip + 1);
-  const auto proc = std::bit_cast<rt::NativeProc>(machine.heap.word_at(machine.ip + 4));
-  const rt::UnitState* unit = frame_native_unit(machine, machine.ip);
+  const std::uint64_t* base = machine.heap.data() + machine.ip;
+  const auto word = base[1];
+  const auto proc = std::bit_cast<rt::NativeProc>(base[4]);
+  const auto slot = static_cast<std::uint32_t>((word >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
+  const rt::UnitState* unit = (slot < rt::kNativeUnitUnknown && slot < machine.native_unit_ptrs.size())
+                                  ? machine.native_unit_ptrs[slot]
+                                  : frame_native_unit(machine, machine.ip);
   // 再開の状態ではカット境界を枠の語 2 から読むので、native_cut は設定しない。
-  rt::Regs regs = make_native_regs(machine, unit, machine.native_cut);
+  rt::Regs& regs = prepare_native_regs(machine, unit, machine.native_cut);
   proc(machine, regs, machine.ip, static_cast<std::uint32_t>(word));
 }
 
@@ -82,7 +78,7 @@ bool redo_native(Impl& machine) {
   // 最後の候補なら選択点を外してから入る。残すと、その節のカットより下に空の選択点が残る。
   if (last) machine.stack.pop_back();
   machine.native_cut = cut;
-  rt::Regs regs = make_native_regs(machine, unit, cut);
+  rt::Regs& regs = prepare_native_regs(machine, unit, cut);
   proc(machine, regs, frame, state);
   return true;
 }
@@ -91,14 +87,13 @@ namespace rt {
 
 std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc, std::uint32_t state,
                            std::size_t cut, std::uint64_t cont, std::span<const Cell> vars) {
-  if (vars.size() > kNativeCountMask) throw ResourceLimit("heap_limit");
-  const std::uint32_t slot =
-      (regs.unit != nullptr && regs.unit->slot < kNativeUnitUnknown) ? regs.unit->slot : kNativeUnitUnknown;
+  if (vars.size() > kNativeCountMask) [[unlikely]] throw ResourceLimit("heap_limit");
+  const std::uint64_t packed =
+      regs.unit != nullptr ? regs.unit->packed_slot : (std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift);
   const auto at = machine.heap.allocate_words(kNativeVars + vars.size());
   auto* words = const_cast<std::uint64_t*>(machine.heap.data()) + at;
   words[0] = 0;
-  words[1] = kNativeBit | (static_cast<std::uint64_t>(slot) << kNativeUnitShift) |
-             (static_cast<std::uint64_t>(vars.size()) << 32) | state;
+  words[1] = kNativeBit | packed | (static_cast<std::uint64_t>(vars.size()) << 32) | state;
   words[2] = cut;
   words[3] = cont;
   words[4] = std::bit_cast<std::uint64_t>(proc);

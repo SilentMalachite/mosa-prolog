@@ -57,7 +57,7 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   if (spec.fails) {
     fn.line("return rt::fail(m);");
   } else {
-    BodyEnv env{"rt::frame_cut(r, frame)", "rt::frame_cont(r, frame)"};
+    BodyEnv env{"rt::frame_cut(r, frame)", "rt::heap_cont(r, frame)"};
     const std::size_t at = fn.out.size();
     if (spec.local_cut) {
       env.cut = fn.fresh("cut");
@@ -75,11 +75,13 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
 }
 
 // 真の末尾位置（!trace、後続ゴールなし、継続が frame_cont(r, frame)）における同一モジュール・同一述語の
-// 16 引数以下の呼び出しか。変数ゴールは実行時にしか呼び先が定まらないため対象外とする。
+// 16 引数以下の呼び出しか。変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
 bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
                        std::size_t arity) {
-  if (ctx.trace || !rest.empty() || env.cont != "rt::frame_cont(r, frame)") return false;
+  if (ctx.trace || !rest.empty()) return false;
+  if (env.cont != "rt::frame_cont(r, frame)" && env.cont != "rt::heap_cont(r, frame)") return false;
   if (arity > rt::kMaxRegArgs || arity != ctx.predicate.arity) return false;
+  if (always_pushes_choice(ctx.predicate)) return false;
   const IrTerm& goal = *ref.term;
   if (goal.tag == IrTag::Var || ref.module != ctx.predicate.module) return false;
   const std::string_view goal_name = goal.tag == IrTag::List ? std::string_view{"."} : ctx.machine.atoms.name(goal.atom);

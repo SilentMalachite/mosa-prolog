@@ -187,6 +187,8 @@ inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.
   return Cell{regs.words[frame + kNativeVars + index]};
 }
 [[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 2]; }
+// ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
+[[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 3]; }
 [[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_cont;
   return regs.words[frame + 3];

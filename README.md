@@ -76,22 +76,22 @@ Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2
 
 | Benchmark | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 114 | 141 | 2230 |
-| `queens` | 165 | 131 | 1939 |
-| `zebra` | 728 | 231 | 1588 |
-| `tak` | 113 | 74 | 1070 |
-| `deriv` | 117 | 88 | 734 |
-| `crypt` | 46 | 86 | 951 |
-| `bigint` | 2084 | 71 | 2142 |
+| `nrev` | 114 | 146 | 2263 |
+| `queens` | 161 | 134 | 1966 |
+| `zebra` | 731 | 239 | 1597 |
+| `tak` | 111 | 79 | 1076 |
+| `deriv` | 110 | 91 | 737 |
+| `crypt` | 45 | 89 | 950 |
+| `bigint` | 2166 | 74 | 2195 |
 
-`mosac` starts quickly (`4 ms` vs. `23 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`46 ms` vs. `86 ms`, `1.9×`) and `nrev` (`114 ms` vs. `141 ms`, `1.2×`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
+`mosac` starts quickly (`5 ms` vs. `25 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`45 ms` vs. `89 ms`, `2.0×`) and `nrev` (`114 ms` vs. `146 ms`, `1.3×`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
 
 ## Documentation
 
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
-- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 21.2× speedup) and GC memory stability
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 21.3× speedup) and GC memory stability
 - [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,410/7,410)
 
 ## License

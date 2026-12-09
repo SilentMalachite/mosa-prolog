@@ -237,7 +237,7 @@ void over_p_call(Machine::Impl& m, rt::Regs& r, std::uint64_t frame) {
   if (mode.raw() == rt::atom_cell(r.atoms[7]).raw()) {
     const std::array<Cell, 1> vars{out};
     const auto br = rt::resume_frame(m, r, &over_p_2, rt::state_of(3, 1), r.cut, rt::frame_cont(r, frame), vars);
-    (void)rt::push_soft(m, br, r.cut);
+    static_cast<void>(rt::push_soft(m, br, r.cut));
     return rt::fail(m);
   }
   rt::fail(m);
@@ -732,7 +732,7 @@ void check_tail_loop_abort_and_heap_limit() {
         "install tail small");
   bool hit_limit = false;
   try {
-    (void)small->query("grow(a).");
+    static_cast<void>(small->query("grow(a)."));
   } catch (const mosa::ResourceLimit& err) {
     hit_limit = (std::string_view{err.what()} == "heap_limit");
   }

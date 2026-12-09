@@ -598,10 +598,11 @@ void self_tail_loop_emitted() {
            p17,
            std::string{"len([], 0).\nlen([_|T], N) :- len(T, M), N is M + 1.\n"},
            std::string{"even(0).\neven(N) :- N > 0, N1 is N - 1, odd(N1).\nodd(N) :- N > 0, N1 is N - 1, even(N1).\n"},
+           std::string{"ac(X, Y) :- X =< 0, !, Y = 0.\nac(X, Y) :- X1 is X - 1, ac(X1, Y).\n"},
        }) {
     const EmitResult res = emit_user(prog);
     check(!has(res.source, "rt::can_tail_loop(") && !has(res.source, "tail_budget") && !has(res.source, "_step"),
-          "non-tail/17-arg/mutual omits tail loop: " + prog);
+          "non-tail/17-arg/mutual/always-choice omits tail loop: " + prog);
   }
   auto machine = Machine::create();
   check(machine->load_program(std::string{kApp} + "inf :- inf.\n").ok, "load trace program");
