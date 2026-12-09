@@ -94,8 +94,8 @@ struct GoalRef {
 struct BodyEnv {
   std::string cut;
   std::string cont;
-  // 真なら cont はヒープ上の有効な継続枚（節の入口の frame_cont、状態関数の heap_cont など）を指し、自己末尾ループが
-  // set_reg_cont にそのまま渡せる。節そのものの継続であるとは限らない（条件や \+ の中の状態では then/done の枚）。
+  // 真なら cont はヒープ上の有効な継続枠（節の入口の frame_cont、状態関数の heap_cont など）を指し、自己末尾ループが
+  // set_reg_cont にそのまま渡せる。節そのものの継続であるとは限らない（条件や \+ の中の状態では then/done の枠）。
   // 偽は空文字列や局所の印を含みうるので、保守的に末尾ループを使わない。
   bool tail_cont = false;
 };
