@@ -23,4 +23,4 @@ ADR 0009 のもとでは、ネイティブ述語間の `rt::call_goal` が決定
 
 `arity <= 16` の決定的なネイティブ間呼び出しはゴール枠確保ゼロ・`rt::regs` 線形走査ゼロとなり、自己末尾再帰は 1 回のトランポリン起動あたり最大 64 周連続実行しつつ、GC 安全性・`setup_call_cleanup/3`・デバッガ（`kTrace`）・論理更新ビュー（`detach_native`）を保つ。
 `arity >= 17`・モジュール跨ぎ import・組み込み・未アタッチ/動的述語・デバッガ有効時・`pending_cleanups` 存在時は従来どおりヒープゴール枠経路を通る。
-ADR 0009（Status と呼び出し規約）、ADR 0010（GC ルート集合）、SPEC 第 6 節（実行モデル・ヒープと GC）に本 ADR への参照を追加し、`native_reg_test`・`codegen_test`・`MOSA_GC_STRESS`・ASan/UBSan・`mosatest --diff` で検証する。
+ADR 0009（Status と呼び出し規約）、ADR 0010（GC ルート集合）、SPEC 第 6 節（実行モデル・ヒープと GC）に本 ADR への参照を追加し、`native_reg_test`・`native_tail_test`・`codegen_test`・`MOSA_GC_STRESS`・ASan/UBSan・`mosatest --diff` で検証する。

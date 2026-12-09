@@ -23,4 +23,4 @@ Scanning `native_units` with a hash table per call: still requires a lookup per 
 
 Deterministic native-to-native calls (`arity <= 16`) allocate zero goal-frame words, `rt::regs` disappears from hot paths, and self-tail-recursive predicates run up to 64 iterations per `run_loop` dispatch while preserving GC safety, `setup_call_cleanup/3` cleanups, debugger tracing (`kTrace`), and logical update view (`detach_native`).
 Calls with `arity >= 17`, cross-module imports, built-ins, unattached/dynamic predicates, active debugger, or `pending_cleanups` use standard heap goal frames transparently.
-ADR 0009 (Status & calling convention), ADR 0010 (GC root set), and SPEC section 6 (`Execution model`, `Heap & GC`) are amended to reference this ADR; verified by `native_reg_test`, `codegen_test`, `MOSA_GC_STRESS`, ASan/UBSan, and `mosatest --diff`.
+ADR 0009 (Status & calling convention), ADR 0010 (GC root set), and SPEC section 6 (`Execution model`, `Heap & GC`) are amended to reference this ADR; verified by `native_reg_test`, `native_tail_test`, `codegen_test`, `MOSA_GC_STRESS`, ASan/UBSan, and `mosatest --diff`.

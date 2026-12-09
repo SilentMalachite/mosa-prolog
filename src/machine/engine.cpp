@@ -368,6 +368,9 @@ Stop run_loop(Impl& machine) {
     assert(machine.native_reg_active == (machine.ip == rt::kRegFrame));
     // 2 つの印は隣り合う。止まらない歩みでは、どちらも偽と見るだけで済ませる。
     if (machine.halt_now || machine.abort_now) {
+      // 停止出口でレジスタ呼び出し予約と kRegFrame を解除し、停止後の consult（park_exec）等で不要な Spill を防ぐ。
+      clear_native_call(machine);
+      if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
       // abort（ADR 0028）は問い合わせを止めるだけで、プロセスは続く。止める前にこの実行の後始末を動かす（改訂、持ち主の
       // 決定 A）。書き出しは halt だけにする。後始末の中の halt はプロセスを終えるので、下の halt の道へ進む。
       if (!machine.halt_now) run_abort_cleanups(machine);

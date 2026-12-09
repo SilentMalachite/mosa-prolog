@@ -248,14 +248,15 @@ void bind(Machine::Impl& machine, Cell variable, Cell value);                 //
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut);
-// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、未 detach）を判定し、
+// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、未 detach かつ !prefers_heap）を判定し、
 // 真なら残り予算を 1 減らして native_name/module/arity/cut と regs.cut・regs.tail_loop を更新して返す。
 [[nodiscard]] bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee);
 [[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
                                          std::uint32_t state, std::size_t cut, std::uint64_t cont,
                                          std::span<const Cell> vars);
-std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                               std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
+[[nodiscard]] std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame,
+                                             NativeProc proc, std::span<const std::uint32_t> states,
+                                             std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
                                                              std::uint32_t table, Cell first);
 void cut_to(Machine::Impl& machine, std::size_t barrier);

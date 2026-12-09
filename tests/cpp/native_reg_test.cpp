@@ -691,11 +691,15 @@ void check_tail_abort_and_countdown(Machine& machine) {
   g_tl = TailTrace{};
   rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
   impl.abort_now = true;
-  check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_steps == 0, "abort_now before step stops");
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_steps == 0 &&
+            !impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr,
+        "abort_now before step stops and clears reg_active");
   mosa::drop_run(impl);
   rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
   impl.halt_now = true;
-  check(mosa::run_loop(impl).kind == mosa::StopKind::Halt && g_tl.inf_steps == 0, "halt_now before step stops");
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Halt && g_tl.inf_steps == 0 &&
+            !impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr,
+        "halt_now before step stops and clears reg_active");
   impl.halt_now = false;
   mosa::drop_run(impl);
   const auto saved_stress = impl.gc_stress;
@@ -707,8 +711,9 @@ void check_tail_abort_and_countdown(Machine& machine) {
   {
     const mosa::RootScope root(impl, [](mosa::GcVisitor&) {});
     rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
-    check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_entries == 1 && g_tl.inf_steps == 5,
-          "mid-loop abort_now under RootScope stops within kTailLoopBudget");
+    check(mosa::run_loop(impl).kind == mosa::StopKind::Abort && g_tl.inf_entries == 1 && g_tl.inf_steps == 5 &&
+              !impl.native_reg_active && impl.ip != rt::kRegFrame && impl.native_next == nullptr,
+          "mid-loop abort_now under RootScope stops within kTailLoopBudget and clears reg_active");
   }
   mosa::drop_run(impl);
   g_tl = TailTrace{};

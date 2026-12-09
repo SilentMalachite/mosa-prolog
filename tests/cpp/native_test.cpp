@@ -438,7 +438,7 @@ void merge_p_2(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, s
   static constexpr std::array<std::uint32_t, 2> kOther{mosa::rt::state_of(2, 0), mosa::rt::state_of(4, 0)};
   switch (state) {
     case mosa::rt::kCall:
-      mosa::rt::push_alternative(m, r, frame, &merge_p_2, kKeyed, kOther);
+      static_cast<void>(mosa::rt::push_alternative(m, r, frame, &merge_p_2, kKeyed, kOther));
       return mosa::rt::fail(m);
     case mosa::rt::state_of(1, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 1);
     case mosa::rt::state_of(2, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 2);

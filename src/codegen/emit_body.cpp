@@ -74,7 +74,7 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   ctx.code.cases.emplace_back(rt::state_of(ctx.name.clause, state), "return " + function + "(m, r, frame);");
 }
 
-// 真の末尾位置（!trace、後続ゴールなし、継続が frame_cont(r, frame)）における同一モジュール・同一述語の
+// 真の末尾位置（!trace、後続ゴールなし、継続が frame_cont または heap_cont）における同一モジュール・同一述語の
 // 16 引数以下の呼び出しか。変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
 bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
                        std::size_t arity) {
