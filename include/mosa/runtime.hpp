@@ -242,7 +242,7 @@ inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont 
 // 根でない単位（ADR 0027）。単位のファイルが埋め込みにあり、起動時の読み込みがまだ読んでいなければ、読まず、付けず、真。
 // それ以外は install_unit と同じ。条件の分岐がビルド時と違っても、mosa が読まないファイルを実行ファイルも読まない。
 [[nodiscard]] bool install_loaded_unit(Machine& machine, const NativeUnit& unit);
-[[nodiscard]] Regs regs(Machine::Impl& machine, const UnitTag& unit);       // 1 回の起動に 1 回。tag の番地で単位を引く
+[[nodiscard]] Regs regs(Machine::Impl& machine, const UnitTag& unit);       // 手書きコード・テスト用。tag の番地で単位を引く
 [[nodiscard]] std::uint64_t* alloc(Machine::Impl& machine, std::size_t count);  // 節ごとに 1 塊
 void bind(Machine::Impl& machine, Cell variable, Cell value);                 // 最新の選択点より古ければトレイル
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify

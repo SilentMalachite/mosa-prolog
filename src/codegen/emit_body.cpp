@@ -57,7 +57,7 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   if (spec.fails) {
     fn.line("return rt::fail(m);");
   } else {
-    BodyEnv env{"rt::frame_cut(r, frame)", "rt::heap_cont(r, frame)"};
+    BodyEnv env{"rt::frame_cut(r, frame)", "rt::heap_cont(r, frame)", true};
     const std::size_t at = fn.out.size();
     if (spec.local_cut) {
       env.cut = fn.fresh("cut");
@@ -74,12 +74,11 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   ctx.code.cases.emplace_back(rt::state_of(ctx.name.clause, state), "return " + function + "(m, r, frame);");
 }
 
-// 真の末尾位置（!trace、後続ゴールなし、継続が frame_cont または heap_cont）における同一モジュール・同一述語の
+// 真の末尾位置（!trace、後続ゴールなし、env.tail_cont が真）における同一モジュール・同一述語の
 // 16 引数以下の呼び出しか。変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
 bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
                        std::size_t arity) {
-  if (ctx.trace || !rest.empty()) return false;
-  if (env.cont != "rt::frame_cont(r, frame)" && env.cont != "rt::heap_cont(r, frame)") return false;
+  if (ctx.trace || !rest.empty() || !env.tail_cont) return false;
   if (arity > rt::kMaxRegArgs || arity != ctx.predicate.arity) return false;
   if (always_pushes_choice(ctx.predicate)) return false;
   const IrTerm& goal = *ref.term;
@@ -274,7 +273,7 @@ ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate&
   plan_slots(clause, counts, emit);
   emit_slot_cells(emit);
   emit_head(emit, clause.head, predicate);
-  emit_seq(ctx, emit, goals, BodyEnv{"r.cut", "rt::frame_cont(r, frame)"});
+  emit_seq(ctx, emit, goals, BodyEnv{"r.cut", "rt::frame_cont(r, frame)", true});
   const std::string entry = name.proc + "_c" + std::to_string(name.clause);
   code.functions += function_text(entry, emit.out);
   code.cases.emplace_back(entry_state, "return " + entry + "(m, r, frame);");

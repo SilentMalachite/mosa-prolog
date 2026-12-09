@@ -94,6 +94,8 @@ struct GoalRef {
 struct BodyEnv {
   std::string cut;
   std::string cont;
+  // 節の入口・再開状態の真の末尾継続（rt::frame_cont / rt::heap_cont）なら真。自己末尾ループ判定に使う。
+  bool tail_cont = false;
 };
 
 // rt::state_of は節の番号と再開点の番号を 16 ビットずつに詰める（ADR 0009）。入らない番号を出すと case が重なり、

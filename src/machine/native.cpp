@@ -238,13 +238,17 @@ std::optional<std::uint32_t> next_native_state(const Entry& entry) {
   return std::nullopt;
 }
 
-// proc の述語の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
+// predicate の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
 // push_soft の枠は節の中の選言で、枠は継続枠（語 1 に kNativeBit）、状態は節の頭ではない。
-std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, rt::NativeProc proc) {
-  if (entry.pick != Pick::Native || entry.native != proc) return std::nullopt;
+// リンカの同一関数畳み込み（ICF）で別単位の同形述語と同じ proc 番地になる場合も区別するため、単位とアリティも照合する。
+std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, const Predicate& predicate) {
+  if (entry.pick != Pick::Native || entry.native != predicate.native) return std::nullopt;
+  if (predicate.native_unit != nullptr && entry.native_unit != predicate.native_unit) return std::nullopt;
   const auto next = next_native_state(entry);
   if (!next) return std::nullopt;
-  if ((machine.heap.word_at(entry.redo_goal + 1) & rt::kNativeBit) != 0) return std::nullopt;
+  const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
+  if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
+  if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
   if ((*next & 0xFFFFU) != 0) return std::nullopt;
   return *next;
 }
@@ -256,7 +260,7 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
   const std::size_t before = log.size();
   for (std::size_t index = 0; index < stack.size(); ++index) {
     Entry& entry = stack[index];
-    const auto next_state = clause_alternative(machine, entry, predicate.native);
+    const auto next_state = clause_alternative(machine, entry, predicate);
     if (!next_state) continue;
     // 状態の上位 16 ビットが 1 から数えた節の番号（rt::state_of）。
     const std::size_t number = *next_state >> 16U;

@@ -563,3 +563,7 @@ test(nat_tail_scc_throw,
 test(nat_tail_reload, nat_tail_reload(5, R), solutions([R = [5, 4, 3, 2, reloaded]])).
 test(nat_tail_reload_cp, findall(R, nat_tail_reload_cp(4, R), L),
      solutions([L = [[4, 3, 2, reloaded], [4, 3, alt2]]])).
+test(nat_tail_meta_user, tail_meta(70, foo, R), solutions([R = user:foo])).
+test(nat_tail_meta_inside, tail_meta_inside(70, R), solutions([R = native_meta:inner_goal])).
+test(nat_tail_meta_rebind, tail_meta_rebind(70, foo, R), solutions([R = native_meta:inner_step(0)])).
+test(nat_tail_module_sum, tail_sum(70, 0, S), solutions([S = 2485])).

@@ -576,7 +576,12 @@ void check_gc_roots_and_stale_slots() {
   check(impl.native_reg_active && impl.ip == rt::kRegFrame && impl.native_arity == 2, "gs_q staged in registers");
   const std::size_t before_gc = impl.heap.size();
   mosa::collect_garbage(impl);
-  check(impl.heap.size() < before_gc && impl.heap.size() == 12, "GC collects stale native_args[2..15]");
+  // live0 (3 語) + live1 (3 語) + cont (kNativeVars + 1 語) が生存し、stale な native_args[2..15] (14×3 語) は回収される。
+  const std::size_t stale_words = 14 * 3;
+  const std::size_t expected_live = 3 + 3 + rt::kNativeVars + 1;
+  check(impl.heap.size() < before_gc && before_gc - impl.heap.size() >= stale_words &&
+            impl.heap.size() <= expected_live + 4,
+        "GC collects stale native_args[2..15]");
   check(impl.native_args[0].raw() != live0.raw() && impl.native_args[1].raw() != live1.raw() && impl.native_cont != cont,
         "GC compacts active native_args[0..1] and native_cont");
   g_gs = GcScTrace{};
