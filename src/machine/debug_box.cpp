@@ -210,7 +210,7 @@ bool debug_wants_box(Impl& machine, const Goal& goal) {
   return !unboxed(machine.atoms.name(goal.name), goal.arity);
 }
 
-// run_qualify が M:G の G を 1 つのゴール枠として ip に置いた直後。G の文脈はライブラリになるが、呼んだのはライブラリ
+// builtin_qualify が M:G の G を 1 つのゴール枠として ip に置いた直後。G の文脈はライブラリになるが、呼んだのはライブラリ
 // でも system でもない文脈なので、修飾しない呼び出しと同じく箱を作る（ADR 0028 の改訂、敵対的レビュー）。G の後の
 // 歩みはもう呼び手の文脈を知らないので、ここで開く。制御構造の G の中のゴールは作らない（open-items の既知の制限）。
 void debug_box_qualified(Impl& machine, std::uint32_t caller) {

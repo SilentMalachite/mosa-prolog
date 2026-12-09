@@ -1,3 +1,9 @@
+// 組み込み述語の O(1) 振り分け表と基本組み込みの実装。
+// 8.2.1 (=)/2 (?term, ?term)、8.2.3 (\=)/2 (?term, ?term): 誤りを投げない。
+// 7.8.1 true/0、7.8.2 fail/0・false/0（Cor.2）、7.8.4 (!)/0: 誤りを投げない。
+// '^^'/1 はスイート専用のフック（非 ISO、is_builtin_procedure は偽）。
+// テスト: tests/pl/unify.pl、tests/pl/control.pl、tests/pl/database.pl、tests/cpp/builtin_dispatch_test.cpp
+
 #include "internal.hpp"
 
 #include <array>
@@ -195,7 +201,7 @@ constexpr auto kBuiltinHandlers = std::to_array<BuiltinFn>({
     &run_phrase,
     &run_subsumes_term,
     &run_dcg_translate,
-    &run_qualify,
+    &builtin_qualify,
     &builtin_is,
     &builtin_arith_eq,
     &builtin_arith_ne,
@@ -222,19 +228,19 @@ constexpr auto kBuiltinHandlers = std::to_array<BuiltinFn>({
     &builtin_sort,
     &builtin_sort4,
     &builtin_keysort,
-    &run_format_float,
+    &builtin_format_float,
     &run_format_support,
-    &run_case,
-    &run_char_width,
+    &builtin_upcase_atom,
+    &builtin_char_width,
     &run_solutions,
     &run_streams,
     &run_char_io,
     &run_byte_io,
-    &run_with_output,
+    &builtin_with_output_to,
     &run_write,
     &run_read,
     &run_operators,
-    &run_term_text,
+    &builtin_term_to_atom,
     &run_global_vars,
     &run_cleanup,
 });
@@ -466,6 +472,8 @@ void init_builtins(Impl& machine) {
       row.proc_mask = static_cast<std::uint16_t>(row.proc_mask | (1u << spec.arity));
     }
   }
+  table.once_atom = machine.atoms.intern("once");
+  table.not_atom = machine.atoms.intern("\\+");
 }
 
 bool neck_static(const Impl& machine, std::uint32_t name, std::uint16_t arity) {
@@ -491,7 +499,8 @@ std::vector<BuiltinPi> builtin_procedures() {
 
 bool run_builtin(Impl& machine, const Goal& goal) {
   const BuiltinTable& table = machine.builtins;
-  // 利用者述語は事前 intern 済みの組み込みアトム範囲外なので、配列参照なしで即座に抜ける。
+  // init_builtins 以降に intern された利用者述語は rows の範囲外のため、配列参照なしで即座に抜ける。
+  // それ以前のアトム（演算子やモジュール名など）も slot == 0 で抜ける。
   if (goal.name >= table.rows.size() || goal.arity >= kBuiltinArityCap) return false;
   const std::uint8_t slot = table.rows[goal.name].slot[goal.arity];
   if (slot == 0) return false;

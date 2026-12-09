@@ -88,16 +88,15 @@ void check_non_builtins_and_neck() {
   }
 }
 
-std::uint32_t cell_atom_id(mosa::Cell cell) { return static_cast<std::uint32_t>(cell.raw() >> 3); }
+bool is_atom_named(mosa::Machine::Impl& impl, mosa::Cell cell, std::string_view name) {
+  return cell.raw() == impl.heap.atom(impl.atoms.intern(name)).raw();
+}
 
 mosa::SuiteSuper fake_suite_super(mosa::Machine& machine, const mosa::LgtIo&, mosa::Cell goal) {
-  const auto& impl = mosa::engine_impl(machine);
+  auto& impl = mosa::engine_impl(machine);
   const mosa::Cell value = impl.heap.deref(goal);
-  if (value.tag() == mosa::Tag::Atom) {
-    const std::string_view text = impl.atoms.name(cell_atom_id(value));
-    if (text == "ok") return mosa::SuiteSuper::Ok;
-    if (text == "no") return mosa::SuiteSuper::No;
-  }
+  if (is_atom_named(impl, value, "ok")) return mosa::SuiteSuper::Ok;
+  if (is_atom_named(impl, value, "no")) return mosa::SuiteSuper::No;
   return mosa::SuiteSuper::Skip;
 }
 
@@ -113,8 +112,7 @@ void check_suite_super_hook() {
   const mosa::Stop plain = machine->query("'^^'(X).");
   mosa_test::check(plain.kind == mosa::StopKind::Success && plain.bindings.size() == 1, "plain ^^/1 succeeds");
   const mosa::Cell bound = impl.heap.deref(plain.bindings[0].variable);
-  mosa_test::check(bound.tag() == mosa::Tag::Atom && impl.atoms.name(cell_atom_id(bound)) == "hello",
-                   "plain ^^/1 binds hello");
+  mosa_test::check(is_atom_named(impl, bound, "hello"), "plain ^^/1 binds hello");
 
   mosa::LgtIo io;
   impl.suite_super = &fake_suite_super;
@@ -125,8 +123,7 @@ void check_suite_super_hook() {
   const mosa::Stop skip = machine->query("'^^'(X).");
   mosa_test::check(skip.kind == mosa::StopKind::Success && skip.bindings.size() == 1, "suite_super Skip falls through");
   const mosa::Cell skip_val = impl.heap.deref(skip.bindings[0].variable);
-  mosa_test::check(skip_val.tag() == mosa::Tag::Atom && impl.atoms.name(cell_atom_id(skip_val)) == "hello",
-                   "suite_super Skip resolves user clause");
+  mosa_test::check(is_atom_named(impl, skip_val, "hello"), "suite_super Skip resolves user clause");
 }
 
 void check_internal_dollar_builtins() {
@@ -161,13 +158,15 @@ void check_internal_dollar_builtins() {
       "'$once'(true).",
       "'$not'(fail).",
   }};
+  mosa_test::check(impl.builtins.once_atom == impl.atoms.intern("once"), "once_atom pre-interned");
+  mosa_test::check(impl.builtins.not_atom == impl.atoms.intern("\\+"), "not_atom pre-interned");
   for (const std::string_view query : queries) {
     mosa_test::check(machine->query(query).kind == mosa::StopKind::Success, "dollar builtin query: " + std::string{query});
   }
 }
 
 void check_direct_handlers() {
-  // 55 個の個別ハンドラと単機能直結ハンドラの宣言・定義が揃っていることをコンパイルとリンクで確認する。
+  // 計 64 個の直結ハンドラ（builtin_* 61 個と単機能 run_* 3 個）の宣言・定義が揃っていることをコンパイルとリンクで確認する。
   const std::array<mosa::BuiltinFn, 64> fns = {{
       &mosa::builtin_is,           &mosa::builtin_arith_eq,     &mosa::builtin_arith_ne,     &mosa::builtin_arith_lt,
       &mosa::builtin_arith_le,     &mosa::builtin_arith_gt,     &mosa::builtin_arith_ge,     &mosa::builtin_var,
@@ -183,8 +182,8 @@ void check_direct_handlers() {
       &mosa::builtin_dollar_once,  &mosa::builtin_dollar_not,   &mosa::builtin_atom_length,  &mosa::builtin_atom_concat,
       &mosa::builtin_sub_atom,     &mosa::builtin_atom_chars,   &mosa::builtin_atom_codes,   &mosa::builtin_char_code,
       &mosa::builtin_number_chars, &mosa::builtin_number_codes, &mosa::builtin_atom_number,  &mosa::run_phrase,
-      &mosa::run_subsumes_term,    &mosa::run_dcg_translate,    &mosa::run_format_float,     &mosa::run_case,
-      &mosa::run_char_width,       &mosa::run_term_text,        &mosa::run_with_output,      &mosa::run_qualify,
+      &mosa::run_subsumes_term,    &mosa::run_dcg_translate,    &mosa::builtin_format_float, &mosa::builtin_upcase_atom,
+      &mosa::builtin_char_width,   &mosa::builtin_term_to_atom, &mosa::builtin_with_output_to, &mosa::builtin_qualify,
   }};
   for (const mosa::BuiltinFn fn : fns) mosa_test::check(fn != nullptr, "direct handler non-null");
 

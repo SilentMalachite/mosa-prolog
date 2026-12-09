@@ -98,7 +98,7 @@ bool non_callable(const Heap& heap, Cell cell) {
 
 // 後で訳すかを決める歩み（Build::blocks）の節点の子。, ; -> *-> の両方、葉が動くときに訳す中のゴール（M:G の G と
 // wrapped_goal の G）、catch/3 の Goal と Recovery。skeletal はカットの効く位置の子（, ; -> *-> と M:G。M:G は文脈の
-// カットの壁を引き継ぐ、run_qualify）で、その子だけが葉の答えを親へ渡し、ほかの子は巡回だけを渡す（レビュー H-08）。
+// カットの壁を引き継ぐ、builtin_qualify）で、その子だけが葉の答えを親へ渡し、ほかの子は巡回だけを渡す（レビュー H-08）。
 // if/3 の引数には入らない（iso-notes 7.3.3 の決定 B）。動いている if/3 へ戻る辺は葉で見る。子は多くて 2 つなので配列に
 // 置く。節点ごとに vector を確保すると、100 万個の連言の実行が 1.3 秒から 1.8 秒に延びた。
 struct GoalKids {

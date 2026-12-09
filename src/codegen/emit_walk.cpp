@@ -174,7 +174,7 @@ void flatten_into(ClauseCtx& ctx, const IrTerm& root, std::uint32_t root_module,
       pending.push_back(GoalRef{&term.args[0], item.module});
       continue;
     }
-    // M:G は G の並びを M の文脈で置く（run_qualify、ADR 0006）。カットに透明なので境界はそのまま。
+    // M:G は G の並びを M の文脈で置く（builtin_qualify、ADR 0006）。カットに透明なので境界はそのまま。
     if (const IrTerm* inner = qualified_goal(ctx, term); inner != nullptr) {
       pending.push_back(GoalRef{inner, term.args[0].atom});
       continue;

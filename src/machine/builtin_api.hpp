@@ -2,6 +2,8 @@
 
 // 組込述語の入口（builtin_dispatch.cpp のハンドラ表から呼ぶ builtin_* / run_* と、やり直しの redo_*）と、
 // 組込が共に使う誤りの項・リスト・字面の手助け。internal.hpp の末尾から読む（Impl と Goal の定義が要る）。
+// builtin_* および単機能直結の run_*（run_phrase / run_subsumes_term / run_dcg_translate 等）は
+// 名前検査を省略しており、builtin_dispatch.cpp の事前 intern 済みテーブル経由でのみ呼び出す。
 
 #include "internal.hpp"
 
@@ -67,7 +69,7 @@ namespace mosa {
 [[nodiscard]] bool run_dcg_translate(Impl& machine, const Goal& goal);
 // term_variables/2 と同じ並びの未束縛変数。subsumes_term/2 が単一化の前後で比べる。
 [[nodiscard]] std::vector<Cell> term_variable_cells(const Impl& machine, Cell term);
-[[nodiscard]] bool run_qualify(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_qualify(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_is(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_arith_eq(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_arith_ne(Impl& machine, const Goal& goal);
@@ -199,8 +201,8 @@ void run_stream_property(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_byte_io(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_read(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_write(Impl& machine, const Goal& goal);
-[[nodiscard]] bool run_with_output(Impl& machine, const Goal& goal);
-[[nodiscard]] bool run_term_text(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_with_output_to(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_term_to_atom(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_operators(Impl& machine, const Goal& goal);
 [[nodiscard]] bool redo_current_op(Impl& machine);
 // 指定子のアトムの名前（operators.cpp）。current_op/3 と module_property/2 の op(P, T, N) が同じ名前を書く。
@@ -211,12 +213,12 @@ void run_stream_property(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_sort4(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_keysort(Impl& machine, const Goal& goal);
 [[nodiscard]] bool redo_length_gen(Impl& machine);
-[[nodiscard]] bool run_format_float(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_format_float(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_format_support(Impl& machine, const Goal& goal);
 // put_char/2 と同じ検査で、流れの項か別名 term を出力の流れの番号にする（chars.cpp）。誤りを投げたら真。
 [[nodiscard]] bool select_output_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index);
-[[nodiscard]] bool run_case(Impl& machine, const Goal& goal);
-[[nodiscard]] bool run_char_width(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_upcase_atom(Impl& machine, const Goal& goal);
+[[nodiscard]] bool builtin_char_width(Impl& machine, const Goal& goal);
 int apply_char_conv_directive(Impl& machine, Cell directive);
 [[nodiscard]] bool redo_retract(Impl& machine);
 [[nodiscard]] bool redo_clause_scan(Impl& machine);

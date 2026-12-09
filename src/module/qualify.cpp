@@ -101,7 +101,7 @@ std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vec
 
 }  // namespace
 
-bool run_qualify(Impl& machine, const Goal& goal) {
+bool builtin_qualify(Impl& machine, const Goal& goal) {
   if (goal.arity != 2) return false;
   const Cell module = machine.heap.deref(goal.arg(machine, 0));
   const Cell inner = machine.heap.deref(goal.arg(machine, 1));

@@ -30,6 +30,8 @@ struct BuiltinAtomRow {
 struct BuiltinTable {
   std::vector<BuiltinAtomRow> rows;
   std::uint32_t neck_atom = 0;
+  std::uint32_t once_atom = 0;
+  std::uint32_t not_atom = 0;
 };
 
 // Machine::Impl の初期化時に全組み込み名・"^^"・":-" を事前 intern してテーブルを組む。

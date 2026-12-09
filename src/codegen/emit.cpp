@@ -95,6 +95,7 @@ class ClauseText {
  public:
   ClauseText(const Impl& source, std::uint32_t module, std::size_t limit)
       : source_(source), module_(module), scratch_(std::make_unique<Impl>(limit)) {
+    // 同じ初期化順で組まれるため組み込み表の ID は一致し、scratch_ も項の書き出し専用でゴールを実行しない。
     scratch_->atoms = source.atoms;
   }
 

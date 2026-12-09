@@ -21,7 +21,6 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string_view>
 #include <vector>
 
 namespace mosa {
@@ -290,10 +289,11 @@ bool run_if(Impl& machine, const Goal& goal) {
 }
 
 // 組込が自分のために積む once/1 と \+/1（setup_call_cleanup/3 の Setup、forall/2 の Action）の別名。働きも誤りの
-// 文脈も元の述語と同じにするため、元の名前の Goal で動かす。名前が $ で始まるので、デバッガは箱を作らない（ADR 0028）。
-Goal named_as(Impl& machine, const Goal& goal, std::string_view name) {
+// 文脈も元の述語と同じにするため、事前 intern 済みの元の名前の Goal で動かす。名前が $ で始まるので、デバッガは
+// 箱を作らない（ADR 0028）。
+Goal named_as(const Goal& goal, std::uint32_t name) {
   Goal renamed = goal;
-  renamed.name = machine.atoms.intern(name);
+  renamed.name = name;
   return renamed;
 }
 
@@ -306,7 +306,11 @@ bool builtin_repeat(Impl& machine, const Goal& goal) { return run_repeat(machine
 bool builtin_forall(Impl& machine, const Goal& goal) { return run_forall(machine, goal); }
 bool builtin_if(Impl& machine, const Goal& goal) { return run_if(machine, goal); }
 bool builtin_halt(Impl& machine, const Goal& goal) { return run_halt(machine, goal); }
-bool builtin_dollar_once(Impl& machine, const Goal& goal) { return run_once(machine, named_as(machine, goal, "once")); }
-bool builtin_dollar_not(Impl& machine, const Goal& goal) { return run_not(machine, named_as(machine, goal, "\\+")); }
+bool builtin_dollar_once(Impl& machine, const Goal& goal) {
+  return run_once(machine, named_as(goal, machine.builtins.once_atom));
+}
+bool builtin_dollar_not(Impl& machine, const Goal& goal) {
+  return run_not(machine, named_as(goal, machine.builtins.not_atom));
+}
 
 }
