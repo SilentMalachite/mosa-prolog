@@ -331,6 +331,18 @@ test(native_h05_call_new,
 test(native_h05_alias_chain,
      (h05_run((M = native_meta, M:ha_alias(X)), X, alias, 'h05_alias:ha(10).\n', L), findall(Y, h05_alias:ha(Y), L2)),
      solutions([(L = [1, 2, 3], L2 = [10])])).
+% 選択点作成後に default_import を assertz でシャドーイングしても、再読み込み時に古い節を残す（7.5.4、ADR 0031）。
+h05_shad(1).
+h05_shad(2) :- ( fail -> halt ; true ).
+h05_shad(3).
+test(native_h05_shadow_assert,
+     (findall(X, ((M = native_meta, M:h05_shad(X)),
+                  (X =:= 1 -> assertz(native_meta:h05_shad(99)),
+                              (h05_reload(shad, 'h05_shad(10).\n') -> true ; true)
+                  ; true)), L),
+      findall(Y, h05_shad(Y), L2),
+      findall(Z, native_meta:h05_shad(Z), L3)),
+     solutions([(L = [1, 2, 3], L2 = [10], L3 = [99])])).
 
 % 算術 61bit ファストパスとフォールバック、および基本組み込み述語インライン化の検査
 nat_add(A, B, R) :- R is A + B.

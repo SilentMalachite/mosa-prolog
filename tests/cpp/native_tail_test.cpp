@@ -212,11 +212,60 @@ void check_load_preserves_reg_frame_and_resets() {
   check(impl.native_units.size() == units_before + 2, "distinct null-tag units do not overwrite each other");
 }
 
+constexpr std::string_view kIcfSource = "icf_p(1).\nicf_p(2).\nicf_q(1).\nicf_q(2).\n";
+constinit rt::UnitTag kIcfTag{};
+constexpr std::array<std::uint32_t, 1> kIcfAlt{rt::state_of(2, 0)};
+
+void shared_icf_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    frame = rt::push_alternative(m, r, frame, &shared_icf_proc, kIcfAlt);
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::small_int(1))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  if (state == rt::state_of(2, 0)) {
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::small_int(2))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  rt::fail(m);
+}
+
+// テスト 4: 同一単位の 2 述語がリンカ ICF 等で同じ NativeProc 番地を共有しても、選択点に刻印された定義先 PredKey で
+// 識別され、他述語の detach_native が別述語の選択点を誤って記録・上書きしないことを検証。
+void check_icf_same_proc_detach_isolation() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kIcfSource, "icf_p", 1, &shared_icf_proc),
+                                             entry_of(kIcfSource, "icf_q", 1, &shared_icf_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"icf", kIcfSource, &kIcfTag, entries, {}, {}}), "install icf");
+  auto& impl = mosa::engine_impl(*machine);
+  const std::uint32_t p_atom = impl.atoms.intern("icf_p");
+  const std::uint32_t q_atom = impl.atoms.intern("icf_q");
+  mosa::Predicate* pred_p = mosa::find_pred(impl, mosa::PredKey{impl.user_module, p_atom, 1});
+  mosa::Predicate* pred_q = mosa::find_pred(impl, mosa::PredKey{impl.user_module, q_atom, 1});
+  check(pred_p != nullptr && pred_q != nullptr && pred_p->native == pred_q->native, "icf_p and icf_q share NativeProc");
+
+  check(machine->query("icf_p(X).").kind == mosa::StopKind::Success, "icf_p first solution leaves choice point");
+  // stack[0] は start_goal の Pick::Cleanup、stack[1] が icf_p/1 の Pick::Native 選択点。
+  check(impl.stack.size() == 2 && impl.stack[1].pick == mosa::Pick::Native &&
+            impl.stack[1].pred_module == impl.user_module && impl.stack[1].pred_name == p_atom &&
+            impl.stack[1].pred_arity == 1 && impl.stack[1].cursor == mosa::kNoClause,
+        "choice point stamped with resolved PredKey icf_p/1");
+
+  mosa::detach_native(impl, *pred_q);
+  check(impl.scan_log.empty() && impl.stack[1].cursor == mosa::kNoClause && impl.stack[1].pred_name == p_atom,
+        "detaching icf_q/1 does not touch icf_p/1 choice point despite identical proc");
+
+  mosa::detach_native(impl, *pred_p);
+  check(impl.scan_log.size() == 1 && impl.stack[1].cursor != mosa::kNoClause && impl.stack[1].pred_name == p_atom,
+        "detaching icf_p/1 records scan on its own choice point");
+  mosa::drop_run(impl);
+}
+
 }  // namespace
 
 int main() {
   check_generated_lists_tail_loop();
   check_always_choice_prefers_heap_and_arity_guard();
   check_load_preserves_reg_frame_and_resets();
+  check_icf_same_proc_detach_isolation();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

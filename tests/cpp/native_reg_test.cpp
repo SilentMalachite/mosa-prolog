@@ -350,7 +350,11 @@ void z_leaf_n(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t 
   if constexpr (N == 16) g_zero.chain_heap[2] = m.heap.size();
   g_zero.entry_frame = frame;
   g_zero.args_ok = true;
-  for (std::size_t i = 0; i < N; ++i) g_zero.args_ok &= (rt::arg(r, frame, i).raw() == rt::atom_cell(r.atoms[i + Offset]).raw());
+  if constexpr (N > 0) {
+    for (std::size_t i = 0; i < N; ++i) {
+      g_zero.args_ok = g_zero.args_ok && (rt::arg(r, frame, i).raw() == rt::atom_cell(r.atoms[i + Offset]).raw());
+    }
+  }
   rt::proceed(m, rt::frame_cont(r, frame));
 }
 void z_chain0_0(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {

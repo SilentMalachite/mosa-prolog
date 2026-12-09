@@ -265,6 +265,8 @@ struct Machine::Impl {
   std::vector<const rt::UnitState*> native_unit_ptrs;
   rt::NativeProc native_next = nullptr;
   const rt::UnitState* native_next_unit = nullptr;
+  PredKey native_next_pred{};
+  PredKey native_pred{};
   std::size_t native_cut = 0;
   std::uint16_t native_arity = 0;
   bool native_reg_active = false;
@@ -523,6 +525,7 @@ void enter_clause(Impl& machine, const Predicate& predicate, std::size_t index, 
 inline void clear_native_call(Impl& machine) {
   machine.native_next = nullptr;
   machine.native_next_unit = nullptr;
+  machine.native_next_pred = PredKey{};
   machine.native_reg_active = false;
   machine.native_regs.tail_budget = 0;
   machine.native_regs.tail_loop = false;

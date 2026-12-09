@@ -216,7 +216,7 @@ bool load_unit(Impl& machine, const rt::NativeUnit& unit) {
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
     // 上限に達したヒープではカタログを読めない。message_text は新しいマシンで文面を作る。
-    machine.heap.truncate(0);
+    drop_run(machine);
     machine.diagnostic = heap_limit_text(machine);
     machine.load_heap_limit = true;
     return false;
@@ -244,22 +244,21 @@ std::optional<std::uint32_t> next_native_state(const Entry& entry) {
 
 // predicate の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
 // push_soft の枠は節の中の選言で、枠は継続枠（語 1 に kNativeBit）、状態は節の頭ではない。
-// リンカの同一関数畳み込み（ICF）で別の同形述語と同じ proc 番地になる場合も区別するため、単位とアリティに加え、
-// ゴール枠の名前を枠の文脈モジュールから resolve_pred で解決した先も照合する。枠の名前は as の別名や既定の取り込みの
-// 連鎖を経た呼び名でありうるので、名前どうしは比べない。解決できない枠は残す（掃除が遅れるだけで安全側）。
-std::optional<std::uint32_t> clause_alternative(Impl& machine, const Entry& entry, const Predicate& predicate) {
+// リンカの同一関数畳み込み（ICF）や選択点作成後のシャドーイング・取り込み変化の影響を受けないよう、
+// 選択点作成時点で解決済みの定義先 PredKey（entry.pred_{module,name,arity}）と単位・アリティで直接照合する。
+std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, const Predicate& predicate) {
   if (entry.pick != Pick::Native || entry.native != predicate.native) return std::nullopt;
   if (predicate.native_unit != nullptr && entry.native_unit != predicate.native_unit) return std::nullopt;
+  if (entry.pred_module != 0 &&
+      (entry.pred_module != predicate.module || entry.pred_name != predicate.name ||
+       entry.pred_arity != predicate.arity)) {
+    return std::nullopt;
+  }
   const auto next = next_native_state(entry);
   if (!next) return std::nullopt;
   const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
   if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
   if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
-  const auto called = static_cast<std::uint32_t>(machine.heap.word_at(entry.redo_goal));
-  const Predicate* resolved = resolve_pred(machine, goal_word_module(word1), called, predicate.arity);
-  if (resolved != nullptr && (resolved->module != predicate.module || resolved->name != predicate.name)) {
-    return std::nullopt;
-  }
   if ((*next & 0xFFFFU) != 0) return std::nullopt;
   return *next;
 }
@@ -271,6 +270,7 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
   const std::size_t before = log.size();
   for (std::size_t index = 0; index < stack.size(); ++index) {
     Entry& entry = stack[index];
+    if (entry.cursor != kNoClause) continue;
     const auto next_state = clause_alternative(machine, entry, predicate);
     if (!next_state) continue;
     // 状態の上位 16 ビットが 1 から数えた節の番号（rt::state_of）。
@@ -504,6 +504,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
     machine.ip = kRegFrame;
     machine.native_next = callee.proc;
     machine.native_next_unit = callee.unit;
+    machine.native_next_pred = PredKey{callee.module, callee.name, callee.arity};
     return;
   }
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
@@ -518,6 +519,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   // 外した述語と取り込んだ述語の proc/unit は空。枠は普通のゴール枠なので run_builtin と enter_user が引く。
   machine.native_next = callee.proc;
   machine.native_next_unit = callee.unit;
+  machine.native_next_pred = callee.proc != nullptr ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};
 }
 
 bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee) {
@@ -535,6 +537,7 @@ bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee) {
   machine.native_name = call.name;
   machine.native_module = call.module;
   machine.native_arity = call.arity;
+  machine.native_pred = PredKey{call.module, call.name, call.arity};
   machine.native_cut = machine.stack.size();
   regs.cut = machine.native_cut;
   return true;

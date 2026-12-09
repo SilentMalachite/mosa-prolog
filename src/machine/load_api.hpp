@@ -99,10 +99,12 @@ void attach_bundled_library(Impl& machine, std::string_view name);
 // file を .pl 付きに直して名前を返す。ほかのパスなら nullopt。
 [[nodiscard]] std::optional<std::string> locate_bundled_plain(Impl& machine, std::filesystem::path& file);
 // 定義は native_redo.cpp（call_native は毎歩のホットパスなので inline）。
-inline void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, std::uint64_t frame) {
+inline void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, PredKey pred,
+                        std::uint64_t frame) {
   // enter_user の boundary と同じ。節の選択点を積む前の高さが、この呼び出しのカット境界である。
   const std::size_t cut = machine.stack.size();
   machine.native_cut = cut;
+  machine.native_pred = pred;
   rt::Regs& regs = prepare_native_regs(machine, unit, cut);
   proc(machine, regs, frame, rt::kCall);
 }

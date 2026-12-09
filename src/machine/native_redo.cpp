@@ -44,6 +44,7 @@ void resume_native(Impl& machine) {
                                   ? machine.native_unit_ptrs[slot]
                                   : frame_native_unit(machine, machine.ip);
   // 再開の状態ではカット境界を枠の語 2 から読むので、native_cut は設定しない。
+  machine.native_pred = PredKey{};
   rt::Regs& regs = prepare_native_regs(machine, unit, machine.native_cut);
   proc(machine, regs, machine.ip, static_cast<std::uint32_t>(word));
 }
@@ -73,11 +74,13 @@ bool redo_native(Impl& machine) {
   }
   const auto proc = top.native;
   const rt::UnitState* unit = top.native_unit;
+  const PredKey pred{top.pred_module, top.pred_name, top.pred_arity};
   const auto frame = top.redo_goal;
   const auto cut = top.cut;
   // 最後の候補なら選択点を外してから入る。残すと、その節のカットより下に空の選択点が残る。
   if (last) machine.stack.pop_back();
   machine.native_cut = cut;
+  machine.native_pred = pred;
   rt::Regs& regs = prepare_native_regs(machine, unit, cut);
   proc(machine, regs, frame, state);
   return true;
@@ -109,6 +112,10 @@ std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::ui
   entry.pick = Pick::Native;
   entry.native = proc;
   entry.native_unit = regs.unit;
+  // 選択点作成時点で解決済みの定義先 PredKey を刻印する（detach_native 時の ICF 識別と時系列不変性、ADR 0031）。
+  entry.pred_module = machine.native_pred.module;
+  entry.pred_name = machine.native_pred.name;
+  entry.pred_arity = machine.native_pred.arity;
   entry.redo_goal = frame;
   entry.native_states = states;
   entry.native_other = other;

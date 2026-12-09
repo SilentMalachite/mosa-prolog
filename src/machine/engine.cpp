@@ -164,11 +164,12 @@ void step(Impl& machine) {
   if (machine.native_next != nullptr) {
     const rt::NativeProc proc = machine.native_next;
     const rt::UnitState* unit = machine.native_next_unit;
+    const PredKey pred = machine.native_next_pred;
     const std::uint64_t frame = machine.ip;
     // 呼び先メタデータと引数は残したまま、予約と native_reg_active だけを下ろす（Spill 境界が読めるようにするため）。
     clear_native_call(machine);
     if (frame == rt::kRegFrame) machine.ip = kNoFrame;
-    call_native(machine, proc, unit, frame);
+    call_native(machine, proc, unit, pred, frame);
     return;
   }
   if (machine.heap.word_at(machine.ip) == 0) {

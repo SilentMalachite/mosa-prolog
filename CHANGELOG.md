@@ -9,7 +9,7 @@ For supported platforms and installation steps, see [Chapter 2 of the manual](do
 
 ### Changed
 
-- **Native argument registers, O(1) unit resolution, and bounded self-tail loops in `mosac`**: Native-to-native calls with `arity <= 16` that do not always push a choice point now pass arguments in 16 fixed machine registers with lazy spill at choice/IR/cleanup/park boundaries, O(1) unit lookup via direct `UnitState*` and 10-bit packed frame slots, and a bounded (`kTailLoopBudget = 64`) in-function self-tail-call loop ([ADR 0031](docs/adr/0031-native-registers-and-tail-loop.md)). Translated `nrev` improved from 135 ms to 113 ms (20.6× over `mosa`, 1.3× faster than `swipl -O`).
+- **Native argument registers, O(1) unit resolution, and bounded self-tail loops in `mosac`**: Native-to-native calls with `arity <= 16` that do not always push a choice point now pass arguments in 16 fixed machine registers with lazy spill at choice/IR/cleanup/park/load boundaries, O(1) unit lookup via direct `UnitState*` and 10-bit packed frame slots, and a bounded (`kTailLoopBudget = 64`) in-function self-tail-call loop ([ADR 0031](docs/adr/0031-native-registers-and-tail-loop.md)). Translated `nrev` improved from 135 ms to 113 ms (20.6× over `mosa`, 1.3× faster than `swipl -O`).
 - **`include/mosa/runtime.hpp` ABI update**: Updated `NativeProc`, `resume_frame`, and `push_alternative` signatures to pass `Regs&` directly and return the spilled frame handle (`.mosac-cache` keys include `runtime.hpp`, so cached builds rebuild cleanly).
 
 ## 0.5.3 (2026-12-08)
