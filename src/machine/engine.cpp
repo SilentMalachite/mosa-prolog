@@ -241,6 +241,7 @@ Impl& engine_impl(Machine& machine) { return *machine.impl_; }
 const Impl& engine_impl(const Machine& machine) { return *machine.impl_; }
 
 Goal read_goal(const Impl& machine, std::uint64_t at) {
+  assert(at != rt::kRegFrame && at != kNoFrame);
   Goal goal;
   goal.at = at;
   goal.name = static_cast<std::uint32_t>(machine.heap.word_at(at));

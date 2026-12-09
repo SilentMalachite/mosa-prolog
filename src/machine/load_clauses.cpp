@@ -423,10 +423,16 @@ void rollback_preds(Impl& machine, const LoadSnapshots& snapshots, std::size_t p
   // 崩れる（M18 の Codex レビュー P2）。この読み込みが宣言したモジュールの述語も消す。モジュールは呼び手が先に
   // 戻しているので、残すと呼べないモジュールの述語が current_predicate/1 に見える（宣言の無いモジュールへの assert
   // は existence_error になる）。
-  machine.predicates.erase_if([&machine, previous_serial](const Predicate& predicate) {
+  const auto should_erase = [&machine, previous_serial](const Predicate& predicate) {
     if (text_defined(predicate, previous_serial)) return true;
     return predicate.serial > previous_serial && find_module(machine, predicate.module) == nullptr;
-  });
+  };
+  // 同梱ライブラリの attach_bundled_library 後に取り込み検査や後続項で失敗したとき、他単位の calls に
+  // 消滅した述語の proc/unit が残らないよう消去前に外す。
+  for (Predicate& predicate : machine.predicates) {
+    if (predicate.native != nullptr && should_erase(predicate)) detach_native(machine, predicate);
+  }
+  machine.predicates.erase_if(should_erase);
 }
 
 }

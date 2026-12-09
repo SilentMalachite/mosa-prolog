@@ -6,7 +6,7 @@
 #           reexport|cond_late_lib|cond_build_mod|cond_skip_op|cond_export|
 #           cond_goal_mod|cond_goal_lib|cond_build_fail|cond_else_build|cond_consult_if|cond_consult_elif|
 #           cond_half_main|cond_half_lib|cond_clause_fail|cond_clause_late|cond_after_apart|cond_after_late|debugger_state|
-#           takeover_lists|takeover_apply|catalog_goal_lib>
+#           takeover_lists|takeover_apply|reattach_tail|catalog_goal_lib>
 #   -DSRC=<tests/mosac>
 #   -DWORK=<一時ディレクトリ> -DCXX=<コンパイラ。空なら mosac の既定> -DEXE_SUFFIX=<.exe など> -P standalone_test.cmake
 # CTest は MOSA_LIB を外し（ENVIRONMENT_MODIFICATION）、LANG=ja_JP.UTF-8 を与える。
@@ -115,6 +115,9 @@ elseif(CASE STREQUAL "takeover_lists")
 elseif(CASE STREQUAL "takeover_apply")
   set(sources takeover_apply.pl takeover_apply_mod.pl)
   set(program takeover_apply)
+elseif(CASE STREQUAL "reattach_tail")
+  set(sources reattach_tail.pl reattach_tail_lists.pl)
+  set(program reattach_tail)
 elseif(CASE STREQUAL "catalog_goal_lib")
   # 独自の文面の表 messages_ja を MOSA_LIB で渡す。ほかのライブラリ（messages_en、format、apply）は mosac の隣の lib/ から読む。
   set(sources raises.pl)
@@ -354,6 +357,10 @@ elseif(CASE STREQUAL "takeover_lists" OR CASE STREQUAL "takeover_apply")
   endif()
   if(CASE STREQUAL "takeover_apply" AND (NOT code EQUAL 0 OR NOT out STREQUAL "2\n" OR NOT err STREQUAL ""))
     fail("a library module taken over by the program's own file")
+  endif()
+elseif(CASE STREQUAL "reattach_tail")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "[ok]\n" OR NOT err STREQUAL "")
+    fail("a self-tail loop predicate reattached to a bundled library mid-clause")
   endif()
 elseif(CASE STREQUAL "catalog_goal_lib")
   # 独自の文面の表の節の本体だけが読む library(apply) も同梱する。前は翻訳が文面の表を読んだ別の機械のゴールの

@@ -90,13 +90,13 @@ bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const
 
 // kRegFrame からの自己末尾再帰では引数の評価が native_args / native_cont を読みうるため、
 // can_tail_loop・set_reg_arg・set_reg_cont より先にすべて局所変数へ退避してから上書きする（ADR 0031）。
-void emit_self_tail_call(ClauseEmit& emit, const GoalRef& ref, std::string_view name,
+void emit_self_tail_call(const ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& ref, std::string_view name,
                          const std::vector<std::string>& parts, const BodyEnv& env) {
   const std::string args = cell_list(emit, "g", parts);
   const std::string cont = emit.fresh("cont");
   emit.line("const std::uint64_t " + cont + " = " + env.cont + ";");
   const std::size_t callee = emit.tables.call(ref.module, name, static_cast<std::uint16_t>(parts.size()));
-  emit.line("if (rt::can_tail_loop(m, r, " + std::to_string(callee) + ")) {");
+  emit.line("if (rt::can_tail_loop(m, r, &" + ctx.name.proc + ", " + std::to_string(callee) + ")) {");
   emit.depth += 1;
   for (std::size_t index = 0; index < parts.size(); ++index) {
     emit.line("rt::set_reg_arg(r, " + std::to_string(index) + ", " + args + "[" + std::to_string(index) + "]);");
@@ -127,7 +127,7 @@ void emit_call(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& ref, std::span<c
   }
   if (is_self_tail_call(ctx, ref, rest, env, parts.size())) {
     ctx.code.has_tail_loop = true;
-    emit_self_tail_call(emit, ref, name, parts, env);
+    emit_self_tail_call(ctx, emit, ref, name, parts, env);
     return;
   }
   const std::string args = cell_list(emit, "g", parts);

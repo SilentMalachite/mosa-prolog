@@ -310,7 +310,7 @@ void check_unit_slot_overflow_fallback() {
   check(answers(*machine, "over_p(branch, X).") == "X = over_branch.", "overflow push_branch fallback");
   check(answers(*machine, "over_p(soft, X).") == "X = over_soft_else.", "overflow push_soft fallback");
 
-  // Ruling 1: slot >= 1023 の単位が detach_native された後も、開いている Ctrl::Native 継続枠は native_proc_units から解決できる。
+  // Ruling 1: slot >= 1023 の単位が detach_native された後も、開いている Ctrl::Native 継続枠は拡張単位スロット語から解決できる。
   const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "native_reg";
   std::filesystem::create_directories(dir);
   const auto file = dir / "replace_over.pl";
@@ -629,13 +629,17 @@ constexpr std::array<rt::NativeCallee, 3> kTailCalls{
     rt::NativeCallee{"user", "inf", 0}, rt::NativeCallee{"user", "grow", 1}, rt::NativeCallee{"user", "countdown", 1}};
 struct TailTrace { std::size_t inf_entries = 0, inf_steps = 0, abort_at = 0, halt_at = 0, countdown_entries = 0; } g_tl{};
 
+void inf_0(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void grow_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void countdown_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+
 void inf_0_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
   ++g_tl.inf_steps;
   if (g_tl.abort_at != 0 && g_tl.inf_steps == g_tl.abort_at) m.abort_now = true;
   if (g_tl.halt_at != 0 && g_tl.inf_steps == g_tl.halt_at) m.halt_now = true;
   const std::uint64_t cont0 = rt::frame_cont(r, frame);
-  if (rt::can_tail_loop(m, r, 0)) { rt::set_reg_cont(r, cont0); return; }
+  if (rt::can_tail_loop(m, r, &inf_0, 0)) { rt::set_reg_cont(r, cont0); return; }
   rt::call_goal(m, r, 0, {}, cont0, r.cut);
 }
 void inf_0(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -654,7 +658,7 @@ void grow_1_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32
   const Cell term = rt::put_struct(rt::alloc(m, 2), r.atoms[0], std::array<Cell, 1>{rt::arg(r, frame, 0)});
   const std::array<Cell, 1> g0{term};
   const std::uint64_t cont0 = rt::frame_cont(r, frame);
-  if (rt::can_tail_loop(m, r, 1)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
+  if (rt::can_tail_loop(m, r, &grow_1, 1)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
   rt::call_goal(m, r, 1, g0, cont0, r.cut);
 }
 void grow_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -676,7 +680,7 @@ void countdown_1_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::u
   if (n < 0) return rt::fail(m);
   const std::array<Cell, 1> g0{rt::small_int(n - 1)};
   const std::uint64_t cont0 = rt::frame_cont(r, frame);
-  if (rt::can_tail_loop(m, r, 2)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
+  if (rt::can_tail_loop(m, r, &countdown_1, 2)) { rt::set_reg_arg(r, 0, g0[0]); rt::set_reg_cont(r, cont0); return; }
   rt::call_goal(m, r, 2, g0, cont0, r.cut);
 }
 void countdown_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {

@@ -11,6 +11,7 @@
 // array は生成コードが引数とセルの並びに使う。生成コードは標準ヘッダもこのヘッダからだけ得る。
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -184,11 +185,18 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
 }
 inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.reg_args[index] = value; }
 [[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
+  assert(frame != kRegFrame);
   return Cell{regs.words[frame + kNativeVars + index]};
 }
-[[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 2]; }
+[[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
+  if (frame == kRegFrame) return regs.cut;
+  return regs.words[frame + 2];
+}
 // ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
-[[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 3]; }
+[[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) {
+  assert(frame != kRegFrame);
+  return regs.words[frame + 3];
+}
 [[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_cont;
   return regs.words[frame + 3];
@@ -238,7 +246,7 @@ inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont 
 }
 
 // libmosa の外の呼び出しはこれだけ
-[[nodiscard]] bool install_unit(Machine& machine, const NativeUnit& unit);  // 表を作ってから source を読み、読み終えたら付ける
+[[nodiscard]] bool install_unit(Machine& machine, const NativeUnit& unit);  // source を読み、読み終えたら表を作って付ける
 // 根でない単位（ADR 0027）。単位のファイルが埋め込みにあり、起動時の読み込みがまだ読んでいなければ、読まず、付けず、真。
 // それ以外は install_unit と同じ。条件の分岐がビルド時と違っても、mosa が読まないファイルを実行ファイルも読まない。
 [[nodiscard]] bool install_loaded_unit(Machine& machine, const NativeUnit& unit);
@@ -248,9 +256,9 @@ void bind(Machine::Impl& machine, Cell variable, Cell value);                 //
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut);
-// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、未 detach かつ !prefers_heap）を判定し、
-// 真なら残り予算を 1 減らして native_name/module/arity/cut と regs.cut・regs.tail_loop を更新して返す。
-[[nodiscard]] bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee);
+// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、同一関数・同一単位でアタッチ中かつ !prefers_heap）を判定し、
+// 真なら残り予算を 1 減らして native_name/module/arity/pred/cut と regs.cut・regs.tail_loop を更新して返す。
+[[nodiscard]] bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uint32_t callee);
 [[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
                                          std::uint32_t state, std::size_t cut, std::uint64_t cont,
                                          std::span<const Cell> vars);

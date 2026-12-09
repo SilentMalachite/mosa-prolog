@@ -45,12 +45,8 @@ std::string make_int_list(std::size_t count) {
 }
 
 rt::NativeProc g_gen_append_orig = nullptr;
+mosa::Predicate* g_gen_append_pred = nullptr;
 std::size_t g_gen_append_entries = 0;
-
-void counted_generated_append_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  ++g_gen_append_entries;
-  g_gen_append_orig(m, r, frame, state);
-}
 
 void hook_proc(mosa::Impl& impl, mosa::Predicate& pred, rt::NativeProc orig, rt::NativeProc replacement) {
   pred.native = replacement;
@@ -59,6 +55,16 @@ void hook_proc(mosa::Impl& impl, mosa::Predicate& pred, rt::NativeProc orig, rt:
       if (call.proc == orig) call.proc = replacement;
     }
   }
+}
+
+void counted_generated_append_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  ++g_gen_append_entries;
+  // 生成関数内部の can_tail_loop(m, r, &pappend_3, ...) が本来の関数番地を見られるよう実行中は元に戻し、
+  // トランポリン境界へ戻った直後に再フックする。
+  hook_proc(m, *g_gen_append_pred, &counted_generated_append_3, g_gen_append_orig);
+  g_gen_append_orig(m, r, frame, state);
+  hook_proc(m, *g_gen_append_pred, g_gen_append_orig, &counted_generated_append_3);
+  if (m.native_next == g_gen_append_orig) m.native_next = &counted_generated_append_3;
 }
 
 // テスト 1: 本物の mosac 生成コード（lib/lists.pl の lists:append/3）が kTailLoopBudget=64 で実際にループすることを直接検証。
@@ -75,6 +81,7 @@ void check_generated_lists_tail_loop() {
   check(app != nullptr && app->native != nullptr && !app->native_prefers_heap, "lists:append/3 attached without prefers_heap");
   check(mem != nullptr && mem->native != nullptr && mem->native_prefers_heap, "lists:member/2 attached with prefers_heap");
   g_gen_append_orig = app->native;
+  g_gen_append_pred = app;
   hook_proc(impl, *app, g_gen_append_orig, &counted_generated_append_3);
 
   const std::string query = "lists:append(" + make_int_list(200) + ", [end], R), length(R, 201).";
@@ -197,14 +204,17 @@ void check_load_preserves_reg_frame_and_resets() {
         "redefined predicate runs new clause instead of stale native_next");
   mosa::drop_run(impl);
 
-  // tail_budget リセットと tag == nullptr 単位のスロット非衝突、slot < 1023 の native_proc_units 非登録を確認。
+  // tail_budget リセットと tag == nullptr 単位のスロット非衝突、slot < 1023 の resume_frame 5 語維持（追加語 0）を確認。
   impl.native_regs.tail_budget = 42;
   static_cast<void>(mosa::prepare_native_regs(impl, regs.unit, 0));
   check(impl.native_regs.tail_budget == 0, "prepare_native_regs resets tail_budget");
   impl.native_regs.tail_budget = 17;
   mosa::clear_native_call(impl);
   check(impl.native_regs.tail_budget == 0, "clear_native_call resets tail_budget");
-  check(impl.native_proc_units.empty(), "units below slot 1023 skip native_proc_units map");
+  const std::size_t before_resume = impl.heap.size();
+  static_cast<void>(rt::resume_frame(impl, regs, &bind42_proc, rt::state_of(1, 1), 0, mosa::kNoFrame, {}));
+  check(impl.heap.size() - before_resume == rt::kNativeVars, "units below slot 1023 allocate exact 5-word Ctrl::Native frame");
+  mosa::drop_run(impl);
 
   const std::size_t units_before = impl.native_units.size();
   check(rt::install_unit(*machine, rt::NativeUnit{"anon1", "anon1.\n", nullptr, {}, {}, {}}), "install null-tag unit 1");
@@ -260,6 +270,316 @@ void check_icf_same_proc_detach_isolation() {
   mosa::drop_run(impl);
 }
 
+constexpr std::string_view kReOldSrc = "re_p(swap, R) :- !, re_hook, re_p(base, R).\nre_p(base, old_unit).\nre_hook.\n";
+constexpr std::string_view kReNewSrc = "re_p(base, new_proc_val).\n";
+constexpr std::string_view kReIcfSrc = "re_p(swap, R) :- !, re_hook, re_p(base, R).\nre_p(base, new_icf_unit).\n";
+constinit rt::UnitTag kReOldTag{}, kReNewTag{}, kReIcfTag{};
+constexpr std::array<std::string_view, 3> kReOldAtoms{"old_unit", "swap", "base"};
+constexpr std::array<std::string_view, 3> kReIcfAtoms{"new_icf_unit", "swap", "base"};
+constexpr std::array<std::string_view, 1> kReNewAtoms{"new_proc_val"};
+constexpr std::array<rt::NativeCallee, 2> kReCalls{rt::NativeCallee{"user", "re_p", 2},
+                                                   rt::NativeCallee{"user", "re_hook", 0}};
+Machine* g_re_machine = nullptr;
+bool g_re_use_icf = false;
+
+void reattach_loop_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+
+void reattach_new_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 1), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void reattach_hook_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (g_re_use_icf) {
+    const std::vector<rt::NativeEntry> entries{entry_of(kReIcfSrc, "re_p", 2, &reattach_loop_proc)};
+    check(rt::install_unit(*g_re_machine, rt::NativeUnit{"re_icf", kReIcfSrc, &kReIcfTag, entries, kReIcfAtoms, kReCalls}),
+          "reattach same proc on distinct unit");
+  } else {
+    const std::vector<rt::NativeEntry> entries{entry_of(kReNewSrc, "re_p", 2, &reattach_new_proc)};
+    check(rt::install_unit(*g_re_machine, rt::NativeUnit{"re_new", kReNewSrc, &kReNewTag, entries, kReNewAtoms, {}}),
+          "reattach distinct proc on distinct unit");
+  }
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void reattach_loop_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    const Cell first = rt::deref(rt::arg(r, frame, 0));
+    if (first.raw() == rt::atom_cell(r.atoms[1]).raw()) {
+      const auto next = rt::resume_frame(m, r, &reattach_loop_proc, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame),
+                                         std::array<Cell, 1>{rt::arg(r, frame, 1)});
+      return rt::call_goal(m, r, 1, {}, next, r.cut);
+    }
+    if (first.raw() == rt::atom_cell(r.atoms[2]).raw()) {
+      if (!rt::unify(m, rt::arg(r, frame, 1), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+      return rt::proceed(m, rt::frame_cont(r, frame));
+    }
+    return rt::fail(m);
+  }
+  if (state == rt::state_of(1, 1)) {
+    const std::array<Cell, 2> args{rt::atom_cell(r.atoms[2]), rt::var(r, frame, 0)};
+    const std::uint64_t cont = rt::heap_cont(r, frame);
+    if (rt::can_tail_loop(m, r, &reattach_loop_proc, 0)) {
+      rt::set_reg_arg(r, 0, args[0]);
+      rt::set_reg_arg(r, 1, args[1]);
+      rt::set_reg_cont(r, cont);
+      return;
+    }
+    return rt::call_goal(m, r, 0, args, cont, rt::frame_cut(r, frame));
+  }
+  rt::fail(m);
+}
+
+void reattach_loop_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  r.tail_budget = rt::kTailLoopBudget;
+  while (true) {
+    reattach_loop_step(m, r, frame, state);
+    if (!r.tail_loop) return;
+    r.tail_loop = false;
+    frame = rt::kRegFrame;
+    state = rt::kCall;
+  }
+}
+
+void run_reattach_case(bool use_icf, std::string_view expected_atom, std::string_view label) {
+  auto machine = Machine::create();
+  g_re_machine = machine.get();
+  g_re_use_icf = use_icf;
+  const std::vector<rt::NativeEntry> entries{entry_of(kReOldSrc, "re_p", 2, &reattach_loop_proc),
+                                             entry_of(kReOldSrc, "re_hook", 0, &reattach_hook_proc)};
+  check(rt::install_unit(*machine, rt::NativeUnit{"re_old", kReOldSrc, &kReOldTag, entries, kReOldAtoms, kReCalls}),
+        "install initial tail-loop unit");
+  auto& impl = mosa::engine_impl(*machine);
+  impl.gc_stress = 0;
+  impl.gc_trigger = impl.gc_threshold;
+  check(machine->query("re_p(swap, " + std::string{expected_atom} + ").").kind == mosa::StopKind::Success, label);
+  g_re_machine = nullptr;
+}
+
+// テスト 5: 節の途中ゴールで同名述語が別単位の関数（または ICF で同一番地だが別単位）へ再アタッチされたとき、
+// 再開状態末尾の can_tail_loop が false を返して旧ループを脱出し新定義を実行することを検証。
+void check_reattach_stops_stale_tail_loop() {
+  run_reattach_case(false, "new_proc_val", "reattach to distinct proc breaks old tail loop");
+  run_reattach_case(true, "new_icf_unit", "reattach to same proc on distinct unit breaks old tail loop");
+}
+
+constexpr std::string_view kRbLibSrc =
+    ":- module(rb_ghost_mod, [rb_ghost/1]).\nrb_ghost(alive).\nuser:rb_user_ghost(alive).\n";
+constexpr std::string_view kRbCallerSrc = "rb_call_ghost(X) :- rb_user_ghost(X).\n";
+constinit rt::UnitTag kRbLibTag{}, kRbCallerTag{};
+constexpr std::array<std::string_view, 1> kRbLibAtoms{"alive"};
+constexpr std::array<rt::NativeCallee, 2> kRbCallerCalls{rt::NativeCallee{"user", "rb_user_ghost", 1},
+                                                         rt::NativeCallee{"rb_ghost_mod", "rb_ghost", 1}};
+
+void rb_ghost_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void rb_caller_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const std::array<Cell, 1> args{rt::arg(r, frame, 0)};
+  rt::call_goal(m, r, 0, args, rt::frame_cont(r, frame), r.cut);
+}
+
+// テスト 6: 同梱ライブラリの attach_bundled_library 後にインポート誤りや後続構文エラーで読み込みが失敗し
+// rollback_preds で新規作成述語が消去されたとき、他単位の NativeCall にダングリング proc/unit が残留せず
+// インタプリタと同じ existence_error になることを検証。
+void check_failed_bundled_load_detaches_erased_preds() {
+  auto scratch = Machine::create();
+  check(scratch->load_program(kRbLibSrc).ok, "scratch load rb_ghost_lib");
+  auto& s_impl = mosa::engine_impl(*scratch);
+  const auto mod_id = s_impl.atoms.intern("rb_ghost_mod");
+  const auto* ghost_pred = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern("rb_ghost"), 1});
+  const auto* user_ghost = mosa::find_pred(s_impl, mosa::PredKey{s_impl.user_module, s_impl.atoms.intern("rb_user_ghost"), 1});
+  check(ghost_pred != nullptr && user_ghost != nullptr, "rb_ghost/1 and user:rb_user_ghost/1 found in scratch");
+  const std::vector<rt::NativeEntry> lib_entries{
+      rt::NativeEntry{"rb_ghost_mod", "rb_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *ghost_pred), &rb_ghost_proc},
+      rt::NativeEntry{"user", "rb_user_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *user_ghost), &rb_ghost_proc}};
+  rt::bundle_library("rb_ghost_lib", rt::NativeUnit{"library(rb_ghost_lib)", kRbLibSrc, &kRbLibTag, lib_entries, kRbLibAtoms, {}});
+
+  const std::vector<rt::NativeEntry> caller_entries{entry_of(kRbCallerSrc, "rb_call_ghost", 1, &rb_caller_proc)};
+  for (const std::string_view bad_load : {std::string_view{":- use_module(library(rb_ghost_lib), [no_such/1]).\n"},
+                                          std::string_view{":- use_module(library(rb_ghost_lib), []).\nbroken(.\n"}}) {
+    auto native = Machine::create();
+    check(rt::install_unit(*native, rt::NativeUnit{"rb_caller", kRbCallerSrc, &kRbCallerTag, caller_entries, {}, kRbCallerCalls}),
+          "install rb_caller");
+    auto interp = Machine::create();
+    check(interp->load_program(kRbCallerSrc).ok, "interp load rb_caller");
+
+    check(!native->load_program(bad_load).ok && !interp->load_program(bad_load).ok, "bundled load fails as expected");
+    auto& impl = mosa::engine_impl(*native);
+    check(mosa::find_module(impl, impl.atoms.intern("rb_ghost_mod")) == nullptr, "rolled-back module removed");
+    check(impl.native_units[0].calls[0].proc == nullptr && impl.native_units[0].calls[0].unit == nullptr &&
+              impl.native_units[0].calls[1].proc == nullptr && impl.native_units[0].calls[1].unit == nullptr,
+          "rolled-back bundled predicates detached from all caller NativeCalls");
+
+    const auto n_stop = native->query("catch(rb_call_ghost(X), error(Formal, _), true).");
+    const auto i_stop = interp->query("catch(rb_call_ghost(X), error(Formal, _), true).");
+    check(n_stop.kind == mosa::StopKind::Success && i_stop.kind == mosa::StopKind::Success &&
+              mosa::format_answer(*native, n_stop) == mosa::format_answer(*interp, i_stop),
+          "calling rolled-back bundled predicate matches interpreter existence_error");
+    check(native->load_program(":- use_module(library(rb_ghost_lib)).\n").ok &&
+              native->query("rb_call_ghost(alive).").kind == mosa::StopKind::Success,
+          "subsequent valid use_module reattaches bundled library cleanly");
+  }
+}
+
+constexpr std::string_view kInstSafeSrc =
+    "inst_leaf(ok).\ninst_p(a, X) :- inst_leaf(X).\ninst_p(X, Y) :- X = b, inst_leaf(Y).\n";
+constinit rt::UnitTag kInstSafeTag{};
+constexpr std::array<std::string_view, 3> kInstSafeAtoms{"ok", "a", "b"};
+constexpr std::array<std::string_view, 1> kInstBadAtoms{"corrupted"};
+constexpr std::array<rt::NativeCallee, 1> kInstSafeCalls{rt::NativeCallee{"user", "inst_leaf", 1}};
+
+void inst_leaf_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (rt::frame_cut(r, frame) != r.cut) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void inst_p_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  static constexpr std::array<std::uint32_t, 1> kAlt{rt::state_of(2, 0)};
+  if (state == rt::kCall) {
+    frame = rt::push_alternative(m, r, frame, &inst_p_proc, kAlt);
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[1]))) return rt::fail(m);
+    return rt::call_goal(m, r, 0, std::array<Cell, 1>{rt::arg(r, frame, 1)}, rt::frame_cont(r, frame), r.cut);
+  }
+  if (state == rt::state_of(2, 0)) {
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[2]))) return rt::fail(m);
+    return rt::call_goal(m, r, 0, std::array<Cell, 1>{rt::arg(r, frame, 1)}, rt::frame_cont(r, frame), r.cut);
+  }
+  rt::fail(m);
+}
+
+// テスト 7: install_unit の load_unit が失敗（開いた選択点下の predicate_running や構文エラー）したとき、
+// 既存 UnitTag の UnitState を上書き破壊せず、tag == nullptr でも空スロットをリークしないこと、
+// ならびに kRegFrame に対する rt::frame_cut が無符号ラップアラウンドせず r.cut を返すことを検証。
+void check_failed_install_unit_and_reg_frame_cut() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kInstSafeSrc, "inst_leaf", 1, &inst_leaf_proc),
+                                             entry_of(kInstSafeSrc, "inst_p", 2, &inst_p_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"inst_ok", kInstSafeSrc, &kInstSafeTag, entries, kInstSafeAtoms, kInstSafeCalls}),
+        "install initial inst_ok unit");
+  auto& impl = mosa::engine_impl(*machine);
+
+  // inst_leaf/1 は !prefers_heap なので inst_p_proc から kRegFrame で呼ばれ、inst_leaf_proc 内で frame_cut(r, kRegFrame) == r.cut も検証する。
+  const auto first = machine->query("inst_p(K, V).");
+  check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "K = a, V = ok",
+        "first solution succeeds and verifies frame_cut on kRegFrame");
+
+  // 開いた選択点の下で同一 UnitTag の再 install_unit（predicate_running で失敗）と構文エラー install_unit を呼ぶ。
+  check(!rt::install_unit(*machine, rt::NativeUnit{"inst_run", "inst_p(c, no).\n", &kInstSafeTag, {}, kInstBadAtoms, {}}),
+        "re-install under open choice point fails");
+  check(!rt::install_unit(*machine, rt::NativeUnit{"inst_syn", "broken(.\n", &kInstSafeTag, {}, kInstBadAtoms, {}}),
+        "re-install with syntax error fails");
+  check(impl.native_units[0].calls.size() == 1 && impl.native_units[0].calls[0].proc == &inst_leaf_proc &&
+            impl.native_units[0].atoms.size() == 3,
+        "failed install_unit does not overwrite existing UnitState");
+
+  const std::size_t units_before = impl.native_units.size();
+  const std::size_t ptrs_before = impl.native_unit_ptrs.size();
+  check(!rt::install_unit(*machine, rt::NativeUnit{"anon_bad", "broken(.\n", nullptr, {}, {}, {}}),
+        "null-tag install_unit with syntax error fails");
+  check(impl.native_units.size() == units_before && impl.native_unit_ptrs.size() == ptrs_before,
+        "failed null-tag install_unit leaks no unit slot");
+
+  const auto second = machine->next();
+  check(second.kind == mosa::StopKind::Success && !second.more && mosa::format_answer(*machine, second) == "K = b, V = ok",
+        "open choice point continues cleanly with intact UnitState and kRegFrame frame_cut");
+}
+
+constexpr std::string_view kIcfOverASrc =
+    ":- module(icf_over_a, []).\nov_icf(resume, wrap(from_a)) :- garbage_collect.\nov_icf(branch, wrap(from_a)).\n";
+constexpr std::string_view kIcfOverBSrc =
+    ":- module(icf_over_b, []).\nov_icf(resume, wrap(from_b)) :- garbage_collect.\nov_icf(branch, wrap(from_b)).\n";
+constinit rt::UnitTag kIcfOverATag{}, kIcfOverBTag{};
+constexpr std::array<std::string_view, 4> kIcfOverAAtoms{"from_a", "wrap", "resume", "branch"};
+constexpr std::array<std::string_view, 4> kIcfOverBAtoms{"from_b", "wrap", "resume", "branch"};
+constexpr std::array<rt::NativeCallee, 1> kIcfOverACalls{rt::NativeCallee{"icf_over_a", "garbage_collect", 0}};
+constexpr std::array<rt::NativeCallee, 1> kIcfOverBCalls{rt::NativeCallee{"icf_over_b", "garbage_collect", 0}};
+
+std::size_t g_ov_icf_resumes = 0;
+
+// 異モジュールの slot >= 1023 単位間で機械語が一致しリンカ ICF で同一番地に畳み込まれた状態を模擬する共有関数。
+void shared_overflow_icf_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    // スライドコンパクションで継続枠が実際に手前へ移動するよう、先に未参照の死んだ語を確保する。
+    static_cast<void>(rt::alloc(m, 32));
+    const Cell mode = rt::deref(rt::arg(r, frame, 0));
+    const Cell out = rt::arg(r, frame, 1);
+    const Cell payload = rt::atom_cell(r.atoms[0]);
+    if (mode.raw() == rt::atom_cell(r.atoms[2]).raw()) {
+      const auto next = rt::resume_frame(m, r, &shared_overflow_icf_proc, rt::state_of(1, 1), r.cut,
+                                         rt::frame_cont(r, frame), std::array<Cell, 2>{out, payload});
+      return rt::call_goal(m, r, 0, {}, next, r.cut);
+    }
+    if (mode.raw() == rt::atom_cell(r.atoms[3]).raw()) {
+      const auto br = rt::resume_frame(m, r, &shared_overflow_icf_proc, rt::state_of(2, 1), r.cut,
+                                       rt::frame_cont(r, frame), std::array<Cell, 2>{out, payload});
+      rt::push_branch(m, br, r.cut);
+      return rt::fail(m);
+    }
+    return rt::fail(m);
+  }
+  if (state == rt::state_of(1, 1) || state == rt::state_of(2, 1)) {
+    ++g_ov_icf_resumes;
+    // 再開時の r.unit（r.atoms[0]）が呼び出し時に保存した payload と一致し、wrap(<unit_atom>) を正しく構築できること。
+    if (rt::var(r, frame, 1).raw() != rt::atom_cell(r.atoms[0]).raw()) return rt::fail(m);
+    const Cell wrapped = rt::put_struct(rt::alloc(m, 2), r.atoms[1], std::array<Cell, 1>{rt::atom_cell(r.atoms[0])});
+    if (!rt::unify(m, rt::var(r, frame, 0), wrapped)) return rt::fail(m);
+    return rt::proceed(m, rt::heap_cont(r, frame));
+  }
+  rt::fail(m);
+}
+
+rt::NativeEntry module_entry_of(std::string_view source, std::string_view mod, std::string_view name,
+                                std::uint16_t arity, rt::NativeProc proc) {
+  auto scratch = Machine::create();
+  check(scratch->load_program(source).ok, "module fingerprint load");
+  auto& impl = mosa::engine_impl(*scratch);
+  const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.atoms.intern(mod), impl.atoms.intern(name), arity});
+  check(pred != nullptr, "module fingerprint pred");
+  return rt::NativeEntry{mod, name, arity, mosa::clause_fingerprint(impl.atoms, *pred), proc};
+}
+
+// テスト 8: slot >= 1023 の複数翻訳単位がリンカ ICF で同一の NativeProc 番地を共有しても、Ctrl::Native 末尾の
+// 拡張単位スロット語（GC Raw 語）によりスライド GC 後・push_branch 再試行時も混線なく各単位へ解決されることを検証。
+void check_overflow_unit_icf_and_gc_compaction() {
+  auto machine = Machine::create();
+  std::array<rt::UnitTag, 1030> pad_tags{};
+  for (rt::UnitTag& tag : pad_tags) {
+    check(rt::install_unit(*machine, rt::NativeUnit{"pad", "", &tag, {}, {}, {}}), "install pad unit");
+  }
+  const std::vector<rt::NativeEntry> entries_a{
+      module_entry_of(kIcfOverASrc, "icf_over_a", "ov_icf", 2, &shared_overflow_icf_proc)};
+  const std::vector<rt::NativeEntry> entries_b{
+      module_entry_of(kIcfOverBSrc, "icf_over_b", "ov_icf", 2, &shared_overflow_icf_proc)};
+  check(rt::install_unit(*machine, rt::NativeUnit{"icf_a", kIcfOverASrc, &kIcfOverATag, entries_a, kIcfOverAAtoms, kIcfOverACalls}),
+        "install 1031st unit A");
+  check(rt::install_unit(*machine, rt::NativeUnit{"icf_b", kIcfOverBSrc, &kIcfOverBTag, entries_b, kIcfOverBAtoms, kIcfOverBCalls}),
+        "install 1032nd unit B sharing proc");
+
+  g_ov_icf_resumes = 0;
+  const auto a_res = machine->query("icf_over_a:ov_icf(resume, X).");
+  check(a_res.kind == mosa::StopKind::Success && mosa::format_answer(*machine, a_res) == "X = wrap(from_a)",
+        "unit A (>1023) resolves its own UnitState across GC despite ICF");
+  const auto a_br = machine->query("icf_over_a:ov_icf(branch, X).");
+  check(a_br.kind == mosa::StopKind::Success && mosa::format_answer(*machine, a_br) == "X = wrap(from_a)",
+        "unit A (>1023) push_branch resolves its own UnitState despite ICF");
+  const auto b_res = machine->query("icf_over_b:ov_icf(resume, X).");
+  check(b_res.kind == mosa::StopKind::Success && mosa::format_answer(*machine, b_res) == "X = wrap(from_b)",
+        "unit B (>1023) resolves its own UnitState across GC despite ICF");
+  const auto b_br = machine->query("icf_over_b:ov_icf(branch, X).");
+  check(b_br.kind == mosa::StopKind::Success && mosa::format_answer(*machine, b_br) == "X = wrap(from_b)",
+        "unit B (>1023) push_branch resolves its own UnitState despite ICF");
+  check(g_ov_icf_resumes == 4, "all 4 overflow ICF continuations ran natively");
+}
+
 }  // namespace
 
 int main() {
@@ -267,5 +587,9 @@ int main() {
   check_always_choice_prefers_heap_and_arity_guard();
   check_load_preserves_reg_frame_and_resets();
   check_icf_same_proc_detach_isolation();
+  check_reattach_stops_stale_tail_loop();
+  check_failed_bundled_load_detaches_erased_preds();
+  check_failed_install_unit_and_reg_frame_cut();
+  check_overflow_unit_icf_and_gc_compaction();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

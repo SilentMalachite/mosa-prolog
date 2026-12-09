@@ -4,6 +4,7 @@
 #include "internal.hpp"
 
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <span>
 #include <utility>
@@ -23,26 +24,25 @@ rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t 
 }
 
 const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame) {
+  assert(frame != rt::kRegFrame && frame != kNoFrame);
   const std::uint64_t* base = machine.heap.data() + frame;
-  const auto slot = static_cast<std::uint32_t>((base[1] >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
-  if (slot < rt::kNativeUnitUnknown) {
-    return slot < machine.native_unit_ptrs.size() ? machine.native_unit_ptrs[slot] : nullptr;
+  const std::uint64_t info = base[1];
+  const auto packed = static_cast<std::uint32_t>((info >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
+  if (packed < rt::kNativeUnitUnknown) {
+    return packed < machine.native_unit_ptrs.size() ? machine.native_unit_ptrs[packed] : nullptr;
   }
-  const auto proc = std::bit_cast<rt::NativeProc>(base[4]);
-  if (const auto it = machine.native_proc_units.find(proc); it != machine.native_proc_units.end()) {
-    return it->second < machine.native_unit_ptrs.size() ? machine.native_unit_ptrs[it->second] : nullptr;
-  }
-  return nullptr;
+  const auto count = static_cast<std::size_t>((info >> 32) & rt::kNativeCountMask);
+  const std::uint64_t ext_slot = base[rt::kNativeVars + count];
+  return ext_slot < machine.native_unit_ptrs.size()
+             ? machine.native_unit_ptrs[static_cast<std::size_t>(ext_slot)]
+             : nullptr;
 }
 
 void resume_native(Impl& machine) {
   const std::uint64_t* base = machine.heap.data() + machine.ip;
   const auto word = base[1];
   const auto proc = std::bit_cast<rt::NativeProc>(base[4]);
-  const auto slot = static_cast<std::uint32_t>((word >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
-  const rt::UnitState* unit = (slot < rt::kNativeUnitUnknown && slot < machine.native_unit_ptrs.size())
-                                  ? machine.native_unit_ptrs[slot]
-                                  : frame_native_unit(machine, machine.ip);
+  const rt::UnitState* unit = frame_native_unit(machine, machine.ip);
   // 再開の状態ではカット境界を枠の語 2 から読むので、native_cut は設定しない。
   machine.native_pred = PredKey{};
   rt::Regs& regs = prepare_native_regs(machine, unit, machine.native_cut);
@@ -91,9 +91,10 @@ namespace rt {
 std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc, std::uint32_t state,
                            std::size_t cut, std::uint64_t cont, std::span<const Cell> vars) {
   if (vars.size() > kNativeCountMask) [[unlikely]] throw ResourceLimit("heap_limit");
+  const bool inline_unit = regs.unit != nullptr && regs.unit->slot < kNativeUnitUnknown;
   const std::uint64_t packed =
-      regs.unit != nullptr ? regs.unit->packed_slot : (std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift);
-  const auto at = machine.heap.allocate_words(kNativeVars + vars.size());
+      inline_unit ? regs.unit->packed_slot : (std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift);
+  const auto at = machine.heap.allocate_words(kNativeVars + vars.size() + (inline_unit ? 0 : 1));
   auto* words = const_cast<std::uint64_t*>(machine.heap.data()) + at;
   words[0] = 0;
   words[1] = kNativeBit | packed | (static_cast<std::uint64_t>(vars.size()) << 32) | state;
@@ -101,6 +102,9 @@ std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc 
   words[3] = cont;
   words[4] = std::bit_cast<std::uint64_t>(proc);
   for (std::size_t index = 0; index < vars.size(); ++index) words[kNativeVars + index] = vars[index].raw();
+  if (!inline_unit) {
+    words[kNativeVars + vars.size()] = regs.unit != nullptr ? static_cast<std::uint64_t>(regs.unit->slot) : ~std::uint64_t{0};
+  }
   return at;
 }
 

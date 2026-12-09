@@ -74,7 +74,7 @@ struct NativeDispatch {
 // packed_slot は resume_frame の語 1 にそのまま OR できるシフト済みスロット値（kNativeUnitUnknown 含む）。
 struct UnitState {
   const UnitTag* tag = nullptr;
-  std::uint32_t slot = 0;
+  std::size_t slot = 0;
   std::uint64_t packed_slot = std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift;
   std::vector<std::uint32_t> atoms;
   std::vector<NativeCall> calls;
@@ -326,9 +326,8 @@ struct Machine::Impl {
   std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();
   std::int64_t last_runtime_ms = 0;
   std::int64_t last_walltime_ms = 0;
-  // ADR 0031。固定引数レジスタ（128 B）と 1,023 単位超フォールバック表は gc_trigger 等のホット領域から離して置く。
+  // ADR 0031。固定引数レジスタ（128 B）は gc_trigger 等のホット領域から離して置く。
   std::array<Cell, rt::kMaxRegArgs> native_args{};
-  std::unordered_map<rt::NativeProc, std::uint32_t> native_proc_units;
 
   explicit Impl(std::size_t limit) : heap(atoms, limit), operators(OperatorTable::iso_core()) {
     // Heap::data() と Impl メンバの番地は構築後に不変のため、native_regs の固定ポインタをここで 1 度だけ結ぶ。

@@ -154,9 +154,6 @@ void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::
   predicate.native = proc;
   predicate.native_unit = unit;
   predicate.native_prefers_heap = prefers_heap;
-  if (proc != nullptr && unit != nullptr && unit->slot >= rt::kNativeUnitUnknown) {
-    machine.native_proc_units[proc] = unit->slot;
-  }
   // 付けている間は位置で引く。前に外したときの番号は、指紋の同じ今の定義の位置と同じ節を指す。
   predicate.native_ids.clear();
   for (rt::UnitState& item : machine.native_units) {
@@ -370,8 +367,6 @@ bool always_pushes_choice(const Predicate& predicate) {
 void detach_native(Impl& machine, Predicate& predicate) {
   if (predicate.native == nullptr) return;
   hold_native_scans(machine, predicate);
-  // H-05 のもとで開いている Ctrl::Native や push_branch/push_soft の slot >= 1023 解決を残すため、
-  // native_proc_units の登録は消さない（ADR 0031）。
   predicate.native = nullptr;
   predicate.native_unit = nullptr;
   predicate.native_prefers_heap = false;
@@ -406,18 +401,13 @@ std::uint64_t spill_native_regs(Impl& machine, std::size_t cut) {
 std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
   const auto slot = unit_slot(machine, unit.tag);
   rt::UnitState state = build_unit(machine, unit);
-  state.slot = static_cast<std::uint32_t>(slot);
+  state.slot = slot;
   const std::uint32_t encoded =
       slot < rt::kNativeUnitUnknown ? static_cast<std::uint32_t>(slot) : rt::kNativeUnitUnknown;
   state.packed_slot = static_cast<std::uint64_t>(encoded) << rt::kNativeUnitShift;
   machine.native_units[slot] = std::move(state);
   if (machine.native_unit_ptrs.size() <= slot) machine.native_unit_ptrs.resize(slot + 1, nullptr);
   machine.native_unit_ptrs[slot] = &machine.native_units[slot];
-  if (slot >= rt::kNativeUnitUnknown) {
-    for (const rt::NativeEntry& entry : unit.entries) {
-      if (entry.proc != nullptr) machine.native_proc_units.try_emplace(entry.proc, static_cast<std::uint32_t>(slot));
-    }
-  }
   return slot;
 }
 
@@ -427,9 +417,10 @@ namespace rt {
 
 bool install_unit(Machine& machine, const NativeUnit& unit) {
   Impl& impl = engine_impl(machine);
-  const auto slot = prepare_native_unit(impl, unit);
   // 埋め込みの原文は今の読み込み器で読む。library(_) の単位は use_module が引く（native_library.cpp、ADR 0009）。
+  // 読み込み失敗時に既存の UnitState を壊したり空スロットを残したりしないよう、成功後に表を作って付ける。
   if (!load_unit(impl, unit)) return false;
+  const auto slot = prepare_native_unit(impl, unit);
   attach_native_unit(impl, slot, unit);
   return true;
 }
@@ -522,16 +513,17 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   machine.native_next_pred = callee.proc != nullptr ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};
 }
 
-bool can_tail_loop(Machine::Impl& machine, Regs& regs, std::uint32_t callee) {
+bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uint32_t callee) {
   if (regs.tail_budget == 0) return false;
   if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) return false;
   if (machine.halt_now || machine.abort_now || !machine.pending_cleanups.empty()) return false;
   if (machine.debug_on && machine.debug.console) return false;
-  if (regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
+  if (self == nullptr || regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
   const NativeCall& call = regs.unit->calls[callee];
-  // 同一指紋の静的定義がアタッチ中なら call.proc != nullptr となる（別単位が同指紋の関数へ付け替えた場合も節は同一）。
-  // 常に選択点を作る述語（prefers_heap）は次周の頭で即 Spill するため末尾ループを使わない。
-  if (call.proc == nullptr || call.prefers_heap) return false;
+  // 節の途中ゴールで別定義や別翻訳単位へ再アタッチされた場合（リンカ ICF で同一番地になった異単位を含む）は
+  // 旧単位の <proc>_step と旧 regs.unit のまま次周を回れないため、関数番地と所属単位の双方を照合する。
+  // 常に選択点を作る述語（prefers_heap）も次周の頭で即 Spill するため末尾ループを使わない。
+  if (call.proc != self || call.unit != regs.unit || call.prefers_heap) return false;
   --regs.tail_budget;
   regs.tail_loop = true;
   machine.native_name = call.name;

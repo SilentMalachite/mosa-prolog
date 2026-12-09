@@ -135,13 +135,16 @@ void Marker::mark_frame(std::size_t at) {
   set(at + 1, WordKind::Raw);
   std::size_t first = at + kFrameHead;
   std::size_t count = goal_word_arity(info);
+  bool ext_unit = false;
   if (head == 0) {
     if (at + rt::kNativeVars > marks_.used) return;
     set(at + 4, WordKind::Raw);
     first = at + rt::kNativeVars;
     count = static_cast<std::size_t>((info >> 32) & rt::kNativeCountMask);
+    ext_unit = ((info >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown) == rt::kNativeUnitUnknown;
   }
   for (std::size_t index = 0; index < count; ++index) mark_cell_word(first + index);
+  if (ext_unit && first + count < marks_.used) set(first + count, WordKind::Raw);
   const std::uint64_t cont = word(at + 3);
   if (cont != kNoFrame) frames_.push_back(cont);
 }

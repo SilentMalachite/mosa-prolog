@@ -588,7 +588,7 @@ void self_tail_loop_emitted() {
            std::string{"br(N) :- (h(N) -> br(0) ; br(1)).\nh(_).\n"},
        }) {
     const EmitResult res = emit_user(prog);
-    check(has(res.source, "rt::can_tail_loop(") && has(res.source, "r.tail_budget = rt::kTailLoopBudget;") &&
+    check(has(res.source, "rt::can_tail_loop(m, r, &p") && has(res.source, "r.tail_budget = rt::kTailLoopBudget;") &&
               has(res.source, "_step(") && !has(res.source, "goto") && !has_double_underscore(res.source) &&
               !has_double_underscore(res.header),
           "self-tail loop emitted: " + prog);
