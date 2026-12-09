@@ -74,8 +74,9 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   ctx.code.cases.emplace_back(rt::state_of(ctx.name.clause, state), "return " + function + "(m, r, frame);");
 }
 
-// 真の末尾位置（!trace、後続ゴールなし、env.tail_cont が真）における同一モジュール・同一述語の
-// 16 引数以下の呼び出しか。変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
+// 後続ゴールの無い位置（!trace、env.tail_cont が真で cont がヒープ上の有効な継続枚）における同一モジュール・
+// 同一述語の 16 引数以下の呼び出しか。継続は明示的に渡すので、節そのものの継続でなくても意味は call_goal と同じ。
+// 変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
 bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
                        std::size_t arity) {
   if (ctx.trace || !rest.empty() || !env.tail_cont) return false;

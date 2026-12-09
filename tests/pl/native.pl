@@ -325,6 +325,13 @@ test(native_h05_call_new,
                     ; N = [])), L)),
      solutions([L = [1-[10, 20, 30], 2-[], 3-[]]])).
 
+% 別名を持たない native_meta の文脈から user の別名 ha_alias を既定の取り込みの連鎖で呼び、選択点を開いたまま
+% h05_alias:ha/1 を読み直す。選択点のゴール枠の名前が ha_alias でも古い節を残す（ADR 0031 の clause_alternative）。
+:- use_module('modules/h05_alias.pl', [ha/1 as ha_alias]).
+test(native_h05_alias_chain,
+     (h05_run((M = native_meta, M:ha_alias(X)), X, alias, 'h05_alias:ha(10).\n', L), findall(Y, h05_alias:ha(Y), L2)),
+     solutions([(L = [1, 2, 3], L2 = [10])])).
+
 % 算術 61bit ファストパスとフォールバック、および基本組み込み述語インライン化の検査
 nat_add(A, B, R) :- R is A + B.
 nat_sub(A, B, R) :- R is A - B.

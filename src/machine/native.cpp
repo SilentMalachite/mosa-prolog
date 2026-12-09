@@ -244,8 +244,10 @@ std::optional<std::uint32_t> next_native_state(const Entry& entry) {
 
 // predicate の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
 // push_soft の枠は節の中の選言で、枠は継続枠（語 1 に kNativeBit）、状態は節の頭ではない。
-// リンカの同一関数畳み込み（ICF）で別単位の同形述語と同じ proc 番地になる場合も区別するため、単位とアリティも照合する。
-std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, const Predicate& predicate) {
+// リンカの同一関数畳み込み（ICF）で別の同形述語と同じ proc 番地になる場合も区別するため、単位とアリティに加え、
+// ゴール枠の名前を枠の文脈モジュールから resolve_pred で解決した先も照合する。枠の名前は as の別名や既定の取り込みの
+// 連鎖を経た呼び名でありうるので、名前どうしは比べない。解決できない枠は残す（掃除が遅れるだけで安全側）。
+std::optional<std::uint32_t> clause_alternative(Impl& machine, const Entry& entry, const Predicate& predicate) {
   if (entry.pick != Pick::Native || entry.native != predicate.native) return std::nullopt;
   if (predicate.native_unit != nullptr && entry.native_unit != predicate.native_unit) return std::nullopt;
   const auto next = next_native_state(entry);
@@ -253,8 +255,9 @@ std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry
   const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
   if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
   if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
-  const Module* caller = find_module(machine, goal_word_module(word1));
-  if ((caller == nullptr || !caller->aliased) && machine.heap.word_at(entry.redo_goal) != predicate.name) {
+  const auto called = static_cast<std::uint32_t>(machine.heap.word_at(entry.redo_goal));
+  const Predicate* resolved = resolve_pred(machine, goal_word_module(word1), called, predicate.arity);
+  if (resolved != nullptr && (resolved->module != predicate.module || resolved->name != predicate.name)) {
     return std::nullopt;
   }
   if ((*next & 0xFFFFU) != 0) return std::nullopt;
