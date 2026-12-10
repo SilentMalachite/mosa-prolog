@@ -442,15 +442,38 @@ constexpr auto kBuiltinSpecs = std::to_array<BuiltinSpec>({
     {"^^", 1, kSuiteSuper, false},
 });
 
-// 実行時の範囲外書き込みや重複上書きを防ぐため、kBuiltinSpecs の整合をコンパイル時に保証する。
+consteval bool is_control_spec(std::string_view name, std::uint16_t arity) {
+  return (name == "catch" && arity == 3) || (name == "throw" && arity == 1) || (name == "," && arity == 2) ||
+         (name == ";" && arity == 2) || (name == "->" && arity == 2) || (name == "*->" && arity == 2);
+}
+
+// 実行時の範囲外書き込み・重複・null/孤立ハンドラを防ぐため、kBuiltinSpecs と kBuiltinHandlers の整合をコンパイル時に保証する。
 consteval bool valid_builtin_specs() {
+  if (kBuiltinHandlers[0] != nullptr) return false;
+  for (std::size_t s = 1; s < kBuiltinHandlers.size(); ++s) {
+    if (kBuiltinHandlers[s] == nullptr) return false;
+  }
+  std::array<bool, kBuiltinHandlers.size()> used{};
+  std::size_t control_count = 0;
   for (std::size_t i = 0; i < kBuiltinSpecs.size(); ++i) {
     const BuiltinSpec& spec = kBuiltinSpecs[i];
     if (spec.arity >= kBuiltinArityCap) return false;
-    if (static_cast<std::size_t>(spec.handler) >= kBuiltinHandlers.size()) return false;
+    const auto slot = static_cast<std::size_t>(spec.handler);
+    if (slot >= kBuiltinHandlers.size()) return false;
+    if (is_control_spec(spec.name, spec.arity)) {
+      if (spec.handler != kNone || !spec.is_proc) return false;
+      ++control_count;
+    } else {
+      if (spec.handler == kNone) return false;
+    }
+    used[slot] = true;
     for (std::size_t j = i + 1; j < kBuiltinSpecs.size(); ++j) {
       if (spec.name == kBuiltinSpecs[j].name && spec.arity == kBuiltinSpecs[j].arity) return false;
     }
+  }
+  if (control_count != 6) return false;
+  for (std::size_t s = 1; s < used.size(); ++s) {
+    if (!used[s]) return false;
   }
   return true;
 }
