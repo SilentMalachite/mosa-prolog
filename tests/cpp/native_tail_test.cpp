@@ -429,17 +429,29 @@ void check_failed_bundled_load_detaches_erased_preds() {
 }
 
 constexpr std::string_view kInstSafeSrc =
-    "inst_leaf(ok).\ninst_p(a, X) :- inst_leaf(X).\ninst_p(X, Y) :- X = b, inst_leaf(Y).\n";
+    "inst_leaf(ok) :- true.\ninst_p(a, X) :- inst_leaf(X).\ninst_p(X, Y) :- X = b, inst_leaf(Y).\n";
 constinit rt::UnitTag kInstSafeTag{};
 constexpr std::array<std::string_view, 3> kInstSafeAtoms{"ok", "a", "b"};
 constexpr std::array<std::string_view, 1> kInstBadAtoms{"corrupted"};
-constexpr std::array<rt::NativeCallee, 1> kInstSafeCalls{rt::NativeCallee{"user", "inst_leaf", 1}};
+constexpr std::array<rt::NativeCallee, 2> kInstSafeCalls{rt::NativeCallee{"user", "inst_leaf", 1},
+                                                         rt::NativeCallee{"user", "true", 0}};
+std::size_t g_inst_leaf_resumes = 0;
 
 void inst_leaf_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state != rt::kCall) return rt::fail(m);
-  if (rt::frame_cut(r, frame) != r.cut) return rt::fail(m);
-  if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
-  rt::proceed(m, rt::frame_cont(r, frame));
+  if (state == rt::kCall) {
+    // 節入口のカット境界は r.cut（callee_cut）。継続枠へ保存して true/0 経由で再開枠の frame_cut を検証する。
+    const std::array<Cell, 2> vars{rt::arg(r, frame, 0), rt::small_int(static_cast<std::int64_t>(r.cut))};
+    const auto next = rt::resume_frame(m, r, &inst_leaf_proc, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame), vars);
+    return rt::call_goal(m, r, 1, {}, next, r.cut);
+  }
+  if (state == rt::state_of(1, 1)) {
+    ++g_inst_leaf_resumes;
+    const auto saved_cut = static_cast<std::uint64_t>(rt::small_value(rt::var(r, frame, 1)));
+    if (rt::frame_cut(r, frame) != saved_cut) return rt::fail(m);
+    if (!rt::unify(m, rt::var(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+    return rt::proceed(m, rt::heap_cont(r, frame));
+  }
+  rt::fail(m);
 }
 
 void inst_p_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -458,26 +470,28 @@ void inst_p_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32
 
 // テスト 7: install_unit の load_unit が失敗（開いた選択点下の predicate_running や構文エラー）したとき、
 // 既存 UnitTag の UnitState を上書き破壊せず、tag == nullptr でも空スロットをリークしないこと、
-// ならびに kRegFrame に対する rt::frame_cut が無符号ラップアラウンドせず r.cut を返すことを検証。
-void check_failed_install_unit_and_reg_frame_cut() {
+// ならびに kRegFrame 経路とデバッガ有効時のヒープゴール枠経路の双方で Ctrl::Native 再開枠の rt::frame_cut が
+// callee の r.cut と一致することを検証。
+void check_failed_install_unit_and_resume_frame_cut() {
   const std::vector<rt::NativeEntry> entries{entry_of(kInstSafeSrc, "inst_leaf", 1, &inst_leaf_proc),
                                              entry_of(kInstSafeSrc, "inst_p", 2, &inst_p_proc)};
   auto machine = Machine::create();
   check(rt::install_unit(*machine, rt::NativeUnit{"inst_ok", kInstSafeSrc, &kInstSafeTag, entries, kInstSafeAtoms, kInstSafeCalls}),
         "install initial inst_ok unit");
   auto& impl = mosa::engine_impl(*machine);
+  g_inst_leaf_resumes = 0;
 
-  // inst_leaf/1 は !prefers_heap なので inst_p_proc から kRegFrame で呼ばれ、inst_leaf_proc 内で frame_cut(r, kRegFrame) == r.cut も検証する。
+  // inst_leaf/1 は !prefers_heap なので inst_p_proc から kRegFrame で呼ばれ、再開枠で frame_cut == callee_cut を検証する。
   const auto first = machine->query("inst_p(K, V).");
   check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "K = a, V = ok",
-        "first solution succeeds and verifies frame_cut on kRegFrame");
+        "first solution succeeds and verifies resume frame_cut on kRegFrame path");
 
   // 開いた選択点の下で同一 UnitTag の再 install_unit（predicate_running で失敗）と構文エラー install_unit を呼ぶ。
   check(!rt::install_unit(*machine, rt::NativeUnit{"inst_run", "inst_p(c, no).\n", &kInstSafeTag, {}, kInstBadAtoms, {}}),
         "re-install under open choice point fails");
   check(!rt::install_unit(*machine, rt::NativeUnit{"inst_syn", "broken(.\n", &kInstSafeTag, {}, kInstBadAtoms, {}}),
         "re-install with syntax error fails");
-  check(impl.native_units[0].calls.size() == 1 && impl.native_units[0].calls[0].proc == &inst_leaf_proc &&
+  check(impl.native_units[0].calls.size() == 2 && impl.native_units[0].calls[0].proc == &inst_leaf_proc &&
             impl.native_units[0].atoms.size() == 3,
         "failed install_unit does not overwrite existing UnitState");
 
@@ -490,7 +504,22 @@ void check_failed_install_unit_and_reg_frame_cut() {
 
   const auto second = machine->next();
   check(second.kind == mosa::StopKind::Success && !second.more && mosa::format_answer(*machine, second) == "K = b, V = ok",
-        "open choice point continues cleanly with intact UnitState and kRegFrame frame_cut");
+        "open choice point continues cleanly with intact UnitState and resume frame_cut");
+
+  // デバッガ有効時（Leap・スパイなし）はヒープゴール枠経路を通る。同じ inst_p(K, V) が同じ 2 解を返すこと。
+  impl.debug.console.emplace();
+  impl.debug_on = true;
+  impl.debug.mode = mosa::DebugMode::Leap;
+  const auto heap1 = machine->query("inst_p(K, V).");
+  const std::string heap1_s = mosa::format_answer(*machine, heap1);
+  const auto heap2 = machine->next();
+  const std::string heap2_s = mosa::format_answer(*machine, heap2);
+  impl.debug_on = false;
+  impl.debug.console.reset();
+  check(heap1.kind == mosa::StopKind::Success && heap1.more && heap1_s == "K = a, V = ok" &&
+            heap2.kind == mosa::StopKind::Success && !heap2.more && heap2_s == "K = b, V = ok" &&
+            g_inst_leaf_resumes == 4,
+        "heap goal frame path returns same two solutions and verifies resume frame_cut");
 }
 
 constexpr std::string_view kIcfOverASrc =
@@ -713,7 +742,7 @@ int main() {
   check_icf_same_proc_detach_isolation();
   check_reattach_stops_stale_tail_loop();
   check_failed_bundled_load_detaches_erased_preds();
-  check_failed_install_unit_and_reg_frame_cut();
+  check_failed_install_unit_and_resume_frame_cut();
   check_overflow_unit_icf_and_gc_compaction();
   check_tail_loop_yields_to_debugger_boxes();
   check_reinstall_same_unit_tag_preserves_live_state();

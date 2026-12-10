@@ -188,8 +188,9 @@ inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.
   assert(frame != kRegFrame);
   return Cell{regs.words[frame + kNativeVars + index]};
 }
+// Ctrl::Native 再開枠（語 0 == 0）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
 [[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
-  if (frame == kRegFrame) return regs.cut;
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
   return regs.words[frame + 2];
 }
 // ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
