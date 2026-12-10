@@ -576,7 +576,7 @@ std::string tail_arity_prog(std::string_view name, int arity) {
   return head + ") :- " + body + ").\n";
 }
 
-// Phase B Task 4（ADR 0031 Decision 4）。!kTrace かつ arity <= 16 の真の自己末尾呼び出しでのみ有界ループを出す。
+// Phase B Task 4（ADR 0031 Decision 3）。!kTrace かつ arity <= 16 の真の自己末尾呼び出しでのみ有界ループを出す。
 void self_tail_loop_emitted() {
   const std::string p16 = tail_arity_prog("t16", 16);
   const std::string p17 = tail_arity_prog("t17", 17);

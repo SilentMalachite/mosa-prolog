@@ -1,6 +1,6 @@
-// ADR 0031（Decisions 1–4）の単体テスト。
-// Decision 1: deque 移行と O(1) UnitState* 解決・overflow フォールバック、Decision 2 & 3: 16 引数レジスタ渡し・
-// Spill 境界・GC ルート・巻き戻し解除、Decision 4: kTailLoopBudget = 64 有界自己末尾再帰ループ・中断・上限停止を確かめる。
+// ADR 0031（Decisions 1–3）の単体テスト。
+// Decision 1: deque 移行と O(1) UnitState* 解決・overflow フォールバック、Decision 2: 16 引数レジスタ渡し・Spill 境界、
+// Decision 3: GC ルート・巻き戻し解除・kTailLoopBudget = 64 有界自己末尾再帰ループ・中断・上限停止を確かめる。
 
 #include "harness.hpp"
 
@@ -620,7 +620,7 @@ void check_settle_cleanups_spills_reg_frame() {
         "settle_cleanups spills reg frame and preserves args after 16-arg cleanup");
 }
 
-// テスト 7: check_tail_loop_abort_and_heap_limit (ADR 0031 Decision 4)
+// テスト 7: check_tail_loop_abort_and_heap_limit (ADR 0031 Decision 3)
 constexpr std::string_view kTailSource =
     "inf :- inf.\ngrow(X) :- grow(f(X)).\ncountdown(0) :- !.\ncountdown(N) :- N > 0, N1 is N - 1, countdown(N1).\n";
 constinit rt::UnitTag kTailTag{};
