@@ -672,6 +672,57 @@ void check_ephemeral_bundled_library_lifetime() {
         "ephemeral bundled dispatch table survives source buffer destruction");
 }
 
+constinit mosa::rt::UnitTag kCleanupTag{};
+std::size_t g_spurious_reg_call = 0;
+constexpr std::string_view kCleanupSrc =
+    ":- dynamic(cc_done/0).\ncc_spurious.\n"
+    "cc_open(X) :- setup_call_cleanup(true, (X = 1 ; X = 2), assertz(cc_done)).\n";
+constexpr std::array<mosa::rt::NativeCallee, 1> kCleanupCalls{mosa::rt::NativeCallee{"user", "cc_spurious", 0}};
+
+void cc_spurious_0(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_spurious_reg_call;
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+// PB-m01: close_cleanups / run_abort_cleanups が未消費の kRegFrame 予約を清掃し、drop_run が native_pred を戻すこと。
+void check_cleanup_and_drop_run_clear_native_state() {
+  const std::vector<NativeEntry> entries{entry_of(kCleanupSrc, "cc_spurious", 0, &cc_spurious_0)};
+  auto machine = Machine::create();
+  check(mosa::rt::install_unit(*machine, mosa::rt::NativeUnit{"cc_unit", kCleanupSrc, &kCleanupTag, entries, {},
+                                                              kCleanupCalls}),
+        "install cleanup unit");
+  auto& impl = mosa::engine_impl(*machine);
+  const mosa::rt::Regs regs = mosa::rt::regs(impl, kCleanupTag);
+
+  g_spurious_reg_call = 0;
+  check(machine->query("cc_spurious.").kind == mosa::StopKind::Success && g_spurious_reg_call == 1,
+        "cc_spurious ran natively");
+  check(impl.native_pred.name != 0, "native_pred populated after native call");
+  mosa::drop_run(impl);
+  check(impl.native_pred.module == 0 && impl.native_pred.name == 0 && impl.native_pred.arity == 0,
+        "drop_run clears native_pred");
+
+  g_spurious_reg_call = 0;
+  const auto open1 = machine->query("cc_open(X).");
+  check(open1.kind == mosa::StopKind::Success && open1.more, "cc_open leaves CallCleanup choice point");
+  mosa::rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  check(impl.native_reg_active && impl.ip == mosa::rt::kRegFrame, "staged kRegFrame before close_cleanups");
+  check(machine->query("cc_done.").kind == mosa::StopKind::Success && g_spurious_reg_call == 0,
+        "close_cleanups runs cleanup without executing discarded staged kRegFrame");
+
+  check(machine->query("retractall(cc_done).").kind == mosa::StopKind::Success, "clear cc_done");
+  const auto open2 = machine->query("cc_open(X).");
+  check(open2.kind == mosa::StopKind::Success && open2.more, "cc_open leaves CallCleanup before abort");
+  mosa::rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  impl.abort_now = true;
+  const auto aborted = mosa::run_loop(impl);
+  check(aborted.kind == mosa::StopKind::Abort && !impl.native_reg_active && impl.native_next == nullptr &&
+            impl.ip == mosa::kNoFrame && g_spurious_reg_call == 0,
+        "abort cleanup leaves no active native register state or spurious execution");
+  check(machine->query("cc_done.").kind == mosa::StopKind::Success, "abort cleanup executed assertz(cc_done)");
+}
+
 int main() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -694,5 +745,6 @@ int main() {
   lazy_merge_and_detach(dir);
   check_native_debugger_boxes();
   check_ephemeral_bundled_library_lifetime();
+  check_cleanup_and_drop_run_clear_native_state();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

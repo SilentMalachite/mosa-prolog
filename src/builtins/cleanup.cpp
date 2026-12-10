@@ -235,6 +235,8 @@ bool has_cleanup_entries(const Impl& machine, std::size_t floor) {
 Stop close_cleanups(Impl& machine, std::size_t floor) {
   if (!has_cleanup_entries(machine, floor)) return Stop{StopKind::Success, 0, {}, {}, false};
   trim_stack(machine, floor);
+  // 未消費の kRegFrame 予約を残したまま ip を kNoFrame に戻すと、run_loop 不変条件違反や誤 Spill 実行を招く。
+  clear_native_call(machine);
   machine.ip = kNoFrame;
   machine.failed = false;
   machine.exception = false;
@@ -287,6 +289,8 @@ void run_abort_cleanups(Impl& machine) {
   unwind_aborted(machine, floor);
   if (machine.halt_now) return;
   trim_stack(machine, floor);
+  // 後始末終了後に未消費のレジスタ呼び出し予約が残らないよう ip リセットと対で解除する。
+  clear_native_call(machine);
   machine.ip = kNoFrame;
 }
 

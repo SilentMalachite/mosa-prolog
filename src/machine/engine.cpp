@@ -459,6 +459,7 @@ void drop_run(Impl& machine) {
   machine.exception = false;
   machine.eval_abort = false;
   clear_native_call(machine);
+  machine.native_pred = PredKey{};
   machine.ip = kNoFrame;
   machine.bindings.clear();
   machine.pending_cleanups.clear();
