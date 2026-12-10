@@ -630,6 +630,7 @@ std::size_t g_dbg_tail_entries = 0;
 void tl_len_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
   ++g_dbg_tail_entries;
+  r.tail_budget = rt::kTailLoopBudget;
   for (;;) {
     const Cell first = rt::deref(rt::arg(r, frame, 0));
     if (first.raw() == rt::atom_cell(r.atoms[0]).raw()) {
@@ -639,14 +640,17 @@ void tl_len_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t 
     if (first.tag() != mosa::Tag::Lis) return rt::fail(m);
     const Cell next_acc = rt::put_list(rt::alloc(m, 2), rt::atom_cell(r.atoms[1]), rt::arg(r, frame, 1));
     const std::array<Cell, 3> args{rt::tail(first), next_acc, rt::arg(r, frame, 2)};
+    const std::uint64_t cont = rt::frame_cont(r, frame);
     if (rt::can_tail_loop(m, r, &tl_len_3, 0)) {
       rt::set_reg_arg(r, 0, args[0]);
       rt::set_reg_arg(r, 1, args[1]);
       rt::set_reg_arg(r, 2, args[2]);
+      rt::set_reg_cont(r, cont);
+      r.tail_loop = false;
       frame = rt::kRegFrame;
       continue;
     }
-    return rt::call_goal(m, r, 0, args, rt::frame_cont(r, frame), r.cut);
+    return rt::call_goal(m, r, 0, args, cont, r.cut);
   }
 }
 
@@ -668,8 +672,25 @@ void check_tail_loop_yields_to_debugger_boxes() {
   };
   impl.debug.console = std::move(console);
 
+  const auto saved_stress = impl.gc_stress;
+  const auto saved_trigger = impl.gc_trigger;
+  impl.gc_stress = 0;
+  impl.gc_trigger = impl.gc_threshold;
   g_dbg_tail_entries = 0;
-  const auto stop = machine->query("(trace, tl_len([a, b], [], N)).");
+  const auto ok_loop = machine->query("(tl_len([a, b], [], N), N == [x, x]).");
+  check(ok_loop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, ok_loop) == "N = [x,x]",
+        "untraced tl_len with true continuation succeeds");
+  check(g_dbg_tail_entries == 1, "untraced tl_len stays in self-tail loop (entries == 1)");
+  g_dbg_tail_entries = 0;
+  const auto fail_loop = machine->query("(tl_len([a, b], [], N), N == [x]).");
+  check(fail_loop.kind == mosa::StopKind::Failure && g_dbg_tail_entries == 1,
+        "untraced tl_len keeps false continuation across self-tail loop");
+  impl.gc_stress = saved_stress;
+  impl.gc_trigger = saved_trigger;
+
+  ports.clear();
+  g_dbg_tail_entries = 0;
+  const auto stop = machine->query("(trace, tl_len([a, b], [], N), N == [x, x]).");
   check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "N = [x,x]",
         "traced tl_len succeeds with expected answer");
   check(g_dbg_tail_entries == 3, "tl_len exited tail loop on every recursive call under trace");
