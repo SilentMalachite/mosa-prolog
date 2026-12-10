@@ -580,6 +580,69 @@ void check_overflow_unit_icf_and_gc_compaction() {
   check(g_ov_icf_resumes == 4, "all 4 overflow ICF continuations ran natively");
 }
 
+std::size_t count_substring(std::string_view text, std::string_view needle) {
+  std::size_t count = 0;
+  for (std::size_t pos = 0; (pos = text.find(needle, pos)) != std::string_view::npos; pos += needle.size()) ++count;
+  return count;
+}
+
+constexpr std::string_view kDbgTailSrc = "tl_len([], A, A).\ntl_len([_|T], A, N) :- tl_len(T, [x|A], N).\n";
+constinit rt::UnitTag kDbgTailTag{};
+constexpr std::array<std::string_view, 2> kDbgTailAtoms{"[]", "x"};
+constexpr std::array<rt::NativeCallee, 1> kDbgTailCalls{rt::NativeCallee{"user", "tl_len", 3}};
+std::size_t g_dbg_tail_entries = 0;
+
+void tl_len_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  ++g_dbg_tail_entries;
+  for (;;) {
+    const Cell first = rt::deref(rt::arg(r, frame, 0));
+    if (first.raw() == rt::atom_cell(r.atoms[0]).raw()) {
+      if (!rt::unify(m, rt::arg(r, frame, 1), rt::arg(r, frame, 2))) return rt::fail(m);
+      return rt::proceed(m, rt::frame_cont(r, frame));
+    }
+    if (first.tag() != mosa::Tag::Lis) return rt::fail(m);
+    const Cell next_acc = rt::put_list(rt::alloc(m, 2), rt::atom_cell(r.atoms[1]), rt::arg(r, frame, 1));
+    const std::array<Cell, 3> args{rt::tail(first), next_acc, rt::arg(r, frame, 2)};
+    if (rt::can_tail_loop(m, r, &tl_len_3, 0)) {
+      rt::set_reg_arg(r, 0, args[0]);
+      rt::set_reg_arg(r, 1, args[1]);
+      rt::set_reg_arg(r, 2, args[2]);
+      frame = rt::kRegFrame;
+      continue;
+    }
+    return rt::call_goal(m, r, 0, args, rt::frame_cont(r, frame), r.cut);
+  }
+}
+
+// テスト 9 (PB-I01): 自己末尾ループがデバッガ有効時に can_tail_loop から脱出した後、
+// rt::call_goal が native_next 短絡をせずに再帰各段の 4 ポート箱を開くことを検証。
+void check_tail_loop_yields_to_debugger_boxes() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kDbgTailSrc, "tl_len", 3, &tl_len_3)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"dbg_tail", kDbgTailSrc, &kDbgTailTag, entries, kDbgTailAtoms, kDbgTailCalls}),
+        "install dbg_tail unit");
+  auto& impl = mosa::engine_impl(*machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  std::string ports;
+  mosa::DebugConsole console;
+  console.write = [&ports](std::string_view text) { ports += text; };
+  console.read_line = [](std::string& line) {
+    line = "c\n";
+    return true;
+  };
+  impl.debug.console = std::move(console);
+
+  g_dbg_tail_entries = 0;
+  const auto stop = machine->query("(trace, tl_len([a, b], [], N)).");
+  check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "N = [x,x]",
+        "traced tl_len succeeds with expected answer");
+  check(g_dbg_tail_entries == 3, "tl_len exited tail loop on every recursive call under trace");
+  check(count_substring(ports, "tl_len(") >= 6 && ports.find("tl_len([b]") != std::string::npos &&
+            ports.find("tl_len([]") != std::string::npos,
+        "traced tl_len emits Call/Exit boxes for every recursive step: " + ports);
+}
+
 }  // namespace
 
 int main() {
@@ -591,5 +654,6 @@ int main() {
   check_failed_bundled_load_detaches_erased_preds();
   check_failed_install_unit_and_reg_frame_cut();
   check_overflow_unit_icf_and_gc_compaction();
+  check_tail_loop_yields_to_debugger_boxes();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

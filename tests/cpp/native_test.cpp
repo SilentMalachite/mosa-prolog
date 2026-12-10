@@ -494,6 +494,108 @@ void lazy_merge_and_detach(const std::filesystem::path& dir) {
         "reconsulted definition active on next query");
 }
 
+// デバッガ有効時（PB-I01）の 4 ポート箱検査に使うコンソール接続補助。
+void attach_creep_console(Machine& machine, std::string& out) {
+  auto& impl = mosa::engine_impl(machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  mosa::DebugConsole console;
+  console.write = [&out](std::string_view text) { out += text; };
+  console.read_line = [](std::string& line) {
+    line = "c\n";
+    return true;
+  };
+  impl.debug.console = std::move(console);
+}
+
+constinit mosa::rt::UnitTag kDbgLibTag{};
+std::size_t g_dbg_lib_hits = 0;
+constexpr std::string_view kDbgLibSrc = ":- module(dbg_lib_x, [dl_top/1]).\ndl_top(X) :- dl_inner(X).\ndl_inner(ok).\n";
+constexpr std::array<std::string_view, 1> kDbgLibAtoms{"ok"};
+constexpr std::array<mosa::rt::NativeCallee, 1> kDbgLibCalls{mosa::rt::NativeCallee{"dbg_lib_x", "dl_inner", 1}};
+
+void dl_inner_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_dbg_lib_hits;
+  if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::atom_cell(r.atoms[0]))) return mosa::rt::fail(m);
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+void dl_top_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_dbg_lib_hits;
+  const std::array<mosa::Cell, 1> args{mosa::rt::arg(r, frame, 0)};
+  mosa::rt::call_goal(m, r, 0, args, mosa::rt::frame_cont(r, frame), r.cut);
+}
+
+void check_bundled_library_hides_internal_ports() {
+  auto scratch = Machine::create();
+  check(scratch->load_program(kDbgLibSrc).ok, "scratch load dbg_lib_x");
+  auto& s_impl = mosa::engine_impl(*scratch);
+  const auto mod = s_impl.atoms.intern("dbg_lib_x");
+  const auto* top = mosa::find_pred(s_impl, mosa::PredKey{mod, s_impl.atoms.intern("dl_top"), 1});
+  const auto* inner = mosa::find_pred(s_impl, mosa::PredKey{mod, s_impl.atoms.intern("dl_inner"), 1});
+  check(top != nullptr && inner != nullptr, "dbg_lib_x preds found");
+  static const std::array<NativeEntry, 2> kEntries{
+      NativeEntry{"dbg_lib_x", "dl_top", 1, mosa::clause_fingerprint(s_impl.atoms, *top), &dl_top_1},
+      NativeEntry{"dbg_lib_x", "dl_inner", 1, mosa::clause_fingerprint(s_impl.atoms, *inner), &dl_inner_1}};
+  mosa::rt::bundle_library("dbg_lib_x", mosa::rt::NativeUnit{"library(dbg_lib_x)", kDbgLibSrc, &kDbgLibTag, kEntries,
+                                                             kDbgLibAtoms, kDbgLibCalls});
+  auto native = Machine::create();
+  auto interp = Machine::create();
+  check(native->load_program(":- use_module(library(dbg_lib_x)).\n").ok, "native use dbg_lib_x");
+  check(interp->load_program(kDbgLibSrc).ok, "interp load dbg_lib_x");
+  auto& i_impl = mosa::engine_impl(*interp);
+  if (auto* lib_mod = mosa::find_module(i_impl, i_impl.atoms.intern("dbg_lib_x"))) lib_mod->library = true;
+  check(interp->load_program(":- use_module(dbg_lib_x).\n").ok ||
+            interp->query("dbg_lib_x:dl_top(ok).").kind == mosa::StopKind::Success,
+        "interp dbg_lib_x ready");
+  std::string n_out, i_out;
+  attach_creep_console(*native, n_out);
+  attach_creep_console(*interp, i_out);
+  g_dbg_lib_hits = 0;
+  check(answers(*native, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "native dbg_lib_x answer");
+  check(answers(*interp, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "interp dbg_lib_x answer");
+  check(g_dbg_lib_hits == 2, "dbg_lib_x top and inner ran natively");
+  check(n_out == i_out && n_out.find("dl_top(") != std::string::npos && n_out.find("dl_inner") == std::string::npos,
+        "bundled library hides internal native call ports: " + n_out);
+}
+
+// PB-I01: デバッガ有効時の rt::call_goal が native_next で open_box を素通りしないこと。
+void check_native_debugger_boxes() {
+  auto native = native_list_machine();
+  auto interp = interp_machine(native_units::kListSource);
+  std::string n_out, i_out;
+  attach_creep_console(*native, n_out);
+  attach_creep_console(*interp, i_out);
+
+  hits() = {};
+  check(answers(*native, "(trace, nrev([a, b], R)).") == "R = [b,a].", "creep nrev native answer");
+  check(answers(*interp, "(trace, nrev([a, b], R)).") == "R = [b,a].", "creep nrev interp answer");
+  check(n_out == i_out && !n_out.empty() && n_out.find("nrev([b]") != std::string::npos &&
+            n_out.find("app(") != std::string::npos,
+        "creep native_out == interp_out with inner nrev/app ports");
+  check(hits().nrev == 5 && hits().app == 3, "creep nrev and app ran natively");
+
+  n_out.clear();
+  i_out.clear();
+  hits() = {};
+  check(answers(*native, "(nodebug, spy(app/3), debug, nrev([a, b], R)).") == "R = [b,a].", "spy leap native answer");
+  check(answers(*interp, "(nodebug, spy(app/3), debug, nrev([a, b], R)).") == "R = [b,a].", "spy leap interp answer");
+  check(n_out == i_out && !n_out.empty() && n_out.find("app(") != std::string::npos &&
+            n_out.find("nrev(") == std::string::npos,
+        "spy leap opens app/3 boxes only and matches interpreter");
+  check(hits().nrev == 5 && hits().app == 3, "spy leap nrev and app ran natively");
+
+  n_out.clear();
+  i_out.clear();
+  check(answers(*native, "(trace, app(X, Y, [a]), X = [b]).") == "false", "trace redo/fail native false");
+  check(answers(*interp, "(trace, app(X, Y, [a]), X = [b]).") == "false", "trace redo/fail interp false");
+  check(n_out == i_out && n_out.find("Redo:") != std::string::npos && n_out.find("Fail:") != std::string::npos,
+        "trace redo/fail ports match interpreter");
+
+  check_bundled_library_hides_internal_ports();
+}
+
 int main() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -514,5 +616,6 @@ int main() {
   check_bundled_library();
   dispatch_lookup_multi_machine();
   lazy_merge_and_detach(dir);
+  check_native_debugger_boxes();
   return mosa_test::failures() == 0 ? 0 : 1;
 }
