@@ -180,12 +180,19 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
 }
 
 [[nodiscard]] inline Cell arg(const Regs& regs, std::uint64_t frame, std::size_t index) {
-  if (frame == kRegFrame) return regs.reg_args[index];
+  if (frame == kRegFrame) {
+    assert(index < kMaxRegArgs);
+    return regs.reg_args[index];
+  }
+  assert(frame != ~std::uint64_t{0});
   return Cell{regs.words[frame + kFrameHead + index]};
 }
-inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.reg_args[index] = value; }
+inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
+  assert(index < kMaxRegArgs);
+  regs.reg_args[index] = value;
+}
 [[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
-  assert(frame != kRegFrame);
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
   return Cell{regs.words[frame + kNativeVars + index]};
 }
 // Ctrl::Native 再開枠（語 0 == 0）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
@@ -195,17 +202,19 @@ inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) { regs.
 }
 // ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
 [[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) {
-  assert(frame != kRegFrame);
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0});
   return regs.words[frame + 3];
 }
 [[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_cont;
+  assert(frame != ~std::uint64_t{0});
   return regs.words[frame + 3];
 }
 inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont = cont; }
 // 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
 [[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_module;
+  assert(frame != ~std::uint64_t{0});
   return goal_word_module(regs.words[frame + 1]);
 }
 

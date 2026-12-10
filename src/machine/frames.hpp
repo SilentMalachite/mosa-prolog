@@ -79,7 +79,8 @@ enum class Pick {
   PredGen,
   // ストリームの性質は節ではない。やり直しを節の番号に載せない。
   StreamGen,
-  // 生成関数の節の候補。candidates は節の番号ではなく状態なので、pred_* を入れず節の走査に数えさせない。
+  // 生成関数の節の候補。選択点作成時に定義先 PredKey を pred_* へ刻印し、detach_native（hold_alternatives）前は
+  // cursor == kNoClause かつ scan_log 未登録であることで節の走査から除外する。
   Native,
   // 動いている findall・bagof・setof（ADR 0013）。ここへ戻ればゴールの解は尽きたので、答えを束ねる。
   Collect,
