@@ -12,6 +12,7 @@
 #include "mosa/path_text.hpp"
 #include "mosa/writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -331,7 +332,7 @@ void check_bundled_library() {
   const auto module = scratch_impl.atoms.intern("bundled_x");
   const auto* bx = mosa::find_pred(scratch_impl, mosa::PredKey{module, scratch_impl.atoms.intern("bx"), 1});
   check(bx != nullptr, "bx/1 in bundled_x");
-  const std::vector<NativeEntry> entries{
+  static const std::array<NativeEntry, 2> entries{
       NativeEntry{"bundled_x", "bx", 1, bx == nullptr ? 0 : mosa::clause_fingerprint(scratch_impl.atoms, *bx),
                   &native_units::same_1},
       NativeEntry{"bundled_x", "by", 1, 0x1234, &native_units::same_1}};
@@ -596,6 +597,81 @@ void check_native_debugger_boxes() {
   check_bundled_library_hides_internal_ports();
 }
 
+constinit mosa::rt::UnitTag kEphTag{};
+std::size_t g_eph_hits = 0;
+
+void eph_leaf_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_eph_hits;
+  if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::atom_cell(r.atoms[0]))) return mosa::rt::fail(m);
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+void eph_top_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_eph_hits;
+  const std::array<mosa::Cell, 1> args{mosa::rt::arg(r, frame, 0)};
+  mosa::rt::call_goal(m, r, 0, args, mosa::rt::frame_cont(r, frame), r.cut);
+}
+
+void register_ephemeral_bundle() {
+  std::string mod_name = "ephemeral_uaf_mod_long_heap_name";
+  std::string unit_name = "library(ephemeral_uaf_lib_long_name)";
+  std::string pred_top = "eph_top_long_pred_name";
+  std::string pred_leaf = "eph_leaf_long_pred_name";
+  std::string atom_ok = "eph_ok_long_atom_value";
+  std::string source = ":- module(" + mod_name + ", [" + pred_top + "/1]).\n" + pred_top + "(X) :- " + pred_leaf +
+                       "(X).\n" + pred_leaf + "(" + atom_ok + ").\n";
+  auto scratch = Machine::create();
+  check(scratch->load_program(source).ok, "scratch load ephemeral bundle");
+  auto& s_impl = mosa::engine_impl(*scratch);
+  const auto mod_id = s_impl.atoms.intern(mod_name);
+  const auto* top = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern(pred_top), 1});
+  const auto* leaf = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern(pred_leaf), 1});
+  check(top != nullptr && leaf != nullptr, "ephemeral bundle preds found");
+  std::vector<NativeEntry> entries{
+      NativeEntry{mod_name, pred_top, 1, mosa::clause_fingerprint(s_impl.atoms, *top), &eph_top_1},
+      NativeEntry{mod_name, pred_leaf, 1, mosa::clause_fingerprint(s_impl.atoms, *leaf), &eph_leaf_1}};
+  std::vector<std::string_view> atoms{atom_ok};
+  std::vector<mosa::rt::NativeCallee> calls{mosa::rt::NativeCallee{mod_name, pred_leaf, 1}};
+  std::vector<std::uint32_t> states{mosa::rt::state_of(1, 0)};
+  std::vector<mosa::rt::DispatchSpec> specs{
+      mosa::rt::DispatchSpec{mosa::rt::DispatchKind::Atom, 0, 0, 0, states}};
+  std::vector<std::span<const mosa::rt::DispatchSpec>> dispatches{specs};
+  const mosa::rt::NativeUnit unit{unit_name, source, &kEphTag, entries, atoms, calls, dispatches};
+  mosa::rt::bundle_library("ephemeral_uaf_lib", unit);
+  // 登録直後にローカル文字列と配列を別内容で上書きし、関数終了で解放する。
+  mod_name.assign(mod_name.size(), 'z');
+  unit_name.assign(unit_name.size(), 'z');
+  pred_top.assign(pred_top.size(), 'z');
+  pred_leaf.assign(pred_leaf.size(), 'z');
+  atom_ok.assign(atom_ok.size(), 'z');
+  source.assign(source.size(), 'z');
+  std::fill(states.begin(), states.end(), 0xDEADBEEFU);
+  entries.clear();
+  atoms.clear();
+  calls.clear();
+  specs.clear();
+  dispatches.clear();
+}
+
+// PB-I03: bundle_library に一時ベクタ・一時文字列で登録した単位がスコープ外でも UAF なく使えること。
+void check_ephemeral_bundled_library_lifetime() {
+  register_ephemeral_bundle();
+  auto machine = Machine::create();
+  check(machine->load_program(":- use_module(library(ephemeral_uaf_lib)).\n").ok, "load ephemeral_uaf_lib");
+  g_eph_hits = 0;
+  const auto stop = machine->query("eph_top_long_pred_name(X).");
+  check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "X = eph_ok_long_atom_value",
+        "ephemeral bundled predicate returns expected answer");
+  check(g_eph_hits == 2, "ephemeral bundled top and leaf ran natively");
+  auto& impl = mosa::engine_impl(*machine);
+  const mosa::rt::Regs regs = mosa::rt::regs(impl, kEphTag);
+  const auto matched = mosa::rt::lookup_dispatch(impl, regs, 0, impl.heap.atom(impl.atoms.intern("eph_ok_long_atom_value")));
+  check(matched.size() == 1 && matched.front() == mosa::rt::state_of(1, 0),
+        "ephemeral bundled dispatch table survives source buffer destruction");
+}
+
 int main() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -617,5 +693,6 @@ int main() {
   dispatch_lookup_multi_machine();
   lazy_merge_and_detach(dir);
   check_native_debugger_boxes();
+  check_ephemeral_bundled_library_lifetime();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

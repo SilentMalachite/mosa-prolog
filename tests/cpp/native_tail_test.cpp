@@ -396,7 +396,7 @@ void check_failed_bundled_load_detaches_erased_preds() {
   const auto* ghost_pred = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern("rb_ghost"), 1});
   const auto* user_ghost = mosa::find_pred(s_impl, mosa::PredKey{s_impl.user_module, s_impl.atoms.intern("rb_user_ghost"), 1});
   check(ghost_pred != nullptr && user_ghost != nullptr, "rb_ghost/1 and user:rb_user_ghost/1 found in scratch");
-  const std::vector<rt::NativeEntry> lib_entries{
+  static const std::array<rt::NativeEntry, 2> lib_entries{
       rt::NativeEntry{"rb_ghost_mod", "rb_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *ghost_pred), &rb_ghost_proc},
       rt::NativeEntry{"user", "rb_user_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *user_ghost), &rb_ghost_proc}};
   rt::bundle_library("rb_ghost_lib", rt::NativeUnit{"library(rb_ghost_lib)", kRbLibSrc, &kRbLibTag, lib_entries, kRbLibAtoms, {}});

@@ -310,7 +310,8 @@ void start(Machine& machine, int argc, char** argv);  // コンソールを UTF-
 void embed(Machine& machine, std::string_view path, std::string_view source);  // include/1 などがファイルより先に引く
 // 同梱ライブラリ（計画 Task 10）。use_module(library(Name)) は SPEC 第5節の探索（$MOSA_LIB、実行ファイルの横の lib/）
 // より先にこの一覧を引く。一覧はプロセスで 1 つで、文面のために作る新しいマシンも同じカタログを読む。
-// unit は mosac が lib/Name.pl から出した単位で、unit.source がその原文。原文だけなら IR のまま動く。
+// unit は mosac が lib/Name.pl から出した単位で、原文とメタデータ表（name/entries/atoms/calls/dispatches と全文字列）は
+// プロセス一覧側へ所有コピーされる（UnitTag のみ呼び出し元の識別子番地を保持する）。原文だけなら IR のまま動く。
 void bundle_library(std::string_view name, std::string_view source);
 void bundle_library(std::string_view name, const NativeUnit& unit);
 [[nodiscard]] int finish(Machine& machine, bool loaded);  // 読めなければ診断を出して 1。main は Task 2 の終了コード
