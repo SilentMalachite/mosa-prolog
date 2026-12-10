@@ -12,6 +12,7 @@
 #include "mosa/path_text.hpp"
 #include "mosa/writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -331,7 +332,7 @@ void check_bundled_library() {
   const auto module = scratch_impl.atoms.intern("bundled_x");
   const auto* bx = mosa::find_pred(scratch_impl, mosa::PredKey{module, scratch_impl.atoms.intern("bx"), 1});
   check(bx != nullptr, "bx/1 in bundled_x");
-  const std::vector<NativeEntry> entries{
+  static const std::array<NativeEntry, 2> entries{
       NativeEntry{"bundled_x", "bx", 1, bx == nullptr ? 0 : mosa::clause_fingerprint(scratch_impl.atoms, *bx),
                   &native_units::same_1},
       NativeEntry{"bundled_x", "by", 1, 0x1234, &native_units::same_1}};
@@ -432,14 +433,13 @@ void dispatch_lookup_multi_machine() {
 constinit mosa::rt::UnitTag kMergeTag{};
 std::size_t g_merge_hits = 0;
 
-void merge_p_2(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void merge_p_2(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   ++g_merge_hits;
-  const mosa::rt::Regs r = mosa::rt::regs(m, kMergeTag);
   static constexpr std::array<std::uint32_t, 2> kKeyed{mosa::rt::state_of(1, 0), mosa::rt::state_of(3, 0)};
   static constexpr std::array<std::uint32_t, 2> kOther{mosa::rt::state_of(2, 0), mosa::rt::state_of(4, 0)};
   switch (state) {
     case mosa::rt::kCall:
-      mosa::rt::push_alternative(m, r, frame, &merge_p_2, kKeyed, kOther);
+      static_cast<void>(mosa::rt::push_alternative(m, r, frame, &merge_p_2, kKeyed, kOther));
       return mosa::rt::fail(m);
     case mosa::rt::state_of(1, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 1);
     case mosa::rt::state_of(2, 0): return mosa::rt::interpret_clause(m, r, 0, frame, 2);
@@ -495,6 +495,234 @@ void lazy_merge_and_detach(const std::filesystem::path& dir) {
         "reconsulted definition active on next query");
 }
 
+// デバッガ有効時（PB-I01）の 4 ポート箱検査に使うコンソール接続補助。
+void attach_creep_console(Machine& machine, std::string& out) {
+  auto& impl = mosa::engine_impl(machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  mosa::DebugConsole console;
+  console.write = [&out](std::string_view text) { out += text; };
+  console.read_line = [](std::string& line) {
+    line = "c\n";
+    return true;
+  };
+  impl.debug.console = std::move(console);
+}
+
+constinit mosa::rt::UnitTag kDbgLibTag{};
+std::size_t g_dbg_lib_hits = 0;
+constexpr std::string_view kDbgLibSrc = ":- module(dbg_lib_x, [dl_top/1]).\ndl_top(X) :- dl_inner(X).\ndl_inner(ok).\n";
+constexpr std::array<std::string_view, 1> kDbgLibAtoms{"ok"};
+constexpr std::array<mosa::rt::NativeCallee, 1> kDbgLibCalls{mosa::rt::NativeCallee{"dbg_lib_x", "dl_inner", 1}};
+
+void dl_inner_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_dbg_lib_hits;
+  if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::atom_cell(r.atoms[0]))) return mosa::rt::fail(m);
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+void dl_top_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_dbg_lib_hits;
+  const std::array<mosa::Cell, 1> args{mosa::rt::arg(r, frame, 0)};
+  mosa::rt::call_goal(m, r, 0, args, mosa::rt::frame_cont(r, frame), r.cut);
+}
+
+void check_bundled_library_hides_internal_ports() {
+  auto scratch = Machine::create();
+  check(scratch->load_program(kDbgLibSrc).ok, "scratch load dbg_lib_x");
+  auto& s_impl = mosa::engine_impl(*scratch);
+  const auto mod = s_impl.atoms.intern("dbg_lib_x");
+  const auto* top = mosa::find_pred(s_impl, mosa::PredKey{mod, s_impl.atoms.intern("dl_top"), 1});
+  const auto* inner = mosa::find_pred(s_impl, mosa::PredKey{mod, s_impl.atoms.intern("dl_inner"), 1});
+  check(top != nullptr && inner != nullptr, "dbg_lib_x preds found");
+  static const std::array<NativeEntry, 2> kEntries{
+      NativeEntry{"dbg_lib_x", "dl_top", 1, mosa::clause_fingerprint(s_impl.atoms, *top), &dl_top_1},
+      NativeEntry{"dbg_lib_x", "dl_inner", 1, mosa::clause_fingerprint(s_impl.atoms, *inner), &dl_inner_1}};
+  mosa::rt::bundle_library("dbg_lib_x", mosa::rt::NativeUnit{"library(dbg_lib_x)", kDbgLibSrc, &kDbgLibTag, kEntries,
+                                                             kDbgLibAtoms, kDbgLibCalls});
+  auto native = Machine::create();
+  auto interp = Machine::create();
+  check(native->load_program(":- use_module(library(dbg_lib_x)).\n").ok, "native use dbg_lib_x");
+  check(interp->load_program(kDbgLibSrc).ok, "interp load dbg_lib_x");
+  auto& i_impl = mosa::engine_impl(*interp);
+  if (auto* lib_mod = mosa::find_module(i_impl, i_impl.atoms.intern("dbg_lib_x"))) lib_mod->library = true;
+  check(interp->load_program(":- use_module(dbg_lib_x).\n").ok ||
+            interp->query("dbg_lib_x:dl_top(ok).").kind == mosa::StopKind::Success,
+        "interp dbg_lib_x ready");
+  std::string n_out, i_out;
+  attach_creep_console(*native, n_out);
+  attach_creep_console(*interp, i_out);
+  g_dbg_lib_hits = 0;
+  check(answers(*native, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "native dbg_lib_x answer");
+  check(answers(*interp, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "interp dbg_lib_x answer");
+  check(g_dbg_lib_hits == 2, "dbg_lib_x top and inner ran natively");
+  check(n_out == i_out && n_out.find("dl_top(") != std::string::npos && n_out.find("dl_inner") == std::string::npos,
+        "bundled library hides internal native call ports: " + n_out);
+}
+
+// PB-I01: デバッガ有効時の rt::call_goal が native_next で open_box を素通りしないこと。
+void check_native_debugger_boxes() {
+  auto native = native_list_machine();
+  auto interp = interp_machine(native_units::kListSource);
+  std::string n_out, i_out;
+  attach_creep_console(*native, n_out);
+  attach_creep_console(*interp, i_out);
+
+  hits() = {};
+  check(answers(*native, "(trace, nrev([a, b], R)).") == "R = [b,a].", "creep nrev native answer");
+  check(answers(*interp, "(trace, nrev([a, b], R)).") == "R = [b,a].", "creep nrev interp answer");
+  check(n_out == i_out && !n_out.empty() && n_out.find("nrev([b]") != std::string::npos &&
+            n_out.find("app(") != std::string::npos,
+        "creep native_out == interp_out with inner nrev/app ports");
+  check(hits().nrev == 5 && hits().app == 3, "creep nrev and app ran natively");
+
+  n_out.clear();
+  i_out.clear();
+  hits() = {};
+  check(answers(*native, "(nodebug, spy(app/3), debug, nrev([a, b], R)).") == "R = [b,a].", "spy leap native answer");
+  check(answers(*interp, "(nodebug, spy(app/3), debug, nrev([a, b], R)).") == "R = [b,a].", "spy leap interp answer");
+  check(n_out == i_out && !n_out.empty() && n_out.find("app(") != std::string::npos &&
+            n_out.find("nrev(") == std::string::npos,
+        "spy leap opens app/3 boxes only and matches interpreter");
+  check(hits().nrev == 5 && hits().app == 3, "spy leap nrev and app ran natively");
+
+  n_out.clear();
+  i_out.clear();
+  check(answers(*native, "(trace, app(X, Y, [a]), X = [b]).") == "false", "trace redo/fail native false");
+  check(answers(*interp, "(trace, app(X, Y, [a]), X = [b]).") == "false", "trace redo/fail interp false");
+  check(n_out == i_out && n_out.find("Redo:") != std::string::npos && n_out.find("Fail:") != std::string::npos,
+        "trace redo/fail ports match interpreter");
+
+  check_bundled_library_hides_internal_ports();
+}
+
+constinit mosa::rt::UnitTag kEphTag{};
+std::size_t g_eph_hits = 0;
+
+void eph_leaf_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_eph_hits;
+  if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::atom_cell(r.atoms[0]))) return mosa::rt::fail(m);
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+void eph_top_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_eph_hits;
+  const std::array<mosa::Cell, 1> args{mosa::rt::arg(r, frame, 0)};
+  mosa::rt::call_goal(m, r, 0, args, mosa::rt::frame_cont(r, frame), r.cut);
+}
+
+void register_ephemeral_bundle() {
+  std::string mod_name = "ephemeral_uaf_mod_long_heap_name";
+  std::string unit_name = "library(ephemeral_uaf_lib_long_name)";
+  std::string pred_top = "eph_top_long_pred_name";
+  std::string pred_leaf = "eph_leaf_long_pred_name";
+  std::string atom_ok = "eph_ok_long_atom_value";
+  std::string source = ":- module(" + mod_name + ", [" + pred_top + "/1]).\n" + pred_top + "(X) :- " + pred_leaf +
+                       "(X).\n" + pred_leaf + "(" + atom_ok + ").\n";
+  auto scratch = Machine::create();
+  check(scratch->load_program(source).ok, "scratch load ephemeral bundle");
+  auto& s_impl = mosa::engine_impl(*scratch);
+  const auto mod_id = s_impl.atoms.intern(mod_name);
+  const auto* top = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern(pred_top), 1});
+  const auto* leaf = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern(pred_leaf), 1});
+  check(top != nullptr && leaf != nullptr, "ephemeral bundle preds found");
+  std::vector<NativeEntry> entries{
+      NativeEntry{mod_name, pred_top, 1, mosa::clause_fingerprint(s_impl.atoms, *top), &eph_top_1},
+      NativeEntry{mod_name, pred_leaf, 1, mosa::clause_fingerprint(s_impl.atoms, *leaf), &eph_leaf_1}};
+  std::vector<std::string_view> atoms{atom_ok};
+  std::vector<mosa::rt::NativeCallee> calls{mosa::rt::NativeCallee{mod_name, pred_leaf, 1}};
+  std::vector<std::uint32_t> states{mosa::rt::state_of(1, 0)};
+  std::vector<mosa::rt::DispatchSpec> specs{
+      mosa::rt::DispatchSpec{mosa::rt::DispatchKind::Atom, 0, 0, 0, states}};
+  std::vector<std::span<const mosa::rt::DispatchSpec>> dispatches{specs};
+  const mosa::rt::NativeUnit unit{unit_name, source, &kEphTag, entries, atoms, calls, dispatches};
+  mosa::rt::bundle_library("ephemeral_uaf_lib", unit);
+  // 登録直後にローカル文字列と配列を別内容で上書きし、関数終了で解放する。
+  mod_name.assign(mod_name.size(), 'z');
+  unit_name.assign(unit_name.size(), 'z');
+  pred_top.assign(pred_top.size(), 'z');
+  pred_leaf.assign(pred_leaf.size(), 'z');
+  atom_ok.assign(atom_ok.size(), 'z');
+  source.assign(source.size(), 'z');
+  std::fill(states.begin(), states.end(), 0xDEADBEEFU);
+  entries.clear();
+  atoms.clear();
+  calls.clear();
+  specs.clear();
+  dispatches.clear();
+}
+
+// PB-I03: bundle_library に一時ベクタ・一時文字列で登録した単位がスコープ外でも UAF なく使えること。
+void check_ephemeral_bundled_library_lifetime() {
+  register_ephemeral_bundle();
+  auto machine = Machine::create();
+  check(machine->load_program(":- use_module(library(ephemeral_uaf_lib)).\n").ok, "load ephemeral_uaf_lib");
+  g_eph_hits = 0;
+  const auto stop = machine->query("eph_top_long_pred_name(X).");
+  check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "X = eph_ok_long_atom_value",
+        "ephemeral bundled predicate returns expected answer");
+  check(g_eph_hits == 2, "ephemeral bundled top and leaf ran natively");
+  auto& impl = mosa::engine_impl(*machine);
+  const mosa::rt::Regs regs = mosa::rt::regs(impl, kEphTag);
+  const auto matched = mosa::rt::lookup_dispatch(impl, regs, 0, impl.heap.atom(impl.atoms.intern("eph_ok_long_atom_value")));
+  check(matched.size() == 1 && matched.front() == mosa::rt::state_of(1, 0),
+        "ephemeral bundled dispatch table survives source buffer destruction");
+}
+
+constinit mosa::rt::UnitTag kCleanupTag{};
+std::size_t g_spurious_reg_call = 0;
+constexpr std::string_view kCleanupSrc =
+    ":- dynamic(cc_done/0).\ncc_spurious.\n"
+    "cc_open(X) :- setup_call_cleanup(true, (X = 1 ; X = 2), assertz(cc_done)).\n";
+constexpr std::array<mosa::rt::NativeCallee, 1> kCleanupCalls{mosa::rt::NativeCallee{"user", "cc_spurious", 0}};
+
+void cc_spurious_0(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != mosa::rt::kCall) return mosa::rt::fail(m);
+  ++g_spurious_reg_call;
+  mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+}
+
+// PB-m01: close_cleanups / run_abort_cleanups が未消費の kRegFrame 予約を清掃し、drop_run が native_pred を戻すこと。
+void check_cleanup_and_drop_run_clear_native_state() {
+  const std::vector<NativeEntry> entries{entry_of(kCleanupSrc, "cc_spurious", 0, &cc_spurious_0)};
+  auto machine = Machine::create();
+  check(mosa::rt::install_unit(*machine, mosa::rt::NativeUnit{"cc_unit", kCleanupSrc, &kCleanupTag, entries, {},
+                                                              kCleanupCalls}),
+        "install cleanup unit");
+  auto& impl = mosa::engine_impl(*machine);
+  const mosa::rt::Regs regs = mosa::rt::regs(impl, kCleanupTag);
+
+  g_spurious_reg_call = 0;
+  check(machine->query("cc_spurious.").kind == mosa::StopKind::Success && g_spurious_reg_call == 1,
+        "cc_spurious ran natively");
+  check(impl.native_pred.name != 0, "native_pred populated after native call");
+  mosa::drop_run(impl);
+  check(impl.native_pred.module == 0 && impl.native_pred.name == 0 && impl.native_pred.arity == 0,
+        "drop_run clears native_pred");
+
+  g_spurious_reg_call = 0;
+  const auto open1 = machine->query("cc_open(X).");
+  check(open1.kind == mosa::StopKind::Success && open1.more, "cc_open leaves CallCleanup choice point");
+  mosa::rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  check(impl.native_reg_active && impl.ip == mosa::rt::kRegFrame, "staged kRegFrame before close_cleanups");
+  check(machine->query("cc_done.").kind == mosa::StopKind::Success && g_spurious_reg_call == 0,
+        "close_cleanups runs cleanup without executing discarded staged kRegFrame");
+
+  check(machine->query("retractall(cc_done).").kind == mosa::StopKind::Success, "clear cc_done");
+  const auto open2 = machine->query("cc_open(X).");
+  check(open2.kind == mosa::StopKind::Success && open2.more, "cc_open leaves CallCleanup before abort");
+  mosa::rt::call_goal(impl, regs, 0, {}, mosa::kNoFrame, 0);
+  impl.abort_now = true;
+  const auto aborted = mosa::run_loop(impl);
+  check(aborted.kind == mosa::StopKind::Abort && !impl.native_reg_active && impl.native_next == nullptr &&
+            impl.ip == mosa::kNoFrame && g_spurious_reg_call == 0,
+        "abort cleanup leaves no active native register state or spurious execution");
+  check(machine->query("cc_done.").kind == mosa::StopKind::Success, "abort cleanup executed assertz(cc_done)");
+}
+
 int main() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -515,5 +743,8 @@ int main() {
   check_bundled_library();
   dispatch_lookup_multi_machine();
   lazy_merge_and_detach(dir);
+  check_native_debugger_boxes();
+  check_ephemeral_bundled_library_lifetime();
+  check_cleanup_and_drop_run_clear_native_state();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

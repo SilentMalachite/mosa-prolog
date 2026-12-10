@@ -111,6 +111,10 @@ void GcVisitor::entry(Entry& entry) {
 
 void visit_roots(Impl& machine, GcVisitor& visitor) {
   visitor.frame(machine.ip);
+  if (machine.native_reg_active) {
+    for (std::uint16_t index = 0; index < machine.native_arity; ++index) visitor.cell(machine.native_args[index]);
+    visitor.frame(machine.native_cont);
+  }
   visitor.cell(machine.ball);
   for (Binding& binding : machine.bindings) visitor.cell(binding.variable);
   for (Entry& entry : machine.stack) visitor.entry(entry);

@@ -148,7 +148,7 @@ void run_aborted(Impl& machine, std::span<const PendingCleanup> cleanups) {
   }
   machine.ip = cont;
   // 例外のポートの a は巻き戻しの途中で戻る。印を残すと settle_cleanups が古い ball を投げ直す。
-  machine.native_next = nullptr;
+  clear_native_call(machine);
   machine.failed = false;
   machine.exception = false;
   // 後始末の中で trace を入れて打った a は、入れ子の run_abort_cleanups が残りの Entry を動かす。
@@ -199,10 +199,11 @@ void exit_cleanup(Impl& machine, std::size_t index, std::uint64_t cont) {
 }
 
 void settle_cleanups(Impl& machine) {
+  // 後始末のゴールが固定引数レジスタを上書きする前に、保留中のレジスタ枠をヒープへ退避する（ADR 0031）。
+  if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
+  clear_native_call(machine);
   std::vector<PendingCleanup> pending;
   pending.swap(machine.pending_cleanups);
-  // 前に置く枠は、call_goal が次の歩みに渡した生成関数の呼び先とは違う。呼び先は普通の引き当てに戻す。
-  machine.native_next = nullptr;
   std::uint64_t cont = machine.ip;
   if (machine.exception) {
     cont = frame_of(machine, structure(machine, "throw", std::array<Cell, 1>{machine.ball}), kNoFrame,
@@ -234,6 +235,8 @@ bool has_cleanup_entries(const Impl& machine, std::size_t floor) {
 Stop close_cleanups(Impl& machine, std::size_t floor) {
   if (!has_cleanup_entries(machine, floor)) return Stop{StopKind::Success, 0, {}, {}, false};
   trim_stack(machine, floor);
+  // 未消費の kRegFrame 予約を残したまま ip を kNoFrame に戻すと、run_loop 不変条件違反や誤 Spill 実行を招く。
+  clear_native_call(machine);
   machine.ip = kNoFrame;
   machine.failed = false;
   machine.exception = false;
@@ -286,6 +289,8 @@ void run_abort_cleanups(Impl& machine) {
   unwind_aborted(machine, floor);
   if (machine.halt_now) return;
   trim_stack(machine, floor);
+  // 後始末終了後に未消費のレジスタ呼び出し予約が残らないよう ip リセットと対で解除する。
+  clear_native_call(machine);
   machine.ip = kNoFrame;
 }
 

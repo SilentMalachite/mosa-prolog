@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -162,8 +163,13 @@ void step(Impl& machine) {
   // 生成関数どうしの呼び出し（ADR 0009）。枠は普通のゴール枠のまま、run_builtin と述語の引き当てを飛ばす。
   if (machine.native_next != nullptr) {
     const rt::NativeProc proc = machine.native_next;
-    machine.native_next = nullptr;
-    call_native(machine, proc, machine.ip);
+    const rt::UnitState* unit = machine.native_next_unit;
+    const PredKey pred = machine.native_next_pred;
+    const std::uint64_t frame = machine.ip;
+    // 呼び先メタデータと引数は残したまま、予約と native_reg_active だけを下ろす（Spill 境界が読めるようにするため）。
+    clear_native_call(machine);
+    if (frame == rt::kRegFrame) machine.ip = kNoFrame;
+    call_native(machine, proc, unit, pred, frame);
     return;
   }
   if (machine.heap.word_at(machine.ip) == 0) {
@@ -235,6 +241,7 @@ Impl& engine_impl(Machine& machine) { return *machine.impl_; }
 const Impl& engine_impl(const Machine& machine) { return *machine.impl_; }
 
 Goal read_goal(const Impl& machine, std::uint64_t at) {
+  assert(at != rt::kRegFrame && at != kNoFrame);
   Goal goal;
   goal.at = at;
   goal.name = static_cast<std::uint32_t>(machine.heap.word_at(at));
@@ -360,8 +367,12 @@ void launch(Impl& machine, GoalRef goal, std::uint64_t cont, std::size_t cut, co
 
 Stop run_loop(Impl& machine) {
   while (true) {
+    assert(machine.native_reg_active == (machine.ip == rt::kRegFrame));
     // 2 つの印は隣り合う。止まらない歩みでは、どちらも偽と見るだけで済ませる。
     if (machine.halt_now || machine.abort_now) {
+      // 停止出口でレジスタ呼び出し予約と kRegFrame を解除し、停止後の consult（park_exec）等で不要な Spill を防ぐ。
+      clear_native_call(machine);
+      if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
       // abort（ADR 0028）は問い合わせを止めるだけで、プロセスは続く。止める前にこの実行の後始末を動かす（改訂、持ち主の
       // 決定 A）。書き出しは halt だけにする。後始末の中の halt はプロセスを終えるので、下の halt の道へ進む。
       if (!machine.halt_now) run_abort_cleanups(machine);
@@ -377,6 +388,7 @@ Stop run_loop(Impl& machine) {
       if (!backtrack(machine)) {
         // 戻した水位より上の枠は空いた。ip を残すと、問い合わせの後の load_program の指示（run_parked）がそれを外の
         // 枠として退避し、GC が空いた番地の語を枠と読んで、指示のゴール枠の引数を捨てる（レビュー M28）。
+        clear_native_call(machine);
         machine.ip = kNoFrame;
         return Stop{StopKind::Failure, 0, {}, {}, false};
       }
@@ -446,7 +458,8 @@ void drop_run(Impl& machine) {
   machine.failed = false;
   machine.exception = false;
   machine.eval_abort = false;
-  machine.native_next = nullptr;
+  clear_native_call(machine);
+  machine.native_pred = PredKey{};
   machine.ip = kNoFrame;
   machine.bindings.clear();
   machine.pending_cleanups.clear();

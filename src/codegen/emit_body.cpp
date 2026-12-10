@@ -34,7 +34,7 @@ bool identifier_unit(char unit) {
 
 // fail や throw だけの状態は r や frame を読まないので、使わない引数は名前を伏せる（-Wunused-parameter を誤りにしてある）。
 std::string function_text(const std::string& name, const std::string& body) {
-  const std::string regs = uses_identifier(body, "r") ? "const rt::Regs& r" : "const rt::Regs& /*r*/";
+  const std::string regs = uses_identifier(body, "r") ? "rt::Regs& r" : "rt::Regs& /*r*/";
   const std::string frame = uses_identifier(body, "frame") ? "std::uint64_t frame" : "std::uint64_t /*frame*/";
   return "void " + name + "(Machine::Impl& m, " + regs + ", " + frame + ") {\n" + body + "}\n\n";
 }
@@ -57,7 +57,7 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   if (spec.fails) {
     fn.line("return rt::fail(m);");
   } else {
-    BodyEnv env{"rt::frame_cut(r, frame)", "rt::frame_cont(r, frame)"};
+    BodyEnv env{"rt::frame_cut(r, frame)", "rt::heap_cont(r, frame)", true};
     const std::size_t at = fn.out.size();
     if (spec.local_cut) {
       env.cut = fn.fresh("cut");
@@ -72,6 +72,40 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
   const std::string function = state_function(ctx, state);
   ctx.code.functions += function_text(function, fn.out);
   ctx.code.cases.emplace_back(rt::state_of(ctx.name.clause, state), "return " + function + "(m, r, frame);");
+}
+
+// 後続ゴールの無い位置（!trace、env.tail_cont が真で cont がヒープ上の有効な継続枠）における同一モジュール・
+// 同一述語の 16 引数以下の呼び出しか。継続は明示的に渡すので、節そのものの継続でなくても意味は call_goal と同じ。
+// 変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
+bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
+                       std::size_t arity) {
+  if (ctx.trace || !rest.empty() || !env.tail_cont) return false;
+  if (arity > rt::kMaxRegArgs || arity != ctx.predicate.arity) return false;
+  if (always_pushes_choice(ctx.predicate)) return false;
+  const IrTerm& goal = *ref.term;
+  if (goal.tag == IrTag::Var || ref.module != ctx.predicate.module) return false;
+  const std::string_view goal_name = goal.tag == IrTag::List ? std::string_view{"."} : ctx.machine.atoms.name(goal.atom);
+  return goal_name == ctx.machine.atoms.name(ctx.predicate.name);
+}
+
+// kRegFrame からの自己末尾再帰では引数の評価が native_args / native_cont を読みうるため、
+// can_tail_loop・set_reg_arg・set_reg_cont より先にすべて局所変数へ退避してから上書きする（ADR 0031）。
+void emit_self_tail_call(const ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& ref, std::string_view name,
+                         const std::vector<std::string>& parts, const BodyEnv& env) {
+  const std::string args = cell_list(emit, "g", parts);
+  const std::string cont = emit.fresh("cont");
+  emit.line("const std::uint64_t " + cont + " = " + env.cont + ";");
+  const std::size_t callee = emit.tables.call(ref.module, name, static_cast<std::uint16_t>(parts.size()));
+  emit.line("if (rt::can_tail_loop(m, r, &" + ctx.name.proc + ", " + std::to_string(callee) + ")) {");
+  emit.depth += 1;
+  for (std::size_t index = 0; index < parts.size(); ++index) {
+    emit.line("rt::set_reg_arg(r, " + std::to_string(index) + ", " + args + "[" + std::to_string(index) + "]);");
+  }
+  emit.line("rt::set_reg_cont(r, " + cont + ");");
+  emit.line("return;");
+  emit.depth -= 1;
+  emit.line("}");
+  emit.line("rt::call_goal(m, r, " + std::to_string(callee) + ", " + args + ", " + cont + ", " + env.cut + ");");
 }
 
 // ゴールを呼ぶ。続きがあれば次の状態の継続枠を作り、無ければ今の継続へ直に返す。
@@ -90,6 +124,11 @@ void emit_call(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& ref, std::span<c
     if (goal.tag != IrTag::Atom) {
       for (const IrTerm& arg : goal.args) parts.push_back(emit_build(emit, arg));
     }
+  }
+  if (is_self_tail_call(ctx, ref, rest, env, parts.size())) {
+    ctx.code.has_tail_loop = true;
+    emit_self_tail_call(ctx, emit, ref, name, parts, env);
+    return;
   }
   const std::string args = cell_list(emit, "g", parts);
   const std::string cont = make_rest(ctx, emit, rest, env);
@@ -146,7 +185,7 @@ std::string make_frame(ClauseCtx& ctx, ClauseEmit& emit, std::string_view stem, 
   for (const std::uint32_t slot : live) cells.push_back(var_name(slot));
   const std::string kept = cell_list(emit, "k", cells);
   const std::string frame = emit.fresh(stem);
-  emit.line("const auto " + frame + " = rt::resume_frame(m, &" + ctx.name.proc + ", " +
+  emit.line("const auto " + frame + " = rt::resume_frame(m, r, &" + ctx.name.proc + ", " +
             state_text(ctx.name.clause, state) + ", " + cut + ", " + cont + ", " + kept + ");");
   return frame;
 }
@@ -217,10 +256,11 @@ void emit_seq(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> goals, 
   emit.line("rt::proceed(m, " + env.cont + ");");
 }
 
-ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate& predicate, const ClauseName& name) {
+ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate& predicate, const ClauseName& name,
+                       bool trace) {
   ClauseCode code;
   const Clause& clause = predicate.clauses[name.clause - 1];
-  ClauseCtx ctx{machine, tables, predicate, name, code};
+  ClauseCtx ctx{machine, tables, predicate, name, code, trace};
   const std::span<const GoalRef> goals = flat_list(ctx, *clause.body, predicate.module);
   const auto entry_state = rt::state_of(name.clause, 0);
   // 頭部の単一化は束縛を残さずに失敗するか、本体の fail で戻るだけなので、本体がすぐ失敗する節は頭部を見ない。
@@ -234,7 +274,7 @@ ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate&
   plan_slots(clause, counts, emit);
   emit_slot_cells(emit);
   emit_head(emit, clause.head, predicate);
-  emit_seq(ctx, emit, goals, BodyEnv{"r.cut", "rt::frame_cont(r, frame)"});
+  emit_seq(ctx, emit, goals, BodyEnv{"r.cut", "rt::frame_cont(r, frame)", true});
   const std::string entry = name.proc + "_c" + std::to_string(name.clause);
   code.functions += function_text(entry, emit.out);
   code.cases.emplace_back(entry_state, "return " + entry + "(m, r, frame);");

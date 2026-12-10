@@ -10,15 +10,15 @@ Measured on Apple M1 Max (macOS, Apple Clang 21.0, Release). The same baseline n
 
 | Program | N | Interpreter (ms) | Translated (ms) | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 2257 | 135 | 16.8× |
-| `queens` | 80 | 1940 | 157 | 12.4× |
-| `zebra` | 120 | 1604 | 725 | 2.2× |
-| `tak` | 100 | 1072 | 101 | 10.6× |
-| `deriv` | 30000 | 736 | 108 | 6.8× |
-| `crypt` | 300 | 938 | 47 | 19.9× |
-| `bigint` | 12 | 2147 | 2138 | 1.0× |
+| `nrev` | 20000 | 2318 | 113 | 20.6× |
+| `queens` | 80 | 1976 | 155 | 12.7× |
+| `zebra` | 120 | 1599 | 724 | 2.2× |
+| `tak` | 100 | 1091 | 103 | 10.6× |
+| `deriv` | 30000 | 744 | 110 | 6.8× |
+| `crypt` | 300 | 967 | 45 | 21.3× |
+| `bigint` | 12 | 2161 | 2172 | 1.0× |
 
-- `nrev` meets the ≥ 3× speedup target at 16.8× (even after Phase A cut interpreter time by 27%), while inline 61-bit small-integer arithmetic and basic built-in inlining lift `crypt` to 19.9×, `queens` to 12.4×, `tak` to 10.6×, and `deriv` to 6.8×.
+- `nrev` meets the ≥ 3× speedup target at 20.6× (after Phase B cut translated `nrev` time by 16.3%, from 135 ms to 113 ms), while inline 61-bit small-integer arithmetic, basic built-in inlining, and Phase B native argument registers / bounded self-tail loops lift `crypt` to 21.3×, `queens` to 12.7×, `tak` to 10.6×, and `deriv` to 6.8×.
 - `bigint` is ~1.0× by design because both sides spend nearly all time in the same `libmosa` arbitrary-precision arithmetic routines.
 - Every benchmark is also tested for correctness and interpreter/`mosac` agreement via `tests/pl/bench_*.pl`.
 
@@ -38,18 +38,18 @@ done
 
 | Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 136 | 145 | 2235 | 1.1× |
-| `queens` | 80 | 156 | 132 | 1937 | 0.8× |
-| `zebra` | 120 | 725 | 234 | 1604 | 0.3× |
-| `tak` | 100 | 103 | 74 | 1072 | 0.7× |
-| `deriv` | 30000 | 110 | 89 | 737 | 0.8× |
-| `crypt` | 300 | 48 | 88 | 948 | 1.8× |
-| `bigint` | 12 | 2140 | 70 | 2149 | 0.0× |
-| `nrev` (startup + `check`) | 1 | 6 | 23 | 5 | 4.1× |
+| `nrev` | 20000 | 114 | 146 | 2263 | 1.3× |
+| `queens` | 80 | 161 | 134 | 1966 | 0.8× |
+| `zebra` | 120 | 731 | 239 | 1597 | 0.3× |
+| `tak` | 100 | 111 | 79 | 1076 | 0.7× |
+| `deriv` | 30000 | 110 | 91 | 737 | 0.8× |
+| `crypt` | 300 | 45 | 89 | 950 | 2.0× |
+| `bigint` | 12 | 2166 | 74 | 2195 | 0.0× |
+| `nrev` (startup + `check`) | 1 | 5 | 25 | 5 | 4.6× |
 
-- **Reading the numbers:** Pre-built `mosac` binaries start in 6 ms (4.1× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 48 ms vs. 88 ms, 1.8×) and deterministic list reversal (`nrev`: 136 ms vs. 145 ms, 1.1×), and run close on `queens` (0.8×), `deriv` (0.8×), and `tak` (0.7×).
+- **Reading the numbers:** Pre-built `mosac` binaries start in 5 ms (4.6× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 45 ms vs. 89 ms, 2.0×) and deterministic list reversal (`nrev`: 114 ms vs. 146 ms, 1.3×), and run close on `queens` (0.8×), `deriv` (0.8×), and `tak` (0.7×).
 - On unification-heavy backtracking (`zebra`), WAM-based `swipl -O` remains ~3× faster (`0.3×`).
-- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 70 ms vs. 2140 ms gap.
+- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 74 ms vs. 2166 ms gap.
 
 ### Reproduce
 
@@ -96,6 +96,7 @@ Measured on Apple M1 Max (Release, default 4 GiB heap limit) at `N`, `10N`, and 
 
 - **Debugger (`mosa`)**: With the debugger off, interpreter time is within +1.9% (`nrev`) and +0.7% (`queens`) of pre-debugger builds. With `debug/0` and an unused spy point (leap mode), overhead is +2.5% (`nrev_debug`) and +2.4% (`queens_debug`).
 - **Arbitrary-precision integers**: At introduction (compared with 64-bit-only `v0.1.4`), `nrev` was +0.9% (interpreter) / 0.0% (translated), and `queens` was +3.1% (interpreter) / +8.1% (translated).
+- **WAM-style argument registers, O(1) unit resolution, and bounded self-tail loops (`mosac`, Phase B / ADR 0031)**: Storing `UnitState*` directly with flat unit-slot lookup and reusing `Impl::native_regs` across `NativeProc` activations, passing up to 16 native-to-native arguments via registers (`kRegFrame` with lazy spill on choice/IR/cleanup/yield, while keeping always-choice predicates on the heap-frame path to avoid double copies), and looping deterministic self-tail calls up to `kTailLoopBudget = 64` iterations reduced translated `nrev` from 135 ms to 113 ms (-16.3%; speedup 16.8× → 20.6×, and `mosac` vs. `swipl -O` 114 ms vs. 146 ms, 1.3×) and lifted `crypt` to 45 ms (21.3×; `swipl -O` 45 ms vs. 89 ms, 2.0×) while keeping `queens` (155 ms, 12.7×), `tak` (103 ms, 10.6×), and `deriv` (110 ms, 6.8×) on par with or faster than pre-Phase B builds.
 - **Interpreter O(1) built-in dispatch & stack-allocated leaf goal arguments (`mosa`, Phase A)**: Replacing the linear ~30-function built-in dispatch chain with a pre-interned atom-indexed table plus direct hot built-in handlers, and removing `std::vector` heap allocation in `embody_leaf` for `arity <= 16`, reduced interpreter time on `nrev` from 3107 ms to 2257 ms (-27.4%), `crypt` from 1205 ms to 938 ms (-22.2%), `tak` from 1367 ms to 1072 ms (-21.6%), `deriv` from 909 ms to 736 ms (-19.0%), `queens` from 2382 ms to 1940 ms (-18.6%), and `zebra` from 1831 ms to 1604 ms (-12.4%).
 - **Inline 61-bit arithmetic & basic built-ins (`mosac`, ADR 0009 amendment)**: Zero-allocation small-integer fast paths with constant folding and inlined `true/0`, `=/2`, and unary type tests cut translated `crypt` from 321 ms to 44 ms (7.3× faster), `tak` from 302 ms to 101 ms (3.0×), and `queens` from 442 ms to 159 ms (2.8×).
 - **Indexing and clause storage** (ADR 0015, 0018): First-argument indexing and open-addressing predicate lookup reduced 40,000-predicate `consult` from 1.41 s to 0.04 s, 100,000 calls beside 40,000 predicates from 5,544 ms to 53 ms, and RSS from 209 MB to 55 MB.

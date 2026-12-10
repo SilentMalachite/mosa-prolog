@@ -11,6 +11,7 @@
 // array は生成コードが引数とセルの並びに使う。生成コードは標準ヘッダもこのヘッダからだけ得る。
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,7 +21,8 @@
 
 namespace mosa::rt {
 
-using NativeProc = void (*)(Machine::Impl& machine, std::uint64_t frame, std::uint32_t state);
+struct Regs;
+using NativeProc = void (*)(Machine::Impl& machine, Regs& regs, std::uint64_t frame, std::uint32_t state);
 struct UnitTag { char unused = 0; };  // 翻訳単位ごとに constinit で 1 つ置く。番地だけを使う
 struct UnitState;                     // Machine ごとの単位の表。internal.hpp で定義する
 struct NativeEntry { std::string_view module; std::string_view name; std::uint16_t arity;
@@ -51,11 +53,27 @@ struct NativeUnit {
       : name(unit_name), source(unit_source), tag(unit_tag), entries(unit_entries), atoms(unit_atoms),
         calls(unit_calls), dispatches(unit_dispatches) {}
 };
-struct Regs { const std::uint64_t* words; const std::uint32_t* atoms; const UnitState* unit; std::size_t cut; };
+inline constexpr std::size_t kMaxRegArgs = 16;
+inline constexpr std::uint32_t kTailLoopBudget = 64;
+inline constexpr std::uint64_t kRegFrame = ~std::uint64_t{0} - 1;  // kNoFrame (UINT64_MAX) と異なるレジスタ枠番兵
+struct Regs {
+  const std::uint64_t* words;
+  const std::uint32_t* atoms;
+  const UnitState* unit;
+  std::size_t cut;
+  Cell* reg_args;
+  std::uint64_t* reg_cont;
+  std::uint32_t* reg_module;
+  std::uint32_t tail_budget = 0;
+  bool tail_loop = false;
+};
 
 inline constexpr std::size_t kFrameHead = 4;    // ゴール枠の頭。引数は frame + 4 + i
 inline constexpr std::size_t kNativeVars = 5;   // Ctrl::Native の変数は frame + 5 + i
 inline constexpr std::uint64_t kNativeBit = std::uint64_t{1} << 63;
+inline constexpr std::uint64_t kNativeCountMask = 0x1FFFFFU;  // Ctrl::Native 語 1 の変数個数欄（bits 32..52）
+inline constexpr unsigned kNativeUnitShift = 53;              // Ctrl::Native 語 1 の単位スロット欄（bits 53..62）
+inline constexpr std::uint32_t kNativeUnitUnknown = 0x3FFU;
 inline constexpr std::uint32_t kCall = 0;
 
 // 節は 1 から数える。goal 0 は節の頭部に入る状態なので、状態 0（呼び出し）と重ならない。
@@ -162,15 +180,41 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
 }
 
 [[nodiscard]] inline Cell arg(const Regs& regs, std::uint64_t frame, std::size_t index) {
+  if (frame == kRegFrame) {
+    assert(index < kMaxRegArgs);
+    return regs.reg_args[index];
+  }
+  assert(frame != ~std::uint64_t{0});
   return Cell{regs.words[frame + kFrameHead + index]};
 }
+inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
+  assert(index < kMaxRegArgs);
+  regs.reg_args[index] = value;
+}
 [[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
   return Cell{regs.words[frame + kNativeVars + index]};
 }
-[[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 2]; }
-[[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) { return regs.words[frame + 3]; }
-// 呼び手の文脈モジュール（ADR 0006）。節の入口とやり直しで渡る枠はゴール枠なので、語 1 から読める。
+// Ctrl::Native 再開枠（語 0 == 0）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
+[[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
+  return regs.words[frame + 2];
+}
+// ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
+[[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) {
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0});
+  return regs.words[frame + 3];
+}
+[[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
+  if (frame == kRegFrame) return *regs.reg_cont;
+  assert(frame != ~std::uint64_t{0});
+  return regs.words[frame + 3];
+}
+inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont = cont; }
+// 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
 [[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
+  if (frame == kRegFrame) return *regs.reg_module;
+  assert(frame != ~std::uint64_t{0});
   return goal_word_module(regs.words[frame + 1]);
 }
 
@@ -212,20 +256,25 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
 }
 
 // libmosa の外の呼び出しはこれだけ
-[[nodiscard]] bool install_unit(Machine& machine, const NativeUnit& unit);  // 表を作ってから source を読み、読み終えたら付ける
+[[nodiscard]] bool install_unit(Machine& machine, const NativeUnit& unit);  // source を読み、読み終えたら表を作って付ける
 // 根でない単位（ADR 0027）。単位のファイルが埋め込みにあり、起動時の読み込みがまだ読んでいなければ、読まず、付けず、真。
 // それ以外は install_unit と同じ。条件の分岐がビルド時と違っても、mosa が読まないファイルを実行ファイルも読まない。
 [[nodiscard]] bool install_loaded_unit(Machine& machine, const NativeUnit& unit);
-[[nodiscard]] Regs regs(Machine::Impl& machine, const UnitTag& unit);       // 1 回の起動に 1 回。tag の番地で単位を引く
+[[nodiscard]] Regs regs(Machine::Impl& machine, const UnitTag& unit);       // 手書きコード・テスト用。tag の番地で単位を引く
 [[nodiscard]] std::uint64_t* alloc(Machine::Impl& machine, std::size_t count);  // 節ごとに 1 塊
 void bind(Machine::Impl& machine, Cell variable, Cell value);                 // 最新の選択点より古ければトレイル
 [[nodiscard]] bool unify(Machine::Impl& machine, Cell left, Cell right);     // 変数と同じセルの近道のあと do_unify
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut);
-[[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, NativeProc proc, std::uint32_t state, std::size_t cut,
-                                         std::uint64_t cont, std::span<const Cell> vars);
-void push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                      std::span<const std::uint32_t> states, std::span<const std::uint32_t> other = {});  // cut = regs.cut
+// 自己末尾ループの継続可否（残り予算 > 0、GC 閾値未満、halt/abort/pending_cleanups/デバッガ無し、同一関数・同一単位でアタッチ中かつ !prefers_heap）を判定し、
+// 真なら残り予算を 1 減らして native_name/module/arity/pred/cut と regs.cut・regs.tail_loop を更新して返す。
+[[nodiscard]] bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uint32_t callee);
+[[nodiscard]] std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc,
+                                         std::uint32_t state, std::size_t cut, std::uint64_t cont,
+                                         std::span<const Cell> vars);
+[[nodiscard]] std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame,
+                                             NativeProc proc, std::span<const std::uint32_t> states,
+                                             std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
                                                              std::uint32_t table, Cell first);
 void cut_to(Machine::Impl& machine, std::size_t barrier);
@@ -271,7 +320,8 @@ void start(Machine& machine, int argc, char** argv);  // コンソールを UTF-
 void embed(Machine& machine, std::string_view path, std::string_view source);  // include/1 などがファイルより先に引く
 // 同梱ライブラリ（計画 Task 10）。use_module(library(Name)) は SPEC 第5節の探索（$MOSA_LIB、実行ファイルの横の lib/）
 // より先にこの一覧を引く。一覧はプロセスで 1 つで、文面のために作る新しいマシンも同じカタログを読む。
-// unit は mosac が lib/Name.pl から出した単位で、unit.source がその原文。原文だけなら IR のまま動く。
+// unit は mosac が lib/Name.pl から出した単位で、原文とメタデータ表（name/entries/atoms/calls/dispatches と全文字列）は
+// プロセス一覧側へ所有コピーされる（UnitTag のみ呼び出し元の識別子番地を保持する）。原文だけなら IR のまま動く。
 void bundle_library(std::string_view name, std::string_view source);
 void bundle_library(std::string_view name, const NativeUnit& unit);
 [[nodiscard]] int finish(Machine& machine, bool loaded);  // 読めなければ診断を出して 1。main は Task 2 の終了コード

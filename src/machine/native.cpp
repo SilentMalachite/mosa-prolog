@@ -133,7 +133,7 @@ rt::UnitState build_unit(Impl& machine, const rt::NativeUnit& unit) {
   for (const std::string_view atom : unit.atoms) state.atoms.push_back(machine.atoms.intern(atom));
   for (const rt::NativeCallee& callee : unit.calls) {
     const PredKey key = key_of(machine, callee.module, callee.name, callee.arity);
-    state.calls.push_back(rt::NativeCall{key.module, key.name, key.arity, nullptr});
+    state.calls.push_back(rt::NativeCall{key.module, key.name, key.arity, false, nullptr, nullptr});
   }
   for (const rt::NativeEntry& entry : unit.entries) {
     state.entries.push_back(key_of(machine, entry.module, entry.name, entry.arity));
@@ -149,36 +149,38 @@ bool attachable(const Impl& machine, const Predicate* predicate, std::uint64_t f
   return clause_fingerprint(machine.atoms, *predicate) == fingerprint;
 }
 
-void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc) {
+void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::UnitState* unit) {
+  const bool prefers_heap = proc != nullptr && always_pushes_choice(predicate);
   predicate.native = proc;
+  predicate.native_unit = unit;
+  predicate.native_prefers_heap = prefers_heap;
   // 付けている間は位置で引く。前に外したときの番号は、指紋の同じ今の定義の位置と同じ節を指す。
   predicate.native_ids.clear();
-  for (rt::UnitState& unit : machine.native_units) {
-    for (rt::NativeCall& call : unit.calls) {
-      if (same_key(call, predicate)) call.proc = proc;
+  for (rt::UnitState& item : machine.native_units) {
+    for (rt::NativeCall& call : item.calls) {
+      if (same_key(call, predicate)) {
+        call.prefers_heap = prefers_heap;
+        call.proc = proc;
+        call.unit = unit;
+      }
     }
   }
-}
-
-std::size_t unit_slot(Impl& machine, const rt::UnitTag* tag) {
-  for (std::size_t index = 0; index < machine.native_units.size(); ++index) {
-    if (machine.native_units[index].tag == tag) return index;
-  }
-  machine.native_units.emplace_back();
-  return machine.native_units.size() - 1;
 }
 
 void attach_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit) {
+  rt::UnitState& state = machine.native_units[slot];
   for (std::size_t index = 0; index < unit.entries.size(); ++index) {
-    Predicate* predicate = find_pred(machine, machine.native_units[slot].entries[index]);
+    Predicate* predicate = find_pred(machine, state.entries[index]);
     if (attachable(machine, predicate, unit.entries[index].fingerprint)) {
-      attach(machine, *predicate, unit.entries[index].proc);
+      attach(machine, *predicate, unit.entries[index].proc, &state);
     }
   }
   // 先に入った単位が付けた述語も、この単位から直に呼ぶ。呼び先は同じモジュールで引き、取り込みは辿らない。
-  for (rt::NativeCall& call : machine.native_units[slot].calls) {
+  for (rt::NativeCall& call : state.calls) {
     const Predicate* predicate = find_pred(machine, PredKey{call.module, call.name, call.arity});
+    call.prefers_heap = predicate != nullptr && predicate->native_prefers_heap;
     call.proc = predicate == nullptr ? nullptr : predicate->native;
+    call.unit = predicate == nullptr ? nullptr : predicate->native_unit;
   }
 }
 
@@ -201,7 +203,7 @@ bool load_unit(Impl& machine, const rt::NativeUnit& unit) {
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
     // 上限に達したヒープではカタログを読めない。message_text は新しいマシンで文面を作る。
-    machine.heap.truncate(0);
+    drop_run(machine);
     machine.diagnostic = heap_limit_text(machine);
     machine.load_heap_limit = true;
     return false;
@@ -227,13 +229,23 @@ std::optional<std::uint32_t> next_native_state(const Entry& entry) {
   return std::nullopt;
 }
 
-// proc の述語の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
+// predicate の呼び出しが残りの節のために積んだ選択点（rt::push_alternative）。同じ生成関数の push_branch と
 // push_soft の枠は節の中の選言で、枠は継続枠（語 1 に kNativeBit）、状態は節の頭ではない。
-std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, rt::NativeProc proc) {
-  if (entry.pick != Pick::Native || entry.native != proc) return std::nullopt;
+// リンカの同一関数畳み込み（ICF）や選択点作成後のシャドーイング・取り込み変化の影響を受けないよう、
+// 選択点作成時点で解決済みの定義先 PredKey（entry.pred_{module,name,arity}）と単位・アリティで直接照合する。
+std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry& entry, const Predicate& predicate) {
+  if (entry.pick != Pick::Native || entry.native != predicate.native) return std::nullopt;
+  if (predicate.native_unit != nullptr && entry.native_unit != predicate.native_unit) return std::nullopt;
+  if (entry.pred_module != 0 &&
+      (entry.pred_module != predicate.module || entry.pred_name != predicate.name ||
+       entry.pred_arity != predicate.arity)) {
+    return std::nullopt;
+  }
   const auto next = next_native_state(entry);
   if (!next) return std::nullopt;
-  if ((machine.heap.word_at(entry.redo_goal + 1) & rt::kNativeBit) != 0) return std::nullopt;
+  const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
+  if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
+  if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
   if ((*next & 0xFFFFU) != 0) return std::nullopt;
   return *next;
 }
@@ -245,7 +257,8 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
   const std::size_t before = log.size();
   for (std::size_t index = 0; index < stack.size(); ++index) {
     Entry& entry = stack[index];
-    const auto next_state = clause_alternative(machine, entry, predicate.native);
+    if (entry.cursor != kNoClause) continue;
+    const auto next_state = clause_alternative(machine, entry, predicate);
     if (!next_state) continue;
     // 状態の上位 16 ビットが 1 から数えた節の番号（rt::state_of）。
     const std::size_t number = *next_state >> 16U;
@@ -328,20 +341,66 @@ bool native_eligible(const Impl& machine, const Predicate& predicate) {
   return !is_builtin_procedure(machine, predicate.name, predicate.arity);
 }
 
+// 生成コードの _call（emit_dispatch.cpp の dispatch_text）がどの第 1 引数でも必ず 2 候補以上となり
+// push_alternative に達する述語か。こうした呼び先へレジスタ渡しや自己末尾ループを使うと次歩で即 Spill して
+// 二重コピーになるため、call_goal・can_tail_loop・emit_body のいずれでも標準のヒープゴール枠経路を使う。
+bool always_pushes_choice(const Predicate& predicate) {
+  if (predicate.clauses.size() < 2) return false;
+  if (predicate.arity == 0 || wraps_first(predicate)) return true;
+  std::size_t keyless = 0;
+  for (const Clause& clause : predicate.clauses) {
+    if (!clause_key(clause) && ++keyless >= 2) return true;
+  }
+  return false;
+}
+
 void detach_native(Impl& machine, Predicate& predicate) {
   if (predicate.native == nullptr) return;
   hold_native_scans(machine, predicate);
   predicate.native = nullptr;
+  predicate.native_unit = nullptr;
+  predicate.native_prefers_heap = false;
   for (rt::UnitState& unit : machine.native_units) {
     for (rt::NativeCall& call : unit.calls) {
-      if (same_key(call, predicate)) call.proc = nullptr;
+      if (same_key(call, predicate)) {
+        call.prefers_heap = false;
+        call.proc = nullptr;
+        call.unit = nullptr;
+      }
     }
   }
 }
 
+// 16 引数以下の固定レジスタから標準のヒープゴール枠へ 1 度だけ実体化する（ADR 0031）。
+// clear_native_call 消費後も残っているメタデータと引数を読み、Spill 後は native_reg_active を下ろす。
+// 語 2 には呼び手のカット境界ではなく呼び出し先のカット境界 cut が入る（利用者述語は語 2 を読まないため意味は同じ）。
+std::uint64_t spill_native_regs(Impl& machine, std::size_t cut) {
+  const auto at = machine.heap.allocate_words(kFrameHead + machine.native_arity);
+  auto* words = writable(machine, at);
+  words[0] = machine.native_name;
+  words[1] = pack_goal_word(machine.native_arity, machine.native_module);
+  words[2] = cut;
+  words[3] = machine.native_cont;
+  for (std::uint16_t index = 0; index < machine.native_arity; ++index) {
+    words[kFrameHead + index] = machine.native_args[index].raw();
+  }
+  machine.native_reg_active = false;
+  return at;
+}
+
 std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
-  const auto slot = unit_slot(machine, unit.tag);
-  machine.native_units[slot] = build_unit(machine, unit);
+  // 既存の選択点・継続枠・未上書き述語が握る UnitState* を Machine の寿命全体で不変に保つため、
+  // 同一 UnitTag の再登録でも既存スロットを上書きせず常に末尾へ追記する。
+  const std::size_t slot = machine.native_units.size();
+  rt::UnitState state = build_unit(machine, unit);
+  state.slot = slot;
+  const std::uint32_t encoded =
+      slot < rt::kNativeUnitUnknown ? static_cast<std::uint32_t>(slot) : rt::kNativeUnitUnknown;
+  state.packed_slot = static_cast<std::uint64_t>(encoded) << rt::kNativeUnitShift;
+  // native_units と native_unit_ptrs の push_back 間で bad_alloc が起きても両者の添字がずれないよう先に容量を確保する。
+  machine.native_unit_ptrs.reserve(slot + 1);
+  machine.native_units.push_back(std::move(state));
+  machine.native_unit_ptrs.push_back(&machine.native_units.back());
   return slot;
 }
 
@@ -351,9 +410,10 @@ namespace rt {
 
 bool install_unit(Machine& machine, const NativeUnit& unit) {
   Impl& impl = engine_impl(machine);
-  const auto slot = prepare_native_unit(impl, unit);
   // 埋め込みの原文は今の読み込み器で読む。library(_) の単位は use_module が引く（native_library.cpp、ADR 0009）。
+  // 読み込み失敗時に既存の UnitState を壊したり空スロットを残したりしないよう、成功後に表を作って付ける。
   if (!load_unit(impl, unit)) return false;
+  const auto slot = prepare_native_unit(impl, unit);
   attach_native_unit(impl, slot, unit);
   return true;
 }
@@ -371,11 +431,11 @@ bool install_loaded_unit(Machine& machine, const NativeUnit& unit) {
 }
 
 Regs regs(Machine::Impl& machine, const UnitTag& unit) {
-  // 単位は数個なので番地を順に比べる。1 回の起動に 1 回だけ。
-  for (const UnitState& state : machine.native_units) {
-    if (state.tag == &unit) return Regs{machine.heap.data(), state.atoms.data(), &state, machine.native_cut};
+  // 同一 UnitTag が再登録されても末尾追記されるため、逆順走査で最新の登録単位を返す。
+  for (auto it = machine.native_units.rbegin(); it != machine.native_units.rend(); ++it) {
+    if (it->tag == &unit) return make_native_regs(machine, &(*it), machine.native_cut);
   }
-  return Regs{machine.heap.data(), nullptr, nullptr, machine.native_cut};
+  return make_native_regs(machine, nullptr, machine.native_cut);
 }
 
 std::uint64_t* alloc(Machine::Impl& machine, std::size_t count) {
@@ -415,6 +475,22 @@ bool unify(Machine::Impl& machine, Cell left, Cell right) {
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut) {
   const NativeCall& callee = regs.unit->calls[number];
+  // アタッチ済み・常に選択点を作らない・16 引数以下・アリティ一致・デバッガ非アクティブ・後始末なしの呼び出しは
+  // ヒープを確保せずレジスタ渡しにする。
+  if (callee.proc != nullptr && !callee.prefers_heap && args.size() <= kMaxRegArgs && args.size() == callee.arity &&
+      !(machine.debug_on && machine.debug.console) && machine.pending_cleanups.empty()) {
+    for (std::size_t index = 0; index < args.size(); ++index) machine.native_args[index] = args[index];
+    machine.native_arity = callee.arity;
+    machine.native_name = callee.name;
+    machine.native_module = callee.module;
+    machine.native_cont = cont;
+    machine.native_reg_active = true;
+    machine.ip = kRegFrame;
+    machine.native_next = callee.proc;
+    machine.native_next_unit = callee.unit;
+    machine.native_next_pred = PredKey{callee.module, callee.name, callee.arity};
+    return;
+  }
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
   auto* words = writable(machine, at);
   words[0] = callee.name;
@@ -422,9 +498,36 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   words[2] = cut;
   words[3] = cont;
   for (std::size_t index = 0; index < args.size(); ++index) words[kFrameHead + index] = args[index].raw();
+  machine.native_reg_active = false;
   machine.ip = at;
-  // 外した述語と取り込んだ述語の proc は空。枠は普通のゴール枠なので run_builtin と enter_user が引く。
-  machine.native_next = callee.proc;
+  // 外した述語と取り込んだ述語の proc/unit は空。デバッガ有効時は step の debug_wants_box / open_box を通すため
+  // native_next による直接呼び出しを抑止し、通常のゴール枠として run_boxed → enter_user → call_native に委ねる。
+  const bool direct = callee.proc != nullptr && !(machine.debug_on && machine.debug.console);
+  machine.native_next = direct ? callee.proc : nullptr;
+  machine.native_next_unit = direct ? callee.unit : nullptr;
+  machine.native_next_pred = direct ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};
+}
+
+bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uint32_t callee) {
+  if (regs.tail_budget == 0) return false;
+  if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) return false;
+  if (machine.halt_now || machine.abort_now || !machine.pending_cleanups.empty()) return false;
+  if (machine.debug_on && machine.debug.console) return false;
+  if (self == nullptr || regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
+  const NativeCall& call = regs.unit->calls[callee];
+  // 節の途中ゴールで別定義や別翻訳単位へ再アタッチされた場合（リンカ ICF で同一番地になった異単位を含む）は
+  // 旧単位の <proc>_step と旧 regs.unit のまま次周を回れないため、関数番地と所属単位の双方を照合する。
+  // 常に選択点を作る述語（prefers_heap）も次周の頭で即 Spill するため末尾ループを使わない。
+  if (call.proc != self || call.unit != regs.unit || call.prefers_heap) return false;
+  --regs.tail_budget;
+  regs.tail_loop = true;
+  machine.native_name = call.name;
+  machine.native_module = call.module;
+  machine.native_arity = call.arity;
+  machine.native_pred = PredKey{call.module, call.name, call.arity};
+  machine.native_cut = machine.stack.size();
+  regs.cut = machine.native_cut;
+  return true;
 }
 
 void cut_to(Machine::Impl& machine, std::size_t barrier) { trim_stack(machine, barrier); }
@@ -444,6 +547,7 @@ void fail(Machine::Impl& machine) { machine.failed = true; }
 
 void interpret_clause(Machine::Impl& machine, const Regs& regs, std::uint32_t entry, std::uint64_t frame,
                       std::uint32_t clause) {
+  if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
   const Predicate* predicate = find_pred(machine, regs.unit->entries[entry]);
   // 外したあとも、外す前に始めた呼び出しの選択点はここへ来る。その節は消した節でも試す（7.5.4、レビュー H-05）。
   // 無い節は redo_clause と同じく失敗にする。

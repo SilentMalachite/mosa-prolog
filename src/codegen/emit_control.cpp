@@ -102,7 +102,7 @@ void emit_or(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<co
   const std::string other = branch_frame(ctx, emit, "else", goal.term->args[1], goal.module, env.cut, cont);
   emit.line("rt::push_branch(m, " + other + ", " + env.cut + ");");
   const auto goals = branch_goals(ctx, left, goal.module);
-  emit_seq(ctx, emit, goals, BodyEnv{env.cut, cont});
+  emit_seq(ctx, emit, goals, BodyEnv{env.cut, cont, rest.empty() && env.tail_cont});
 }
 
 // (A -> B)。else が無いので、A を始める高さまで切って B へ（launch_if_then）。A が失敗すれば全体が失敗する。

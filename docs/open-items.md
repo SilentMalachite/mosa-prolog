@@ -46,9 +46,11 @@ All items below currently run on **default A**.
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing first-argument dispatch (>=8 keys) with lazy keyless
   merge; zero-allocation 61-bit small-integer arithmetic fast paths and inline basic built-ins
-  (`true/0`, `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016); clauses with
-  >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel
-  jobs fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
+  (`true/0`, `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016);
+  `arity <= 16` argument registers (`!prefers_heap`) with spill-on-choice/IR/cleanup/park/load,
+  O(1) unit resolution, and `kTailLoopBudget = 64` self-tail loops (ADR 0031); clauses with >2^20
+  resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel jobs
+  fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
 
 ## Known limits
 
@@ -73,13 +75,21 @@ All items below currently run on **default A**.
 - **Multiple streams on one file**: At `halt`, the later-opened stream wins (`close/1` and
   `flush_output/1` let the latest write win).
 - **Debugger**: Library internals, `system:` goals, and compound `Lib:G` calls are not boxed;
-  paused ports read leftover characters from `get_char/1` on the same line.
+  paused ports read leftover characters from `get_char/1` on the same line. With an attached
+  `DebugConsole` (embedded callers or C++ tests), flattened `Lib:G` calls to startup-loaded
+  libraries inside translated non-library predicates become direct `GoalRef` calls in `Lib` and
+  skip the ADR 0028 boundary `DebugBox`; CLI `mosac build` (including `--interactive`) does not
+  attach a `DebugConsole` and is unaffected (future `--interactive` wiring should keep a
+  cross-library flag on `NativeCall` to push a `':'(Lib, G)` frame).
 
 ### `mosac` and `mosatest`
 
 - **Codegen limits**: Clauses with >64 nested C++ levels, >65,535 resume points, or >2^20
   frame cells run as IR. Japanese predicate names over ~227 characters can hit MSVC's
   2,048-character identifier limit.
+- **GC-stress tail loop**: Under `MOSA_GC_STRESS=1` (`gc_trigger == 0`), `can_tail_loop` always
+  yields on step 1; this is safe because the tail loop has no safepoint, and the loop path is
+  tested under normal runs and `native_tail_test`.
 - **Goal-form loads in `mosac`**: Plain-path files in goal loads or untaken `:- if` branches are
   not bundled (read from CWD at runtime); unqualified calls to goal-loaded libraries emit
   undefined-call warnings.

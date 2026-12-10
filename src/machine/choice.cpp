@@ -208,7 +208,8 @@ void enter_user(Impl& machine, const Goal& goal) {
   }
   // 取り込みで引いた呼び出しも、付いていれば生成関数で動く。call_goal の近道は同じモジュールの呼び先だけ。
   if (predicate->native != nullptr) {
-    call_native(machine, predicate->native, goal.at);
+    call_native(machine, predicate->native, predicate->native_unit,
+                PredKey{predicate->module, predicate->name, predicate->arity}, goal.at);
     return;
   }
   // 静的な述語の死んだ節は、読み込みの置き換えが開いた走査のために残したものだけ（M19 の敵対的レビュー B2）。
@@ -284,7 +285,8 @@ bool redo_repeat(Impl& machine) {
 
 bool backtrack(Impl& machine) {
   // 生成関数の呼び先は、次の step が消費しなければ失敗で無効になる。
-  machine.native_next = nullptr;
+  clear_native_call(machine);
+  if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
   machine.failed = false;
   machine.exception = false;
   while (!machine.stack.empty()) {

@@ -36,10 +36,10 @@ inline constexpr std::string_view kListSource =
     "cutc(X) :- !, X = second.\n"
     "cutc(third).\n";
 
-void app_3(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
-void nrev_2(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
-void chk_1(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
-void cutc_1(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
+void app_3(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void nrev_2(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void chk_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void cutc_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
 const mosa::rt::UnitTag& list_tag();
 std::span<const std::string_view> list_atoms();
 std::span<const mosa::rt::NativeCallee> list_calls();
@@ -56,8 +56,8 @@ inline constexpr std::string_view kOpTranslatedView =
     "rel(a ===> b - c).\n"
     "same(f(a, 2.5, -3)).\n";
 
-void rel_1(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
-void same_1(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
+void rel_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void same_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
 const mosa::rt::UnitTag& op_tag();
 std::span<const std::string_view> op_atoms();
 
@@ -69,8 +69,8 @@ inline constexpr std::string_view kMetaSource =
     ":- meta_predicate(keep(0, -)).\n"
     "keep(G, G).\n";
 
-void twice_1(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
-void keep_2(mosa::Machine::Impl& m, std::uint64_t frame, std::uint32_t state);
+void twice_1(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+void keep_2(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state);
 const mosa::rt::UnitTag& meta_tag();
 std::span<const mosa::rt::NativeCallee> meta_calls();
 

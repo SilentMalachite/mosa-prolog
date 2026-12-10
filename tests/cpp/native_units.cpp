@@ -68,7 +68,7 @@ void app_rule(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell fir
 // 第1引数が未束縛のときだけ両方の節が候補になる。enter_user と同じ規則。
 void app_unbound(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell first) {
   static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
-  rt::push_alternative(m, r, frame, &app_3, kRest);
+  frame = rt::push_alternative(m, r, frame, &app_3, kRest);
   rt::bind(m, first, nil(r));
   app_fact(m, r, frame);
 }
@@ -96,7 +96,7 @@ void nrev_rule(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell fi
   auto* block = rt::alloc(m, 1);
   const Cell s = rt::put_ref(block);
   const std::array<Cell, 3> vars{rt::head(first), rt::arg(r, frame, 1), s};
-  const auto next = rt::resume_frame(m, &nrev_2, rt::state_of(2, 1), r.cut, rt::frame_cont(r, frame), vars);
+  const auto next = rt::resume_frame(m, r, &nrev_2, rt::state_of(2, 1), r.cut, rt::frame_cont(r, frame), vars);
   const std::array<Cell, 2> args{rt::tail(first), s};
   rt::call_goal(m, r, kNrev, args, next, r.cut);
 }
@@ -111,7 +111,7 @@ void nrev_resume(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
 
 void nrev_unbound(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame, Cell first) {
   static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
-  rt::push_alternative(m, r, frame, &nrev_2, kRest);
+  frame = rt::push_alternative(m, r, frame, &nrev_2, kRest);
   rt::bind(m, first, nil(r));
   nrev_fact(m, r, frame);
 }
@@ -133,7 +133,7 @@ void chk_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
   const Cell anon = rt::put_ref(block);
   const Cell one = rt::put_list(block + 1, rt::atom_cell(r.atoms[kA]), nil(r));
   const std::array<Cell, 1> vars{x};
-  const auto next = rt::resume_frame(m, &chk_1, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame), vars);
+  const auto next = rt::resume_frame(m, r, &chk_1, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame), vars);
   const std::array<Cell, 3> args{anon, x, one};
   rt::call_goal(m, r, kApp, args, next, r.cut);
 }
@@ -143,7 +143,7 @@ void chk_after_first(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
   const Cell anon = rt::put_ref(block);
   const std::array<Cell, 1> vars{rt::var(r, frame, 0)};
   const auto cut = rt::frame_cut(r, frame);
-  const auto next = rt::resume_frame(m, &chk_1, rt::state_of(1, 2), cut, rt::frame_cont(r, frame), vars);
+  const auto next = rt::resume_frame(m, r, &chk_1, rt::state_of(1, 2), cut, rt::frame_cont(r, frame), vars);
   const std::array<Cell, 2> args{rt::var(r, frame, 0), anon};
   rt::call_goal(m, r, kAtomLength, args, next, cut);
 }
@@ -169,22 +169,21 @@ void cutc_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
   static constexpr std::array<std::uint32_t, 1> kThirdOnly{rt::state_of(3, 0)};
   const Cell x = rt::deref(rt::arg(r, frame, 0));
   if (rt::unbound(x)) {
-    rt::push_alternative(m, r, frame, &cutc_1, kAll);
+    frame = rt::push_alternative(m, r, frame, &cutc_1, kAll);
     return cutc_fact(m, r, frame, kFirst);
   }
   if (x.raw() == rt::atom_cell(r.atoms[kFirst]).raw()) {
-    rt::push_alternative(m, r, frame, &cutc_1, kSecond);
+    frame = rt::push_alternative(m, r, frame, &cutc_1, kSecond);
     return cutc_fact(m, r, frame, kFirst);
   }
-  if (x.raw() == rt::atom_cell(r.atoms[kThird]).raw()) rt::push_alternative(m, r, frame, &cutc_1, kThirdOnly);
+  if (x.raw() == rt::atom_cell(r.atoms[kThird]).raw()) frame = rt::push_alternative(m, r, frame, &cutc_1, kThirdOnly);
   rt::interpret_clause(m, r, kCutcEntry, frame, 2);
 }
 
 }  // namespace
 
-void app_3(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void app_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().app += 1;
-  const rt::Regs r = rt::regs(m, kListUnit);
   switch (state) {
     case rt::kCall: {
       const Cell first = rt::deref(rt::arg(r, frame, 0));
@@ -198,9 +197,8 @@ void app_3(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
   }
 }
 
-void nrev_2(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void nrev_2(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().nrev += 1;
-  const rt::Regs r = rt::regs(m, kListUnit);
   switch (state) {
     case rt::kCall: {
       const Cell first = rt::deref(rt::arg(r, frame, 0));
@@ -215,9 +213,8 @@ void nrev_2(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
   }
 }
 
-void chk_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void chk_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().chk += 1;
-  const rt::Regs r = rt::regs(m, kListUnit);
   switch (state) {
     case rt::kCall: return chk_call(m, r, frame);
     case rt::state_of(1, 1): return chk_after_first(m, r, frame);
@@ -226,9 +223,8 @@ void chk_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
   }
 }
 
-void cutc_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void cutc_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().cutc += 1;
-  const rt::Regs r = rt::regs(m, kListUnit);
   switch (state) {
     case rt::kCall: return cutc_call(m, r, frame);
     case rt::state_of(2, 0): return rt::interpret_clause(m, r, kCutcEntry, frame, 2);
@@ -268,9 +264,8 @@ bool same_match(Machine::Impl& m, const rt::Regs& r, Cell x) {
 
 }  // namespace
 
-void rel_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void rel_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().rel += 1;
-  const rt::Regs r = rt::regs(m, kOpUnit);
   if (state != rt::kCall) return rt::fail(m);
   auto* block = rt::alloc(m, 6);
   const std::array<Cell, 2> inner_args{op_atom(r, kOpA), op_atom(r, kOpB)};
@@ -281,9 +276,8 @@ void rel_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
   rt::proceed(m, rt::frame_cont(r, frame));
 }
 
-void same_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void same_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().same += 1;
-  const rt::Regs r = rt::regs(m, kOpUnit);
   if (state != rt::kCall) return rt::fail(m);
   const Cell x = rt::deref(rt::arg(r, frame, 0));
   if (rt::unbound(x)) {
@@ -313,7 +307,7 @@ constexpr std::array<rt::NativeCallee, 1> kMetaCalls{rt::NativeCallee{"user", "c
 void twice_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
   const Cell g = rt::qualify(m, rt::arg(r, frame, 0), rt::frame_module(r, frame));
   const std::array<Cell, 1> vars{g};
-  const auto next = rt::resume_frame(m, &twice_1, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame), vars);
+  const auto next = rt::resume_frame(m, r, &twice_1, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame), vars);
   const std::array<Cell, 1> args{g};
   rt::call_goal(m, r, kMetaCall, args, next, r.cut);
 }
@@ -325,9 +319,8 @@ void twice_resume(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {
 
 }  // namespace
 
-void twice_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void twice_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().twice += 1;
-  const rt::Regs r = rt::regs(m, kMetaUnit);
   switch (state) {
     case rt::kCall: return twice_call(m, r, frame);
     case rt::state_of(1, 1): return twice_resume(m, r, frame);
@@ -336,9 +329,8 @@ void twice_1(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
 }
 
 // keep(G, G)。meta_predicate keep(0, -) の第1引数を包んだ項を、第2引数と単一化する（節の側が左）。
-void keep_2(Machine::Impl& m, std::uint64_t frame, std::uint32_t state) {
+void keep_2(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   hits().keep += 1;
-  const rt::Regs r = rt::regs(m, kMetaUnit);
   if (state != rt::kCall) return rt::fail(m);
   const Cell g = rt::qualify(m, rt::arg(r, frame, 0), rt::frame_module(r, frame));
   if (!rt::unify(m, g, rt::arg(r, frame, 1))) return rt::fail(m);

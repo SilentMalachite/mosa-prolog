@@ -79,7 +79,8 @@ enum class Pick {
   PredGen,
   // ストリームの性質は節ではない。やり直しを節の番号に載せない。
   StreamGen,
-  // 生成関数の節の候補。candidates は節の番号ではなく状態なので、pred_* を入れず節の走査に数えさせない。
+  // 生成関数の節の候補。選択点作成時に定義先 PredKey を pred_* へ刻印し、detach_native（hold_alternatives）前は
+  // cursor == kNoClause かつ scan_log 未登録であることで節の走査から除外する。
   Native,
   // 動いている findall・bagof・setof（ADR 0013）。ここへ戻ればゴールの解は尽きたので、答えを束ねる。
   Collect,
@@ -155,8 +156,9 @@ struct Entry {
   // 節ではない組込のやり直し。1 は atom_concat、2 は sub_atom、3 は旗、4 は current_op、
   // 5 は current_char_conversion、6 は length。
   std::uint8_t gen_kind = 0;
-  // Pick::Native のやり直しで呼ぶ生成関数と、2 本の静的候補列（節の順で遅延マージする、ADR 0009 改訂）。
+  // Pick::Native のやり直しで呼ぶ生成関数・その単位と、2 本の静的候補列（節の順で遅延マージする、ADR 0009 改訂）。
   rt::NativeProc native = nullptr;
+  const rt::UnitState* native_unit = nullptr;
   std::span<const std::uint32_t> native_states{};
   std::span<const std::uint32_t> native_other{};
   // Pick::Collect の収集の状態。ほかの選択点では null。

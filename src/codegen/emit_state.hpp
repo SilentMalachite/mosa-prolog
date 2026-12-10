@@ -79,6 +79,8 @@ struct ClauseCode {
   // 再開点の番号が state_of の 16 ビットに入らないか、継続枠の変数が kFrameCells を超えた。呼び手は生成コードを捨てて
   // IR のまま動かす。
   bool oversized = false;
+  // 翻訳時に !trace かつ arity <= 16 の自己末尾呼び出しを含み、述語エントリが有界ループを持つか。
+  bool has_tail_loop = false;
 };
 
 // 本体のゴール 1 つと、それを動かす文脈モジュール（ADR 0006）。M:G は G の並びを M で置く。
@@ -92,6 +94,10 @@ struct GoalRef {
 struct BodyEnv {
   std::string cut;
   std::string cont;
+  // 真なら cont はヒープ上の有効な継続枠（節の入口の frame_cont、状態関数の heap_cont など）を指し、自己末尾ループが
+  // set_reg_cont にそのまま渡せる。節そのものの継続であるとは限らない（条件や \+ の中の状態では then/done の枠）。
+  // 偽は空文字列や局所の印を含みうるので、保守的に末尾ループを使わない。
+  bool tail_cont = false;
 };
 
 // rt::state_of は節の番号と再開点の番号を 16 ビットずつに詰める（ADR 0009）。入らない番号を出すと case が重なり、
@@ -138,14 +144,20 @@ struct PendingState {
 struct ClauseCtx {
   // 表が多いので、集成体の初期化で全部を並べずに済むよう、参照の 5 つだけを受ける（-Wmissing-field-initializers）。
   ClauseCtx(const Impl& machine_in, UnitTables& tables_in, const Predicate& predicate_in, ClauseName name_in,
-            ClauseCode& code_in)
-      : machine(machine_in), tables(tables_in), predicate(predicate_in), name(std::move(name_in)), code(code_in) {}
+            ClauseCode& code_in, bool trace_in = false)
+      : machine(machine_in),
+        tables(tables_in),
+        predicate(predicate_in),
+        name(std::move(name_in)),
+        code(code_in),
+        trace(trace_in) {}
 
   const Impl& machine;
   UnitTables& tables;
   const Predicate& predicate;
   ClauseName name;
   ClauseCode& code;
+  bool trace = false;
   std::uint32_t next_state = 1;
   // \+ と M:G の中のゴール。IR はデータの形で持つので、ゴールの形に直した項をここに置いて指す。
   std::deque<IrTerm> owned;
@@ -198,7 +210,8 @@ void walk_term(const IrTerm& root, Visit&& visit) {
 }
 
 // emit_dispatch.cpp。状態 0（第1引数による節の振り分け）を出す。
-[[nodiscard]] std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc);
+[[nodiscard]] std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc,
+                                        bool has_tail_loop = false);
 
 // emit_head.cpp。body_counts[slot] は本体に出る回数。
 void plan_slots(const Clause& clause, const std::vector<int>& body_counts, ClauseEmit& emit);
@@ -252,7 +265,7 @@ void emit_seq(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> goals, 
 // カットの後。外した後始末があれば rest を次の歩みへ回す文を出す（ADR 0016）。
 void yield_after_cut(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> rest, const BodyEnv& env);
 [[nodiscard]] ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate& predicate,
-                                     const ClauseName& name);
+                                     const ClauseName& name, bool trace = false);
 
 // emit_control.cpp。どれも rest（構文のあとのゴール）まで出し切り、呼び手は戻るだけ。
 void emit_or(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<const GoalRef> rest,

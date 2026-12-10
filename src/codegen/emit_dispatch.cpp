@@ -145,14 +145,16 @@ std::string table_dispatch_body(UnitTables& tables, const ClauseList& clauses, c
 }  // namespace
 
 // 状態 0。第1引数が未束縛なら全部の節、束縛済みなら鍵の合う節と鍵の無い節（enter_user と key_selects と同じ）。
-std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc) {
+std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc,
+                          bool has_tail_loop) {
   const auto& clauses = predicate.clauses;
   std::vector<std::uint32_t> all;
   std::vector<std::uint32_t> other;
   std::vector<KeyBucket> buckets;
   collect_buckets(clauses, all, other, buckets);
-  const std::string call = "first_of(m, r, frame, &" + proc + ", &" + proc + "_run, ";
-  std::string out = "void " + proc + "_call(Machine::Impl& m, const rt::Regs& r, std::uint64_t frame) {\n";
+  const std::string run = has_tail_loop ? proc + "_step" : proc;
+  const std::string call = "first_of(m, r, frame, &" + proc + ", &" + run + ", ";
+  std::string out = "void " + proc + "_call(Machine::Impl& m, rt::Regs& r, std::uint64_t frame) {\n";
   out += states_array("kAll", all);
   if (predicate.arity == 0 || wraps_first(predicate) || buckets.empty()) {
     return out + "  return " + call + "kAll);\n}\n\n";

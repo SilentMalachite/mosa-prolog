@@ -98,9 +98,19 @@ void attach_bundled_library(Impl& machine, std::string_view name);
 // 同梱ライブラリの中の素のパスの use_module(util) が擬似パス library/util.pl に解決したら、原文を埋め込み（まだなら）、
 // file を .pl 付きに直して名前を返す。ほかのパスなら nullopt。
 [[nodiscard]] std::optional<std::string> locate_bundled_plain(Impl& machine, std::filesystem::path& file);
-// 定義は native_redo.cpp。
-void call_native(Impl& machine, rt::NativeProc proc, std::uint64_t frame);
+// 定義は native_redo.cpp（call_native は毎歩のホットパスなので inline）。
+inline void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState* unit, PredKey pred,
+                        std::uint64_t frame) {
+  // enter_user の boundary と同じ。節の選択点を積む前の高さが、この呼び出しのカット境界である。
+  const std::size_t cut = machine.stack.size();
+  machine.native_cut = cut;
+  machine.native_pred = pred;
+  rt::Regs& regs = prepare_native_regs(machine, unit, cut);
+  proc(machine, regs, frame, rt::kCall);
+}
 void resume_native(Impl& machine);
 [[nodiscard]] bool redo_native(Impl& machine);
+[[nodiscard]] rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t cut);
+[[nodiscard]] const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame);
 
 }

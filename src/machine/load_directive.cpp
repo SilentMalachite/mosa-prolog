@@ -312,6 +312,9 @@ struct SavedExec {
 
 // 実行中の consult の選択点を、初期化ゴールが潰さないように退避する。
 SavedExec park_exec(Impl& machine) {
+  // 入れ子の run_loop が固定引数レジスタを上書きする前に、ヒープ上の標準枠へ退避して saved.ip で GC 保護する。
+  if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
+  clear_native_call(machine);
   SavedExec saved;
   saved.stack.swap(machine.stack);
   saved.catch_log.swap(machine.catch_log);
@@ -515,7 +518,8 @@ StopKind run_aside(Impl& machine, SavedExec& saved, Cell goal) {
     // drop_run と同じく捨てる。残すと、外の問い合わせの next() が、切り詰めたヒープの上の項でそれを動かす。外の
     // スタックは run_parked が戻す。
     machine.pending_cleanups.clear();
-    machine.native_next = nullptr;
+    clear_native_call(machine);
+    if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
     restore_state(machine, heap_mark, saved.trail_size, saved.extras_mark);
     throw;
   }

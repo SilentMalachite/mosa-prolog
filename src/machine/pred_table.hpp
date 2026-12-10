@@ -85,8 +85,11 @@ struct Predicate {
   // 始めより後の述語を消さない（ADR 0020）。失敗した入れ子の読み込みの巻き戻しは写しの節を戻すが、この値は戻さない。
   // 節の born や last_death で見ると、その巻き戻しが消す（L11 の 7 度目の Codex レビュー P2）。
   std::uint64_t goal_changed_at = 0;
-  // ADR 0009。指紋が合った静的述語の生成関数。節か meta を書けば detach_native が外し、付け直さない。
+  // ADR 0009・ADR 0031。指紋が合った静的述語の生成関数と所属単位。節か meta を書けば detach_native が外し、付け直さない。
+  // native_prefers_heap は、_call が必ず 2 候補以上となり push_alternative に達する述語を表す。
   rt::NativeProc native = nullptr;
+  const rt::UnitState* native_unit = nullptr;
+  bool native_prefers_heap = false;
   // 外したときの節の番号（Clause::id）を、生成コードの節の番号（付けたときの位置に 1 を足した数）の順に持つ。外す前に
   // 始めた呼び出しの選択点は付けたときの定義を試し続けるので、interpret_clause はこれで古い節を引く（レビュー H-05）。
   // 付けている間と、外す前に付けていなかった述語は空。

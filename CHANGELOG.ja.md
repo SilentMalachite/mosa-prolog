@@ -6,6 +6,13 @@
 
 Mosa Prolog の主な変更点をまとめています。動作環境とインストール手順は [マニュアル第 2 章](docs/manual/ja/02-install.md) を参照してください。
 
+## 未リリース
+
+### 変更
+
+- **`mosac` のネイティブ引数レジスタ・O(1) 単位解決・有界自己末尾ループ**: 常に選択点を作らない 16 引数以下のネイティブ間呼び出しで、16 個の固定レジスタ渡しと選択点・IR・後始末・park・読み込み境界での遅延 Spill、`UnitState*` 直持ちと 10 ビット梱包スロットによる O(1) 単位解決、および関数内の有界自己末尾再帰ループ（`kTailLoopBudget = 64`）を実装しました（[ADR 0031](docs/adr/0031-native-registers-and-tail-loop.ja.md)）。翻訳版 `nrev` は 135 ms → 113 ms（インタプリタ比 20.6 倍、`swipl -O` 比 1.3 倍高速）に改善しました。
+- **`include/mosa/runtime.hpp` の ABI 更新**: `Regs&` の直接渡しと Spill 後枠ハンドルの返却に合わせて `NativeProc`・`resume_frame`・`push_alternative` のシグネチャを更新しました（`.mosac-cache` の鍵に `runtime.hpp` が含まれるため、既存のキャッシュは自動で再ビルドされます）。
+
 ## 0.5.3（2026-12-08）
 
 `mosac` に 61 ビット小整数算術ファストパスと基本組み込み述語のインライン化を追加した保守・高速化リリースです。

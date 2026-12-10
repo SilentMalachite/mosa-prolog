@@ -226,7 +226,8 @@ Cell import_term(Impl& machine, const ExportedTerm& term, std::span<const Export
 
 void propagate_throw(Impl& machine, Cell ball) {
   // 例外は call_goal が設定した呼び先を無効にする。回復ゴールの枠を生成関数で始めない。
-  machine.native_next = nullptr;
+  clear_native_call(machine);
+  if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
   // 同じ歩みのカット（生成コードの rt::cut_to の後の throw や算術の誤り）が外した後始末は、巻き戻す前に動かす。
   // 先に巻き戻すと、後始末の項の載ったヒープを catch/3 の水位まで切り詰めてしまう（ADR 0016、敵対的レビュー A1）。
   // run_loop が次の歩みの前に後始末を動かし、その後で throw(Ball) を投げ直す。

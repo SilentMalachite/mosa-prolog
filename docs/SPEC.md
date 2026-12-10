@@ -214,9 +214,9 @@ Libraries are written in Prolog and searched in `$MOSA_LIB` and `lib/` next to t
 | Component | Design |
 | --- | --- |
 | `Cell` | 64-bit tagged value (3-bit tag: `REF`, `ATOM`, `INT` 61-bit immediate, `STR`, `LIS`, `FLT`, `BIG`; out-of-range int64s are boxed). ADR 0001, 0002, 0025. |
-| Heap & GC | Contiguous reserved virtual address space committed on demand (default limit 4 GiB, `--heap-max` / `MOSA_HEAP_MAX`). Reclaimed on backtracking and by a safe-point sliding mark-and-compact GC (ADR 0010). |
+| Heap & GC | Contiguous reserved virtual address space committed on demand (default limit 4 GiB, `--heap-max` / `MOSA_HEAP_MAX`). Reclaimed on backtracking and by a safe-point sliding mark-and-compact GC (ADR 0010, 0031). |
 | Trail & choice points | Conditional trailing; choice points store continuation, trail/heap marks, clause cursor, and cut barrier. |
-| Execution model | Binarization + explicit continuations in a non-recursive trampoline loop (ADR 0003, 0009, 0011). |
+| Execution model | Binarization + explicit continuations in a non-recursive trampoline loop (ADR 0003, 0009, 0011, 0031). |
 | Exceptions | Prolog `throw/1` unwinds `catch` frames on the choice point stack. C++ exceptions are reserved for fatal runtime limits (`heap_limit`). |
 | Streams | Tagged `Stream` value structs supporting files (chunked reads), standard I/O, and memory streams (ADR 0005). |
 

@@ -151,7 +151,8 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
 // として、ゴールは根のテキストとして読む（nested）。arg は呼び手が GC の根に登録した変数で、読んだ後も使う。
 int use_file(Impl& machine, const Cell& arg, const std::filesystem::path& file,
              const std::optional<std::string>& bundled, const ImportSpec& spec, LoadScan& scan, bool nested) {
-  if (!file_ready(machine, scan, file)) {
+  const bool fresh = !file_ready(machine, scan, file);
+  if (fresh) {
     // library(...) で見つけたファイルは、利用者の表でなく ISO の核と自分のモジュールの演算子で読む（ADR 0006 の
     // 改訂 1）。利用者が -> や :- を変えた後でも、ライブラリの節を別の項に読まない。
     std::optional<CoreOperatorScope> core;
@@ -163,8 +164,6 @@ int use_file(Impl& machine, const Cell& arg, const std::filesystem::path& file,
       return -1;
     }
     if (core) core->finish();
-    // 同梱ライブラリの翻訳済みの単位は、原文を読み終えてから付ける（ADR 0009）。
-    if (bundled) attach_bundled_library(machine, *bundled);
   }
   const Module* module = module_of_file(machine, file);
   if (module == nullptr) return fail_formal(machine, formal_permission(machine, "load", "source_sink", arg));
@@ -173,6 +172,8 @@ int use_file(Impl& machine, const Cell& arg, const std::filesystem::path& file,
   if (const auto formal = apply_imports(machine, module->name, machine.load_module, spec)) {
     return fail_formal(machine, *formal);
   }
+  // 取り込み検査失敗時に不要な UnitState スロット確保とアタッチ／デタッチ往復を避けるため、apply_imports 成功後に付ける。
+  if (fresh && bundled) attach_bundled_library(machine, *bundled);
   return 1;
 }
 

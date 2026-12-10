@@ -13,10 +13,13 @@
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mosa {
 namespace {
@@ -24,14 +27,54 @@ namespace {
 struct BundledLibrary {
   std::string name;
   std::string source;  // 一覧が原文を持つ。生成した main の文字列の寿命に頼らない
+  // NativeUnit の全文字列と配列を自己所有し、呼び出し元の一時バッファ解放後もダングリング span を残さない。
+  std::deque<std::string> texts;
+  std::vector<rt::NativeEntry> entries;
+  std::vector<std::string_view> atoms;
+  std::vector<rt::NativeCallee> calls;
+  std::deque<std::vector<std::uint32_t>> dispatch_states;
+  std::deque<std::vector<rt::DispatchSpec>> dispatch_specs;
+  std::vector<std::span<const rt::DispatchSpec>> dispatches;
   std::optional<rt::NativeUnit> unit;
 };
 
-// deque にするのは、unit->source が自分の source を指す string_view だからである。vector は伸びるときに要素を
-// 移すので、先に入れたライブラリの unit->source が宙に浮く。deque は push_back で要素の番地を変えない。
+// deque にするのは、unit 内の string_view と span が自前ストレージを指すからである。vector は伸びるときに要素を
+// 移すので先に入れたライブラリの参照が宙に浮く。deque は emplace_back で要素の番地を変えない。
 std::deque<BundledLibrary>& bundled_libraries() {
   static std::deque<BundledLibrary> libraries;
   return libraries;
+}
+
+std::string_view own_text(BundledLibrary& target, std::string_view text) {
+  target.texts.emplace_back(text);
+  return target.texts.back();
+}
+
+void store_unit(BundledLibrary& target, const rt::NativeUnit& unit) {
+  const std::string_view owned_name = own_text(target, unit.name);
+  target.entries.reserve(unit.entries.size());
+  for (const rt::NativeEntry& entry : unit.entries) {
+    target.entries.push_back(rt::NativeEntry{own_text(target, entry.module), own_text(target, entry.name),
+                                             entry.arity, entry.fingerprint, entry.proc});
+  }
+  target.atoms.reserve(unit.atoms.size());
+  for (const std::string_view atom : unit.atoms) target.atoms.push_back(own_text(target, atom));
+  target.calls.reserve(unit.calls.size());
+  for (const rt::NativeCallee& call : unit.calls) {
+    target.calls.push_back(rt::NativeCallee{own_text(target, call.module), own_text(target, call.name), call.arity});
+  }
+  target.dispatches.reserve(unit.dispatches.size());
+  for (const std::span<const rt::DispatchSpec> table : unit.dispatches) {
+    auto& owned_table = target.dispatch_specs.emplace_back();
+    owned_table.reserve(table.size());
+    for (const rt::DispatchSpec& spec : table) {
+      auto& owned_states = target.dispatch_states.emplace_back(spec.states.begin(), spec.states.end());
+      owned_table.push_back(rt::DispatchSpec{spec.kind, spec.arity, spec.atom_slot, spec.bits, owned_states});
+    }
+    target.dispatches.emplace_back(owned_table);
+  }
+  target.unit = rt::NativeUnit{owned_name, target.source, unit.tag, target.entries, target.atoms, target.calls,
+                               target.dispatches};
 }
 
 // library('lists.pl') も library(lists) も同じ lists.pl を指す（find_library と同じ規則）。
@@ -53,14 +96,12 @@ const BundledLibrary* find_bundled(std::string_view name) {
 }
 
 void add_bundled(std::string_view name, std::string_view source, std::optional<rt::NativeUnit> unit) {
-  // 同じ名前は後から足した物が勝たない。先に入れた一覧のまま、原文の寿命だけを確かにする。
+  // 同じ名前は後から足した物が勝たない。先に入れた一覧のまま、原文とメタデータの寿命をプロセス側で保つ。
   if (find_bundled(name) != nullptr) return;
-  bundled_libraries().push_back(BundledLibrary{library_stem(name), std::string{source}, std::nullopt});
-  BundledLibrary& added = bundled_libraries().back();
-  if (unit) {
-    unit->source = added.source;
-    added.unit = *unit;
-  }
+  BundledLibrary& added = bundled_libraries().emplace_back();
+  added.name = library_stem(name);
+  added.source = std::string{source};
+  if (unit) store_unit(added, *unit);
 }
 
 }  // namespace

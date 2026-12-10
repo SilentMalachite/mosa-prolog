@@ -1,6 +1,6 @@
 English | [日本語](0009-native-code.ja.md)
 
-Status: Approved (2026-10-29)
+Status: Approved (2026-10-29). Amended by ADR 0031 (2026-12-08).
 
 ## Context
 
