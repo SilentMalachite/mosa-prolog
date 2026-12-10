@@ -10,6 +10,7 @@ Mosa Prolog の主な変更点をまとめています。動作環境とイン�
 
 ### 変更
 
+- **インタプリタの O(1) 組み込み振り分けと葉ゴール引数のスタック配列化（`mosa`、Phase A）**: `run_builtin` と `is_builtin_procedure` の線形探索を事前 intern 済み `BuiltinTable` による O(1) 振り分けへ置き換え、内部の文字列比較を省く直結 `builtin_*` ハンドラ 61 個と `embody_leaf` の 16 引数以下スタック配列化を導入しました。インタプリタ版 `nrev` は 3107 ms → 2257 ms（-27.4%）に短縮し、`crypt`・`tak`・`deriv`・`queens`・`zebra` も -12.4%〜-22.2% 改善しました。
 - **`mosac` のネイティブ引数レジスタ・O(1) 単位解決・有界自己末尾ループ**: 常に選択点を作らない 16 引数以下のネイティブ間呼び出しで、16 個の固定レジスタ渡しと選択点・IR・後始末・park・読み込み境界での遅延 Spill、`UnitState*` 直持ちと 10 ビット梱包スロットによる O(1) 単位解決、および関数内の有界自己末尾再帰ループ（`kTailLoopBudget = 64`）を実装しました（[ADR 0031](docs/adr/0031-native-registers-and-tail-loop.ja.md)）。翻訳版 `nrev` は 135 ms → 113 ms（インタプリタ比 20.6 倍、`swipl -O` 比 1.3 倍高速）に改善しました。
 - **`include/mosa/runtime.hpp` の ABI 更新**: `Regs&` の直接渡しと Spill 後枠ハンドルの返却に合わせて `NativeProc`・`resume_frame`・`push_alternative` のシグネチャを更新しました（`.mosac-cache` の鍵に `runtime.hpp` が含まれるため、既存のキャッシュは自動で再ビルドされます）。
 
