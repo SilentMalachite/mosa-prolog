@@ -75,7 +75,12 @@ All items below currently run on **default A**.
 - **Multiple streams on one file**: At `halt`, the later-opened stream wins (`close/1` and
   `flush_output/1` let the latest write win).
 - **Debugger**: Library internals, `system:` goals, and compound `Lib:G` calls are not boxed;
-  paused ports read leftover characters from `get_char/1` on the same line.
+  paused ports read leftover characters from `get_char/1` on the same line. With an attached
+  `DebugConsole` (embedded callers or C++ tests), flattened `Lib:G` calls to startup-loaded
+  libraries inside translated non-library predicates become direct `GoalRef` calls in `Lib` and
+  skip the ADR 0028 boundary `DebugBox`; CLI `mosac build` (including `--interactive`) does not
+  attach a `DebugConsole` and is unaffected (future `--interactive` wiring should keep a
+  cross-library flag on `NativeCall` to push a `':'(Lib, G)` frame).
 
 ### `mosac` and `mosatest`
 
