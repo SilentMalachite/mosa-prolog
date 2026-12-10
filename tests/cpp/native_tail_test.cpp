@@ -402,8 +402,11 @@ void check_failed_bundled_load_detaches_erased_preds() {
   rt::bundle_library("rb_ghost_lib", rt::NativeUnit{"library(rb_ghost_lib)", kRbLibSrc, &kRbLibTag, lib_entries, kRbLibAtoms, {}});
 
   const std::vector<rt::NativeEntry> caller_entries{entry_of(kRbCallerSrc, "rb_call_ghost", 1, &rb_caller_proc)};
-  for (const std::string_view bad_load : {std::string_view{":- use_module(library(rb_ghost_lib), [no_such/1]).\n"},
-                                          std::string_view{":- use_module(library(rb_ghost_lib), []).\nbroken(.\n"}}) {
+  constexpr std::array<std::pair<std::string_view, bool>, 2> kBadLoads{{
+      {":- use_module(library(rb_ghost_lib), [no_such/1]).\n", true},
+      {":- use_module(library(rb_ghost_lib), []).\nbroken(.\n", false},
+  }};
+  for (const auto& [bad_load, import_fails] : kBadLoads) {
     auto native = Machine::create();
     check(rt::install_unit(*native, rt::NativeUnit{"rb_caller", kRbCallerSrc, &kRbCallerTag, caller_entries, {}, kRbCallerCalls}),
           "install rb_caller");
@@ -412,6 +415,9 @@ void check_failed_bundled_load_detaches_erased_preds() {
 
     check(!native->load_program(bad_load).ok && !interp->load_program(bad_load).ok, "bundled load fails as expected");
     auto& impl = mosa::engine_impl(*native);
+    if (import_fails) {
+      check(impl.native_units.size() == 1, "import-list failure allocates no bundled UnitState slot");
+    }
     check(mosa::find_module(impl, impl.atoms.intern("rb_ghost_mod")) == nullptr, "rolled-back module removed");
     check(impl.native_units[0].calls[0].proc == nullptr && impl.native_units[0].calls[0].unit == nullptr &&
               impl.native_units[0].calls[1].proc == nullptr && impl.native_units[0].calls[1].unit == nullptr,
