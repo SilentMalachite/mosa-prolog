@@ -397,6 +397,8 @@ std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
   const std::uint32_t encoded =
       slot < rt::kNativeUnitUnknown ? static_cast<std::uint32_t>(slot) : rt::kNativeUnitUnknown;
   state.packed_slot = static_cast<std::uint64_t>(encoded) << rt::kNativeUnitShift;
+  // native_units と native_unit_ptrs の push_back 間で bad_alloc が起きても両者の添字がずれないよう先に容量を確保する。
+  machine.native_unit_ptrs.reserve(slot + 1);
   machine.native_units.push_back(std::move(state));
   machine.native_unit_ptrs.push_back(&machine.native_units.back());
   return slot;
