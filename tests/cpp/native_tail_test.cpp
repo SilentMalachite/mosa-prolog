@@ -643,6 +643,67 @@ void check_tail_loop_yields_to_debugger_boxes() {
         "traced tl_len emits Call/Exit boxes for every recursive step: " + ports);
 }
 
+constexpr std::string_view kReinstU1Src =
+    "ri_keep(X) :- ri_leaf(X).\nri_keep(X) :- ri_leaf2(X).\nri_leaf(u1_first).\nri_leaf2(u1_second).\n";
+constexpr std::string_view kReinstU2Src = "ri_fresh(u2_only).\n";
+constinit rt::UnitTag kReinstTag{};
+constexpr std::array<std::string_view, 4> kReinstU1Atoms{"pad0", "pad1", "u1_first", "u1_second"};
+constexpr std::array<std::string_view, 1> kReinstU2Atoms{"u2_only"};
+constexpr std::array<rt::NativeCallee, 2> kReinstU1Calls{rt::NativeCallee{"user", "ri_leaf", 1},
+                                                         rt::NativeCallee{"user", "ri_leaf2", 1}};
+
+template <std::size_t AtomIndex>
+void ri_atom_leaf(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[AtomIndex]))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void ri_keep_1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  static constexpr std::array<std::uint32_t, 1> kAlt{rt::state_of(2, 0)};
+  if (state == rt::kCall) {
+    frame = rt::push_alternative(m, r, frame, &ri_keep_1, kAlt);
+    return rt::call_goal(m, r, 0, std::array<Cell, 1>{rt::arg(r, frame, 0)}, rt::frame_cont(r, frame), r.cut);
+  }
+  if (state == rt::state_of(2, 0)) {
+    return rt::call_goal(m, r, 1, std::array<Cell, 1>{rt::arg(r, frame, 0)}, rt::frame_cont(r, frame), r.cut);
+  }
+  rt::fail(m);
+}
+
+// テスト 10 (PB-I02): 開いた Pick::Native 選択点が生存中の同一 UnitTag* へ別単位を再登録しても、
+// 旧 UnitState が上書きされず選択点再開と未上書き述語が安全に動き、rt::regs は最新単位を返すことを検証。
+void check_reinstall_same_unit_tag_preserves_live_state() {
+  const std::vector<rt::NativeEntry> u1_entries{
+      entry_of(kReinstU1Src, "ri_keep", 1, &ri_keep_1),
+      entry_of(kReinstU1Src, "ri_leaf", 1, &ri_atom_leaf<2>),
+      entry_of(kReinstU1Src, "ri_leaf2", 1, &ri_atom_leaf<3>)};
+  const std::vector<rt::NativeEntry> u2_entries{entry_of(kReinstU2Src, "ri_fresh", 1, &ri_atom_leaf<0>)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"ri_u1", kReinstU1Src, &kReinstTag, u1_entries, kReinstU1Atoms, kReinstU1Calls}),
+        "install U1 with shared UnitTag");
+  const auto first = machine->query("ri_keep(X).");
+  check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "X = u1_first",
+        "U1 first solution leaves open Pick::Native choice point");
+  check(rt::install_unit(*machine, rt::NativeUnit{"ri_u2", kReinstU2Src, &kReinstTag, u2_entries, kReinstU2Atoms, {}}),
+        "re-install U2 under same UnitTag succeeds");
+  auto& impl = mosa::engine_impl(*machine);
+  check(rt::regs(impl, kReinstTag).atoms[0] == impl.atoms.intern("u2_only"), "rt::regs resolves latest U2 registration");
+  const auto second = machine->next();
+  check(second.kind == mosa::StopKind::Success && !second.more && mosa::format_answer(*machine, second) == "X = u1_second",
+        "open U1 choice point safely resumes via preserved UnitState");
+  const auto again = machine->query("ri_keep(X).");
+  const std::string again_s = mosa::format_answer(*machine, again);
+  const auto again2 = machine->next();
+  const std::string again2_s = mosa::format_answer(*machine, again2);
+  const auto fresh = machine->query("ri_fresh(Y).");
+  const std::string fresh_s = mosa::format_answer(*machine, fresh);
+  check(again.kind == mosa::StopKind::Success && again_s == "X = u1_first" &&
+            again2.kind == mosa::StopKind::Success && again2_s == "X = u1_second" &&
+            fresh.kind == mosa::StopKind::Success && fresh_s == "Y = u2_only",
+        "both preserved U1 predicates and latest U2 predicate work after re-install");
+}
+
 }  // namespace
 
 int main() {
@@ -655,5 +716,6 @@ int main() {
   check_failed_install_unit_and_reg_frame_cut();
   check_overflow_unit_icf_and_gc_compaction();
   check_tail_loop_yields_to_debugger_boxes();
+  check_reinstall_same_unit_tag_preserves_live_state();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

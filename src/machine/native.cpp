@@ -167,16 +167,6 @@ void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::
   }
 }
 
-std::size_t unit_slot(Impl& machine, const rt::UnitTag* tag) {
-  if (tag != nullptr) {
-    for (std::size_t index = 0; index < machine.native_units.size(); ++index) {
-      if (machine.native_units[index].tag == tag) return index;
-    }
-  }
-  machine.native_units.emplace_back();
-  return machine.native_units.size() - 1;
-}
-
 void attach_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit) {
   rt::UnitState& state = machine.native_units[slot];
   for (std::size_t index = 0; index < unit.entries.size(); ++index) {
@@ -399,15 +389,16 @@ std::uint64_t spill_native_regs(Impl& machine, std::size_t cut) {
 }
 
 std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit) {
-  const auto slot = unit_slot(machine, unit.tag);
+  // 既存の選択点・継続枠・未上書き述語が握る UnitState* を Machine の寿命全体で不変に保つため、
+  // 同一 UnitTag の再登録でも既存スロットを上書きせず常に末尾へ追記する。
+  const std::size_t slot = machine.native_units.size();
   rt::UnitState state = build_unit(machine, unit);
   state.slot = slot;
   const std::uint32_t encoded =
       slot < rt::kNativeUnitUnknown ? static_cast<std::uint32_t>(slot) : rt::kNativeUnitUnknown;
   state.packed_slot = static_cast<std::uint64_t>(encoded) << rt::kNativeUnitShift;
-  machine.native_units[slot] = std::move(state);
-  if (machine.native_unit_ptrs.size() <= slot) machine.native_unit_ptrs.resize(slot + 1, nullptr);
-  machine.native_unit_ptrs[slot] = &machine.native_units[slot];
+  machine.native_units.push_back(std::move(state));
+  machine.native_unit_ptrs.push_back(&machine.native_units.back());
   return slot;
 }
 
@@ -438,9 +429,9 @@ bool install_loaded_unit(Machine& machine, const NativeUnit& unit) {
 }
 
 Regs regs(Machine::Impl& machine, const UnitTag& unit) {
-  // 単位は数個なので番地を順に比べる。1 回の起動に 1 回だけ。
-  for (const UnitState& state : machine.native_units) {
-    if (state.tag == &unit) return make_native_regs(machine, &state, machine.native_cut);
+  // 同一 UnitTag が再登録されても末尾追記されるため、逆順走査で最新の登録単位を返す。
+  for (auto it = machine.native_units.rbegin(); it != machine.native_units.rend(); ++it) {
+    if (it->tag == &unit) return make_native_regs(machine, &(*it), machine.native_cut);
   }
   return make_native_regs(machine, nullptr, machine.native_cut);
 }
