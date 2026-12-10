@@ -127,7 +127,6 @@ void run_with(Impl& machine, const Goal& call) {
 }  // namespace
 
 bool builtin_with_output_to(Impl& machine, const Goal& goal) {
-  if (goal.arity != 2) return false;
   run_with(machine, goal);
   return true;
 }

@@ -4,11 +4,13 @@
 #include "machine/builtin_table.hpp"
 #include "machine/internal.hpp"
 #include "machine/lgt_io.hpp"
+#include "mosa/cell.hpp"
 #include "mosa/machine.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -239,11 +241,31 @@ void check_shared_direct_slots() {
   mosa_test::check(fail_slot != 0 && slot_of("false", 0) == fail_slot, "false/0 shares slot with fail/0");
 }
 
+void check_preinterned_high_arity() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const auto call_id = impl.atoms.intern("call");
+  mosa_test::check(call_id < impl.builtins.rows.size(), "call pre-interned in builtins.rows");
+  const std::array<std::uint16_t, 8> arities{
+      0, 9, 15, 16, 31, 32, mosa::kMaxFunctorArity, std::numeric_limits<std::uint16_t>::max(),
+  };
+  for (const std::uint16_t arity : arities) {
+    const std::string label = "call/" + std::to_string(arity);
+    mosa_test::check(!mosa::is_builtin_procedure(impl, call_id, arity), label + ": not a builtin procedure");
+    mosa_test::check(!mosa::neck_static(impl, call_id, arity), label + ": not neck_static");
+    mosa::Goal goal;
+    goal.name = call_id;
+    goal.arity = arity;
+    mosa_test::check(!mosa::run_builtin(impl, goal), label + ": run_builtin returns false");
+  }
+}
+
 }  // namespace
 
 int main() {
   check_table_completeness();
   check_non_builtins_and_neck();
+  check_preinterned_high_arity();
   check_suite_super_hook();
   check_internal_dollar_builtins();
   check_direct_handlers();

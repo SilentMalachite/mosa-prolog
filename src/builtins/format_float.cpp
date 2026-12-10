@@ -120,7 +120,6 @@ void prove_format_float(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool builtin_format_float(Impl& machine, const Goal& goal) {
-  if (goal.arity != 4) return false;
   prove_format_float(machine, goal);
   return true;
 }

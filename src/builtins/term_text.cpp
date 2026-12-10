@@ -117,7 +117,6 @@ void run_term_to_atom(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool builtin_term_to_atom(Impl& machine, const Goal& goal) {
-  if (goal.arity != 2) return false;
   run_term_to_atom(machine, goal);
   return true;
 }
