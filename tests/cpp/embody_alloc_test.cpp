@@ -20,25 +20,78 @@ namespace {
 std::size_t g_news = 0;
 std::size_t g_live = 0;
 
-}  // namespace
-
-void* operator new(std::size_t size) {
+void* alloc_counted(std::size_t size) noexcept {
   ++g_news;
   void* block = std::malloc(size == 0 ? 1 : size);
-  if (block == nullptr) throw std::bad_alloc{};
-  ++g_live;
+  if (block != nullptr) ++g_live;
   return block;
 }
 
-void operator delete(void* block) noexcept {
+void free_counted(void* block) noexcept {
   if (block == nullptr) return;
   --g_live;
   std::free(block);
 }
 
-void operator delete(void* block, std::size_t) noexcept { operator delete(block); }
+}  // namespace
+
+void* operator new(std::size_t size) {
+  void* block = alloc_counted(size);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return alloc_counted(size); }
+
+void* operator new[](std::size_t size) {
+  void* block = alloc_counted(size);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return alloc_counted(size); }
+
+void operator delete(void* block) noexcept { free_counted(block); }
+void operator delete(void* block, std::size_t) noexcept { free_counted(block); }
+void operator delete(void* block, const std::nothrow_t&) noexcept { free_counted(block); }
+void operator delete[](void* block) noexcept { free_counted(block); }
+void operator delete[](void* block, std::size_t) noexcept { free_counted(block); }
+void operator delete[](void* block, const std::nothrow_t&) noexcept { free_counted(block); }
 
 namespace {
+
+void check_allocator_overloads() {
+  const std::size_t live0 = g_live;
+  const std::size_t news0 = g_news;
+  void* const p = ::operator new(16, std::nothrow);
+  void* volatile keep_p = p;
+  mosa_test::check(keep_p != nullptr && g_news == news0 + 1 && g_live == live0 + 1, "nothrow scalar new counted");
+  ::operator delete(p, std::nothrow);
+  mosa_test::check(g_live == live0, "nothrow scalar delete balanced");
+
+  const std::size_t news1 = g_news;
+  void* const q = ::operator new[](32);
+  void* volatile keep_q = q;
+  mosa_test::check(keep_q != nullptr && g_news == news1 + 1 && g_live == live0 + 1, "array new counted");
+  ::operator delete[](q, 32);
+  mosa_test::check(g_live == live0, "sized array delete balanced");
+
+  const std::size_t news2 = g_news;
+  void* const r = ::operator new[](32, std::nothrow);
+  void* volatile keep_r = r;
+  mosa_test::check(keep_r != nullptr && g_news == news2 + 1 && g_live == live0 + 1, "nothrow array new counted");
+  ::operator delete[](r, std::nothrow);
+  mosa_test::check(g_live == live0, "nothrow array delete balanced");
+}
+
+std::size_t measure_vector_allocs(std::size_t arity) {
+  const std::size_t before = g_news;
+  std::vector<mosa::Cell> probe(arity);
+  // Release ビルドのヒープ確保除去を防ぐため、先頭要素を volatile 経由で観測する。
+  const volatile std::uint64_t touched = probe.empty() ? 0 : probe[0].raw();
+  (void)touched;
+  return g_news - before;
+}
 
 mosa::IrTerm make_leaf_goal(std::uint32_t atom, std::size_t arity, std::uint32_t arg_atom) {
   mosa::IrTerm goal;
@@ -152,13 +205,16 @@ void check_fallback_above_16_and_order() {
     goal.arity = static_cast<std::uint16_t>(arity);
     goal.args.resize(arity);
     for (mosa::IrTerm& arg : goal.args) arg.tag = mosa::IrTag::Anon;
+    const std::size_t expected_news = measure_vector_allocs(arity);
     const std::size_t live_before = g_live;
     const std::size_t before = g_news;
     const std::uint64_t at = mosa::embody_leaf(impl, goal, mosa::kNoFrame, 3, env, impl.user_module);
     const std::size_t news = g_news - before;
     const std::size_t live_after = g_live;
     const std::string label = "wide arity " + std::to_string(arity);
-    mosa_test::check(news == 1, label + ": expected 1 fallback allocation, got " + std::to_string(news));
+    mosa_test::check(expected_news >= 1 && news == expected_news,
+                     label + ": expected " + std::to_string(expected_news) +
+                         " fallback allocations, got " + std::to_string(news));
     mosa_test::check(live_after == live_before, label + ": fallback buffer freed");
     const mosa::Goal frame = mosa::read_goal(impl, at);
     mosa_test::check(frame.name == pred && frame.arity == arity, label + ": header ok");
@@ -319,6 +375,7 @@ void check_heap_limit_safety() {
 }  // namespace
 
 int main() {
+  check_allocator_overloads();
   check_zero_alloc_up_to_16();
   check_zero_alloc_call_leaf();
   check_fallback_above_16_and_order();
