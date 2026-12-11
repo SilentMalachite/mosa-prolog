@@ -38,16 +38,17 @@ void free_counted(void* block) noexcept {
 }
 
 // 3 OS（MSVC 含む）で std::aligned_alloc の有無や制約に依存せず C++17 std::align_val_t 確保を計数するため、
-// 余剰領域に元ポインタを格納する標準 C++20 のみのアライメントラッパを使う。
+// 余剰領域に元ポインタを格納する標準 C++20 のみのアライメントラッパを使う（パディング幅の算出のみ std::bit_cast<std::uintptr_t> を使い、
+// 整数からポインタへの逆変換は行わない。g_news はアラインメントとオーバーフローの検査を通過した確保要求だけを数える）。
 static_assert(sizeof(void*) == sizeof(std::uintptr_t));
 
 void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
-  ++g_news;
   const auto raw_align = static_cast<std::size_t>(alignment);
   if (!std::has_single_bit(raw_align)) return nullptr;
   const std::size_t align = std::max(raw_align, alignof(void*));
   const std::size_t payload = size == 0 ? 1 : size;
   if (payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  ++g_news;
   void* raw = std::malloc(payload + align + sizeof(void*));
   if (raw == nullptr) return nullptr;
   auto* const raw_bytes = static_cast<unsigned char*>(raw);
@@ -205,6 +206,7 @@ void check_aligned_allocator_unsized_and_invalid() {
 
   // 0・非 2 べき・size_t 上限付近のアライメントは std::bit_ceil の UB を踏まず nullptr を返すこと。
   // ::operator new の直接呼び出しはコンパイラの alloc_align 属性が 2 べき前提を仮定するため、alloc_aligned_counted を直接検証する。
+  const std::size_t news_before_rejected = g_news;
   constexpr std::size_t kTopBit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
   mosa_test::check(alloc_aligned_counted(16, std::align_val_t{0}) == nullptr,
                    "zero alignment rejected");
@@ -214,6 +216,7 @@ void check_aligned_allocator_unsized_and_invalid() {
                    "oversized power-of-two alignment overflow rejected");
   mosa_test::check(alloc_aligned_counted(16, std::align_val_t{kTopBit + 1}) == nullptr,
                    "oversized non-power-of-two alignment rejected without UB");
+  mosa_test::check(g_news == news_before_rejected, "rejected aligned allocations do not increment g_news");
   mosa_test::check(g_live == live0, "rejected aligned allocations leave live count intact");
 }
 
