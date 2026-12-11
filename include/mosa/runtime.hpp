@@ -184,7 +184,7 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
     assert(index < kMaxRegArgs);
     return regs.reg_args[index];
   }
-  assert(frame != ~std::uint64_t{0});
+  assert(frame != ~std::uint64_t{0} && regs.words[frame] != 0 && index < goal_word_arity(regs.words[frame + 1]));
   return Cell{regs.words[frame + kFrameHead + index]};
 }
 inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
@@ -214,7 +214,7 @@ inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont 
 // 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
 [[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_module;
-  assert(frame != ~std::uint64_t{0});
+  assert(frame != ~std::uint64_t{0} && regs.words[frame] != 0);
   return goal_word_module(regs.words[frame + 1]);
 }
 

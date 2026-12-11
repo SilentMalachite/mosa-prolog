@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -478,6 +479,7 @@ bool unify(Machine::Impl& machine, Cell left, Cell right) {
 
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut) {
+  assert(regs.unit != nullptr && number < regs.unit->calls.size());
   const NativeCall& callee = regs.unit->calls[number];
   // アタッチ済み・常に選択点を作らない・16 引数以下・アリティ一致・デバッガ非アクティブ・後始末なしの呼び出しは
   // ヒープを確保せずレジスタ渡しにする。
@@ -554,6 +556,7 @@ void fail(Machine::Impl& machine) { machine.failed = true; }
 
 void interpret_clause(Machine::Impl& machine, const Regs& regs, std::uint32_t entry, std::uint64_t frame,
                       std::uint32_t clause) {
+  assert(regs.unit != nullptr && entry < regs.unit->entries.size());
   if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
   const Predicate* predicate = find_pred(machine, regs.unit->entries[entry]);
   // 外したあとも、外す前に始めた呼び出しの選択点はここへ来る。その節は消した節でも試す（7.5.4、レビュー H-05）。
