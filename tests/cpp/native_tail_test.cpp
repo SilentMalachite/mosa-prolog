@@ -339,8 +339,7 @@ void reattach_new_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::
 
 void reattach_hook_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
-  // 手書きフックから install_unit へ直接再入するテスト専用経路。入れ子指示での GC やネイティブ呼び出しで
-  // native_cont と native_regs が上書き・移動されても継続を失わないよう、先に cont を退避し RootScope で保護する。
+  // runtime.hpp の手書きテスト専用再入契約に従い、再入前に継続を退避して RootScope で保護し、以後は r と frame を読まない。
   std::uint64_t cont = rt::frame_cont(r, frame);
   const mosa::RootScope roots(m, [&cont](mosa::GcVisitor& visitor) { visitor.frame(cont); });
   if (g_re_mode == ReMode::SameProcIcf) {

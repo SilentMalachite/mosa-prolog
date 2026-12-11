@@ -392,9 +392,11 @@ void check_reinstall_same_unit_tag_preserves_live_state() {
         "both preserved U1 predicates and latest U2 predicate work after re-install");
 }
 
-constexpr std::string_view kOvScanSrc = "ov_scan(u1_first).\nov_scan(u1_second).\nov_trigger.\n";
+constexpr std::string_view kOvScanSrc =
+    "ov_scan(u1_first).\nov_scan(u1_second).\nov_trigger(_).\nov_driver(driver_ok) :- ov_trigger(0).\n";
 constinit rt::UnitTag kOvScanU1Tag{}, kOvScanU2Tag{};
-constexpr std::array<std::string_view, 2> kOvScanU1Atoms{"u1_first", "u2_only"};
+constexpr std::array<std::string_view, 3> kOvScanU1Atoms{"u1_first", "u2_only", "driver_ok"};
+constexpr std::array<rt::NativeCallee, 1> kOvScanU1Calls{rt::NativeCallee{"user", "ov_trigger", 1}};
 Machine* g_ov_scan_machine = nullptr;
 
 void ov_scan_u1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -416,34 +418,60 @@ void ov_scan_u2(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_
   rt::proceed(m, rt::frame_cont(r, frame));
 }
 
+void ov_driver_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == rt::kCall) {
+    // ov_trigger の実引数に一時セルを渡すことで、MOSA_GC_STRESS=1 でも ov_trigger 突入前の安全点では生存させ、
+    // ov_trigger 突入後（native_reg_active 解除後）の :- garbage_collect. で確実に回収させて再開枠 next を前へ詰める。
+    const Cell scratch = rt::put_list(rt::alloc(m, 2), rt::small_int(1), rt::small_int(2));
+    const auto next = rt::resume_frame(m, r, &ov_driver_proc, rt::state_of(1, 1), r.cut, rt::frame_cont(r, frame),
+                                       std::array<Cell, 1>{rt::arg(r, frame, 0)});
+    return rt::call_goal(m, r, 0, std::array<Cell, 1>{scratch}, next, r.cut);
+  }
+  if (state == rt::state_of(1, 1)) {
+    if (!rt::unify(m, rt::var(r, frame, 0), rt::atom_cell(r.atoms[2]))) return rt::fail(m);
+    return rt::proceed(m, rt::heap_cont(r, frame));
+  }
+  rt::fail(m);
+}
+
 void ov_trigger_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
-  // 手書きフックから install_unit / load_program へ直接再入するテスト専用経路のため、先に継続を取り出してルート保護する。
-  std::uint64_t cont = rt::frame_cont(r, frame);
+  // runtime.hpp の手書きテスト専用再入契約に従い、再入前に継続を退避して RootScope で保護し、以後は r と frame を読まない。
+  check(frame == rt::kRegFrame, "ov_trigger entered via unrooted register frame");
+  const std::uint64_t cont_before = rt::frame_cont(r, frame);
+  std::uint64_t cont = cont_before;
   const mosa::RootScope roots(m, [&cont](mosa::GcVisitor& visitor) { visitor.frame(cont); });
+  const std::uint64_t gc_before = m.gc_stats.count;
   const std::vector<rt::NativeEntry> u2_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u2)};
-  // 空ソース単位 U2 で既にアタッチ済みの ov_scan/1 を上書き attach し、続けて再定義（+ GC）で detach_native + retire_clauses を走らせる。
+  // 空ソース単位 U2 で既にアタッチ済みの ov_scan/1 を上書き attach し、続けて再定義（+ GC とヒープ上書き確保）で
+  // detach_native + retire_clauses と継続枠の再配置を走らせる。
   check(rt::install_unit(*g_ov_scan_machine,
                          rt::NativeUnit{"ov_u2", "", &kOvScanU2Tag, u2_entries, kOvScanU1Atoms, {}}),
         "install empty-source overlay unit U2");
-  check(g_ov_scan_machine->load_program("ov_scan(replaced).\n:- garbage_collect.\n").ok,
+  check(g_ov_scan_machine->load_program("ov_scan(replaced).\n:- garbage_collect, X = [a,b,c,d,e,f,g,h], nonvar(X).\n").ok,
         "redefine ov_scan/1 under parked choice point");
+  check(m.gc_stats.count > gc_before && cont != mosa::kNoFrame && cont < cont_before,
+        "directive GC ran and relocated rooted continuation frame");
   rt::proceed(m, cont);
 }
 
-// テスト 6 (AB2-m02): 開いた Pick::Native 選択点（第 2 節が interpret_clause）がある状態で空ソース単位 U2 を上書き
-// attach し、さらに指示内再定義で retire_clauses が走っても、旧選択点が scan_log に保持されて第 2 解を返せることを検証。
+// テスト 6 (AB2-m02・AB5-I01): 開いた Pick::Native 選択点（第 2 節が interpret_clause）がある状態で空ソース単位 U2 を上書き
+// attach し、さらに指示内再定義（+ GC）で retire_clauses と継続枠の再配置が走っても、RootScope 保護された継続から復帰して
+// 旧選択点の第 2 解を返せることを検証。
 void check_empty_source_overlay_preserves_open_scans() {
   const std::vector<rt::NativeEntry> u1_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u1),
-                                                entry_of(kOvScanSrc, "ov_trigger", 0, &ov_trigger_proc)};
+                                                entry_of(kOvScanSrc, "ov_trigger", 1, &ov_trigger_proc),
+                                                entry_of(kOvScanSrc, "ov_driver", 1, &ov_driver_proc)};
   auto machine = Machine::create();
   g_ov_scan_machine = machine.get();
-  check(rt::install_unit(*machine, rt::NativeUnit{"ov_u1", kOvScanSrc, &kOvScanU1Tag, u1_entries, kOvScanU1Atoms, {}}),
+  check(rt::install_unit(*machine,
+                         rt::NativeUnit{"ov_u1", kOvScanSrc, &kOvScanU1Tag, u1_entries, kOvScanU1Atoms, kOvScanU1Calls}),
         "install initial U1 for empty-source overlay scan test");
   const auto first = machine->query("ov_scan(X).");
   check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "X = u1_first",
         "ov_scan first solution leaves open U1 choice point");
-  check(machine->load_program(":- ov_trigger.\n").ok, "run directive triggering empty-source overlay + redefine");
+  check(machine->load_program(":- ov_driver(R), R == driver_ok.\n").ok,
+        "run directive triggering empty-source overlay + redefine + GC relocation");
   const auto second = machine->next();
   check(second.kind == mosa::StopKind::Success && !second.more &&
             mosa::format_answer(*machine, second) == "X = u1_second",
