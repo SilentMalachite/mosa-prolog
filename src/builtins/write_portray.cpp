@@ -124,7 +124,9 @@ void trim_extras(Impl& machine, std::size_t mark) { shrink_extras(machine, mark)
 // 上書きせず、Barrier 以上だけを切り詰めて disarm した Catch の armed とログを復元する（レビュー AB3-I01）。
 void restore_goal_stack(Impl& machine, const Snap& saved) {
   assert(machine.stack.size() >= saved.stack_floor);
-  machine.stack.resize(saved.stack_floor);
+  if (machine.stack.size() > saved.stack_floor) {
+    machine.stack.resize(saved.stack_floor);
+  }
   restore_armed(machine, saved.disarmed_catches);
   // 入れ子の枠の catch を無効にした印と節走査の記録も、戻したスタックまで削る（レビュー L-32、AB3-I01）。
   prune_catch_log(machine);
@@ -133,7 +135,8 @@ void restore_goal_stack(Impl& machine, const Snap& saved) {
   trim_extras(machine, saved.extras_mark);
 }
 
-// run_loop や close_cleanups が ResourceLimit で抜けたときも、Barrier 以上の枠・disarm した Catch・束縛を必ず戻す。
+// run_loop と close_cleanups の間だけを守り、ResourceLimit で抜けたときに Barrier 以上の枠・disarm した Catch・束縛を戻す。
+// finish() より後の手順（export_term / import_term / propagate_throw 等）で上限に達した場合は、外側の drop_run に片付けを委ねる。
 class GoalStackGuard {
  public:
   GoalStackGuard(Impl& machine, const Snap& saved) : machine_(machine), saved_(saved) {}

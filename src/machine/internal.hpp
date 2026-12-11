@@ -512,6 +512,8 @@ static_assert(rt::kRegFrame != kNoFrame);
                                         const SharedTable* shared = nullptr);
 [[nodiscard]] std::uint64_t embody(Impl& machine, const GoalRef& goal, std::uint64_t cont, std::size_t cut,
                                    const EnvRef& env, std::uint32_t module);
+[[nodiscard]] std::uint64_t write_goal_frame(Impl& machine, std::uint32_t atom, std::uint32_t module, std::size_t cut,
+                                             std::uint64_t cont, std::span<const Cell> args);
 [[nodiscard]] Goal read_goal(const Impl& machine, std::uint64_t at);
 [[nodiscard]] bool do_unify(Impl& machine, Cell left, Cell right);
 // 成功したとき、束縛した REF を bound の後ろに足す。
@@ -618,7 +620,7 @@ void exit_box(Impl& machine, std::size_t extra_index);
                           std::span<const SharedTerm> shared = {});
 // clause/2 が見せる形が格納した IR と違うか（変数ゴール、Call、halt/0、catch の隠し引数）。
 [[nodiscard]] bool shown_differs(const IrTerm& term, bool as_goal);
-// ISO 7.5.2 の組込手続き（run_builtin が扱わない制御構造 6 種を含み、内部の '$...' や '^^'/1 は含まない）。
+// この実装の組込手続き（ISO の外の *->/2 を含む制御構造 6 種を含み、内部の '$...' や '^^'/1 は含まない）。
 [[nodiscard]] bool is_builtin_procedure(const Impl& machine, std::uint32_t name, std::uint16_t arity);
 // :-/1 と :-/2。組込ではないが静的な手続きとして、assertz/1 も宣言も断る（iso-notes 7.4、レビュー M-14）。
 [[nodiscard]] bool neck_static(const Impl& machine, std::uint32_t name, std::uint16_t arity);

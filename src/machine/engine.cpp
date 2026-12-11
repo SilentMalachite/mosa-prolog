@@ -273,6 +273,8 @@ void materialize_goal_args(Impl& machine, std::span<const IrTerm> terms, const s
   }
 }
 
+}  // namespace
+
 std::uint64_t write_goal_frame(Impl& machine, std::uint32_t atom, std::uint32_t module, std::size_t cut,
                                std::uint64_t cont, std::span<const Cell> args) {
   assert(atom != 0 && args.size() <= kMaxFunctorArity);
@@ -286,8 +288,6 @@ std::uint64_t write_goal_frame(Impl& machine, std::uint32_t atom, std::uint32_t 
   }
   return at;
 }
-
-}  // namespace
 
 std::uint64_t embody_leaf(Impl& machine, const IrTerm& goal, std::uint64_t cont, std::size_t cut,
                           const std::vector<Cell>& cells, std::uint32_t module, const SharedTable* shared) {
