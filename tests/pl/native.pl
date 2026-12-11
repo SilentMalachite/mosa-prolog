@@ -587,7 +587,7 @@ test(nat_tail_meta_inside, tail_meta_inside(70, R), solutions([R = native_meta:i
 test(nat_tail_meta_rebind, tail_meta_rebind(70, foo, R), solutions([R = native_meta:inner_step(0)])).
 test(nat_tail_module_sum, tail_sum(70, 0, S), solutions([S = 2485])).
 
-% レビュー AB3-I01。with_output_to/2 や print/1（portray/1）の入れ子実行で再読み込み・abolish が走っても、
+% レビュー AB3-I01。with_output_to/2 や print/1（portray/1）の入れ子実行で再読み込みが走っても、
 % Barrier より下の開いた Pick::Native 選択点の hold_native_scans 刻印や Catch の armed 状態が壊れないこと。
 h05_with(first).
 h05_with(X) :- ( fail -> halt ; X = second ).
@@ -620,6 +620,9 @@ test(native_h05_portray,
              L),
      solutions([L = [first-replaced-ok, second-second_ok-none]])).
 test(native_ab3_with_output_to_catch, ab3_catch_with(R), solutions([R = outer(1)])).
+% 入れ子の abolish + 再 assertz で下層の開いた走査と後続クエリが壊れないことを見るスモークテスト（AB3-I01 の再現ではない。
+% 動的述語は Pick::Native にならず、開いた走査がある述語は erase_predicate されない一方、retract/1 等で消えても再作成節は
+% born > generation で弾かれるため、修正前のコードと結果が変わる abolish 単独の例は存在しない）。
 test(native_ab3_with_output_to_abolish,
      (findall(X,
               (ab3_dyn(X),
