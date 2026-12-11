@@ -6,9 +6,11 @@
 #include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -100,6 +102,44 @@ void check_portray_catch_log() {
   mosa_test::check(above == 0, "portray: no record above the stack");
 }
 
+// run_goal（with_output_to / portray）の中で ResourceLimit が送出されても、Barrier 以上の枠を剥がして
+// 外側の disarm 済み Catch の armed と extras を復元して抜けること。
+void check_run_goal_unwinds_on_resource_limit() {
+  auto machine = mosa::Machine::create(k_small);
+  mosa_test::check(machine->load_program("grow(L) :- grow([1,2,3,4,5,6,7,8|L]).\n").ok, "unwind: load");
+  auto& impl = mosa::engine_impl(*machine);
+
+  mosa::Entry outer;
+  outer.pick = mosa::Pick::Catch;
+  outer.armed = true;
+  outer.heap_mark = impl.heap.size();
+  outer.trail_mark = impl.trail.slots.size();
+  mosa::push_frame(impl, std::move(outer));
+
+  const mosa::Cell out_var = impl.heap.fresh_ref();
+  const mosa::Cell sink = impl.heap.structure(impl.atoms.intern("atom"), std::array<mosa::Cell, 1>{out_var});
+  const mosa::Cell inner =
+      impl.heap.structure(impl.atoms.intern("grow"), std::array<mosa::Cell, 1>{impl.heap.atom(impl.atoms.intern("[]"))});
+  const auto at = impl.heap.allocate_words(mosa::kFrameHead + 2);
+  impl.heap.set_word(at + mosa::kFrameHead, sink.raw());
+  impl.heap.set_word(at + mosa::kFrameHead + 1, inner.raw());
+  const mosa::Goal goal{at, impl.atoms.intern("with_output_to"), 2, impl.user_module, impl.stack.size(), mosa::kNoFrame};
+
+  const std::size_t stack_before = impl.stack.size();
+  const std::size_t extras_before = impl.extras.size();
+  bool caught = false;
+  try {
+    (void)mosa::run_builtin(impl, goal);
+  } catch (const mosa::ResourceLimit&) {
+    caught = true;
+  }
+  mosa_test::check(caught, "unwind: ResourceLimit thrown from nested run_goal");
+  mosa_test::check(impl.stack.size() == stack_before, "unwind: nested Barrier and choice frames popped");
+  mosa_test::check(impl.stack[0].armed, "unwind: disarmed outer Catch re-armed");
+  mosa_test::check(impl.extras.size() == extras_before, "unwind: extras restored");
+  mosa_test::check(!impl.native_reg_active && impl.native_next == nullptr, "unwind: native call reservation cleared");
+}
+
 int main() {
   check_loop("lw(1000000).");
   check_loop("ls(1000000).");
@@ -110,5 +150,6 @@ int main() {
   check_kept_catch();
   check_popped_now();
   check_portray_catch_log();
+  check_run_goal_unwinds_on_resource_limit();
   return mosa_test::failures();
 }

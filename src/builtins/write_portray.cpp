@@ -5,7 +5,7 @@
 // write_pred.cpp から分けた（800 行の上限のため）。run_goal は Barrier より下の枠を保持し、disarm した Catch の
 // armed とログのみ戻す（レビュー AB3-I01）。
 // テスト: tests/pl/print.pl, tests/pl/print_module.pl, tests/cpp/portray_halt_test.cpp, tests/pl/write.pl,
-//   tests/pl/native.pl
+//   tests/pl/native.pl, tests/cpp/choice_exit_test.cpp
 
 #include "write_internal.hpp"
 
@@ -26,6 +26,7 @@ namespace {
 
 struct Snap {
   std::size_t stack_floor = 0;
+  std::size_t pending_floor = 0;
   std::vector<CatchRecord> disarmed_catches;
   bool failed = false;
   bool exception = false;
@@ -86,6 +87,7 @@ class HeldRoots final : public WriteRoots {
 Snap take_snap(const Impl& machine) {
   Snap saved;
   saved.stack_floor = machine.stack.size();
+  saved.pending_floor = machine.pending_cleanups.size();
   saved.failed = machine.failed;
   saved.exception = machine.exception;
   saved.eval_abort = machine.eval_abort;
@@ -130,6 +132,38 @@ void restore_goal_stack(Impl& machine, const Snap& saved) {
   count_vectors(machine);
   trim_extras(machine, saved.extras_mark);
 }
+
+// run_loop や close_cleanups が ResourceLimit で抜けたときも、Barrier 以上の枠・disarm した Catch・束縛を必ず戻す。
+class GoalStackGuard {
+ public:
+  GoalStackGuard(Impl& machine, const Snap& saved) : machine_(machine), saved_(saved) {}
+  GoalStackGuard(const GoalStackGuard&) = delete;
+  GoalStackGuard& operator=(const GoalStackGuard&) = delete;
+  ~GoalStackGuard() {
+    if (!active_) return;
+    if (machine_.pending_cleanups.size() > saved_.pending_floor) {
+      machine_.pending_cleanups.resize(saved_.pending_floor);
+    }
+    clear_native_call(machine_);
+    if (machine_.ip == rt::kRegFrame) machine_.ip = kNoFrame;
+    restore_goal_stack(machine_, saved_);
+    restore_state(machine_, saved_.heap_mark, saved_.trail_mark, saved_.extras_mark);
+    machine_.failed = saved_.failed;
+    machine_.exception = saved_.exception;
+    machine_.eval_abort = saved_.eval_abort;
+    machine_.ball = saved_.ball;
+  }
+  void finish() {
+    if (!active_) return;
+    active_ = false;
+    restore_goal_stack(machine_, saved_);
+  }
+
+ private:
+  Impl& machine_;
+  const Snap& saved_;
+  bool active_ = true;
+};
 
 // 入れ子の run_loop の間に GC が動かす値（gc.hpp）。下層のスタック枠自体は machine.stack 側で visit_roots が辿る。
 void visit_snap(GcVisitor& visitor, Snap& saved) {
@@ -212,6 +246,7 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
 Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_t module, Bindings bindings) {
   Snap saved = take_snap(machine);
   const RootScope roots(machine, [&saved](GcVisitor& visitor) { visit_snap(visitor, saved); });
+  GoalStackGuard stack_guard(machine, saved);
   disarm(machine, saved.stack_floor, saved.disarmed_catches);
   Entry barrier;
   barrier.pick = Pick::Barrier;
@@ -229,7 +264,7 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_
     Stop closed = close_cleanups(machine, saved.stack_floor + 1);
     if (closed.kind != StopKind::Success) stop = std::move(closed);
   }
-  restore_goal_stack(machine, saved);
+  stack_guard.finish();
   if (stop.kind == StopKind::Exception) {
     const ExportedTerm ball = export_term(machine, machine.ball);
     machine.failed = saved.failed;

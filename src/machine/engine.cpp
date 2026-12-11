@@ -275,6 +275,7 @@ void materialize_goal_args(Impl& machine, std::span<const IrTerm> terms, const s
 
 std::uint64_t write_goal_frame(Impl& machine, std::uint32_t atom, std::uint32_t module, std::size_t cut,
                                std::uint64_t cont, std::span<const Cell> args) {
+  assert(atom != 0 && args.size() <= kMaxFunctorArity);
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
   machine.heap.set_word(at, atom);
   machine.heap.set_word(at + 1, pack_goal_word(static_cast<std::uint16_t>(args.size()), module));

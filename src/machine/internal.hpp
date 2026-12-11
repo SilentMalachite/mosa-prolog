@@ -618,7 +618,7 @@ void exit_box(Impl& machine, std::size_t extra_index);
                           std::span<const SharedTerm> shared = {});
 // clause/2 が見せる形が格納した IR と違うか（変数ゴール、Call、halt/0、catch の隠し引数）。
 [[nodiscard]] bool shown_differs(const IrTerm& term, bool as_goal);
-// run_builtin が引き受ける手続きだけ。述語は実行しない。
+// ISO 7.5.2 の組込手続き（run_builtin が扱わない制御構造 6 種を含み、内部の '$...' や '^^'/1 は含まない）。
 [[nodiscard]] bool is_builtin_procedure(const Impl& machine, std::uint32_t name, std::uint16_t arity);
 // :-/1 と :-/2。組込ではないが静的な手続きとして、assertz/1 も宣言も断る（iso-notes 7.4、レビュー M-14）。
 [[nodiscard]] bool neck_static(const Impl& machine, std::uint32_t name, std::uint16_t arity);
