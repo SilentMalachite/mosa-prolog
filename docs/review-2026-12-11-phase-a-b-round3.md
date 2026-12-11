@@ -16,16 +16,17 @@ Review of the five commits that closed [review-2026-12-11-phase-a-b-round2.md](r
 
 | ID | Phase | Severity | Item | Where | Status |
 | --- | --- | --- | --- | --- | --- |
-| AB4-m01 | Phase B | Minor | The header comment of `write_portray.cpp` is stale and does not list the new test file | `src/builtins/write_portray.cpp:1-6` | open |
-| AB4-m02 | Phase B | Minor | `restore_armed` identifies the disarmed `Catch` frames by index only | `src/builtins/write_portray.cpp:25-27`, `97-112` | open |
-| AB4-m03 | Phase B | Minor | `native_ab3_with_output_to_abolish` also passes on the pre-fix code | `tests/pl/native.pl:590-591`, `624-630` | open |
-| AB4-m04 | Phase B | Minor | `check_null_proc_entry_ignored` reuses one `UnitTag` for two differently named units | `tests/cpp/native_reattach_test.cpp:384-420` | open |
-| AB4-m05 | Phase A/B | Minor | The Round 2 review document leaves `AB3-m04` as "this commit" and does not mention the `frame_native_unit` assert | `docs/review-2026-12-11-phase-a-b-round2.md:22`, `88`, and its `.ja.md` | open |
+| AB4-m01 | Phase B | Minor | The header comment of `write_portray.cpp` is stale and does not list the new test file | `src/builtins/write_portray.cpp:1-6` | done (`6c06508b`) |
+| AB4-m02 | Phase B | Minor | `restore_armed` identifies the disarmed `Catch` frames by index only | `src/builtins/write_portray.cpp:25-27`, `97-112` | done (`6c06508b`) |
+| AB4-m03 | Phase B | Minor | `native_ab3_with_output_to_abolish` also passes on the pre-fix code | `tests/pl/native.pl:590-591`, `624-630` | done (`5db587ff`) |
+| AB4-m04 | Phase B | Minor | `check_null_proc_entry_ignored` reuses one `UnitTag` for two differently named units | `tests/cpp/native_reattach_test.cpp:384-420` | done (`3d6ec54e`) |
+| AB4-m05 | Phase A/B | Minor | The Round 2 review document leaves `AB3-m04` as "this commit" and does not mention the `frame_native_unit` assert | `docs/review-2026-12-11-phase-a-b-round2.md:22`, `88`, and its `.ja.md` | done (`eafd0ba0`) |
 
 ---
 
 ### AB4-m01. Stale header comment in `write_portray.cpp`
 
+- **Status**: done (`6c06508b`)
 - **Where**: `src/builtins/write_portray.cpp:1-6`
 - **Problem**:
   1. Line 5 says the file was only moved and the behavior is unchanged. `AB3-I01` changed the behavior of `run_goal`, so the sentence is no longer true.
@@ -34,24 +35,28 @@ Review of the five commits that closed [review-2026-12-11-phase-a-b-round2.md](r
 
 ### AB4-m02. `restore_armed` relies on the index alone
 
+- **Status**: done (`6c06508b`)
 - **Where**: `src/builtins/write_portray.cpp:25-27` (`Snap::disarmed_catches`), `97-112` (`disarm`, `restore_armed`)
 - **Problem**: `disarm` records only the index, and `restore_armed` checks `pick == Pick::Catch` with an `assert` only. In a Release build, if the invariant ever breaks, it sets `armed` on a frame that is not a `Catch`. `armed` has a different meaning on `Pick::DebugBox`, so the damage would be silent. `CatchRecord` and `ScanRecord` already guard the same kind of reference with the index plus `effect_id`.
 - **Fix**: Record `{index, effect_id}` in `disarm`, and in `restore_armed` set `armed` only when `index < stack.size()`, `pick == Pick::Catch` and `effect_id` matches. Keep the `assert` for Debug builds.
 
 ### AB4-m03. `native_ab3_with_output_to_abolish` does not catch a regression
 
+- **Status**: done (`5db587ff`)
 - **Where**: `tests/pl/native.pl:590-591` (comment), `624-630` (test)
 - **Problem**: The same goal run on a `cff846f3` build also prints `[1,2]-[10,20]`. The abolished predicate is kept while an open scan still reaches its clause, and the scan's generation hides the new clauses, so the old stack copy changed nothing visible. A variant with a `retract/1` choice point gave the same result before and after the fix. The test is a smoke test, but the comment reads as if it guarded the abolish path of `AB3-I01`.
 - **Fix**: Say in the comment that this test only checks that a nested abolish breaks nothing (it does not reproduce `AB3-I01`). Alternatively, replace it with a case whose result differs on the pre-fix code; if no such case exists, say so in the comment.
 
 ### AB4-m04. One `UnitTag` shared by two units in `check_null_proc_entry_ignored`
 
+- **Status**: done (`3d6ec54e`)
 - **Where**: `tests/cpp/native_reattach_test.cpp:384-420`
 - **Problem**: `null_while_attached` and `null_while_detached` are installed with the same `kNullProcBadTag`. The second install therefore goes through the same-tag reinstall path (`PB-I02`), and the test depends on that behavior without saying so, which makes its intent hard to read.
 - **Fix**: Give each unit its own `UnitTag`. If the same-tag reinstall is intended, add a comment saying so.
 
 ### AB4-m05. Gaps in the Round 2 review document
 
+- **Status**: done (`eafd0ba0`)
 - **Where**: `docs/review-2026-12-11-phase-a-b-round2.md:22`, `88`, and the same lines of `docs/review-2026-12-11-phase-a-b-round2.ja.md`
 - **Problem**:
   1. The status of `AB3-m04` is "done (this commit)", while the other rows give a commit hash.
