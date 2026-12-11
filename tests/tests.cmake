@@ -546,7 +546,7 @@ set_tests_properties(native_reg PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_
 add_executable(native_tail_test tests/cpp/native_tail_test.cpp)
 target_include_directories(native_tail_test PRIVATE tests/cpp src)
 target_compile_definitions(native_tail_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-target_link_libraries(native_tail_test PRIVATE mosa_lib mosa_pl_lists)
+target_link_libraries(native_tail_test PRIVATE mosa_pl_lists mosa_lib)
 add_test(NAME native_tail COMMAND $<TARGET_FILE:native_tail_test>)
 set_tests_properties(native_tail PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 
