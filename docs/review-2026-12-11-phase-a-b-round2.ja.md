@@ -19,7 +19,7 @@
 | AB3-m01 | Phase B | Minor | `attach_unit` が `NativeEntry::proc == nullptr` を弾かず、手書き単位で指紋一致時に `predicate.native_ids` が消去され `native == nullptr` なのに `native_unit != nullptr` となる不変条件違反が起き得る | `src/machine/native.cpp:148-190`、`302-310` | done (`7f7b7448`) |
 | AB3-m02 | Phase B | Minor | `Ctrl::Native` 専用の `rt::var`・`rt::frame_cut` の `assert` が `kNativeBit` と `vars.size()` 上限を検査しておらず、`AB2-m01` の `rt::arg` と非対称 | `include/mosa/runtime.hpp:182-202` | done (`30c10ad7`) |
 | AB3-m03 | Phase A | Minor | `measure_vector_allocs` が定数 `0` の要素値だけを読み `probe.data()` をエスケープさせていないため C++20 の allocation elision に弱く、`embody_alloc_test` に C++17 `std::align_val_t` 版オーバーロードが無い | `tests/cpp/embody_alloc_test.cpp:23-60`、`87-94` | done (`628435c8`) |
-| AB3-m04 | Phase A | Minor | `run_format_support` に旧線形探索前提のコメントが残存し、非 `const` な公開 API `Machine::atoms()` に `BuiltinTable` が前提とする追記専用不変条件の明記が無い | `src/builtins/format_support.cpp:105-118`、`include/mosa/machine.hpp:50`、`src/codegen/emit.cpp:97` | done（本コミット） |
+| AB3-m04 | Phase A | Minor | `run_format_support` に旧線形探索前提のコメントが残存し、非 `const` な公開 API `Machine::atoms()` に `BuiltinTable` が前提とする追記専用不変条件の明記が無い | `src/builtins/format_support.cpp:105-118`、`include/mosa/machine.hpp:50`、`src/codegen/emit.cpp:97` | done (`df859bd0`) |
 
 ---
 
@@ -70,9 +70,10 @@
 ### AB3-m02. `rt::var` と `rt::frame_cut` のデバッグ `assert` が `kNativeBit` と `vars.size()` 上限を見ていない
 
 - **状態**: done (`30c10ad7`)
-- **箇所**: `include/mosa/runtime.hpp:182-202`
+- **箇所**: `include/mosa/runtime.hpp:182-202`、`src/machine/native_redo.cpp:26-28`
 - **問題**: `AB2-m01` で `rt::arg`（`runtime.hpp:187`）には `regs.words[frame] != 0 && index < goal_word_arity(...)` が入りましたが、`Ctrl::Native` 専用の `rt::var`（195行）と `rt::frame_cut`（200行）は `regs.words[frame] == 0` しか検査していません。`Extra` 枠（`src/machine/state_count.cpp:147`）も `words[frame] == 0`（かつ `kNativeBit` は 0）であるため、`Extra` 枠との取り違えや `rt::var` の `index` 範囲外を検出できません。
 - **修正案**: 両方の `assert` に `(regs.words[frame + 1] & kNativeBit) != 0` を加え、`rt::var` には `index < static_cast<std::size_t>((regs.words[frame + 1] >> 32) & kNativeCountMask)` を追加してください。
+- **補足**: コミット `30c10ad7` では `frame_native_unit`（`src/machine/native_redo.cpp:26-28`）にも同様の `kNativeBit` アサートを追加しました。
 
 ### AB3-m03. `embody_alloc_test.cpp` の allocation elision 耐性と `std::align_val_t` 版オーバーロード未置換
 
@@ -85,7 +86,7 @@
 
 ### AB3-m04. `format_support.cpp` の旧線形探索コメント残存と `Machine::atoms()` の追記専用契約
 
-- **状態**: done（本コミット）
+- **状態**: done (`df859bd0`)
 - **箇所**: `src/builtins/format_support.cpp:105-118`、`include/mosa/machine.hpp:50`、`src/codegen/emit.cpp:97`
 - **問題**:
   1. `run_format_support`（`format_support.cpp:106`）に旧線形ディスパッチ時代のコメント `// どのゴールもここを通るので、名前を引く前に引数の数で外す。` が残っていますが、`BuiltinTable` 化により現在は `$stream_column/2` と `$format_radix/4` しかここへ到達しません。

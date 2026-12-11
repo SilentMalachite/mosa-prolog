@@ -19,7 +19,7 @@ Relationship to prior reviews: [review-2026-12-10.md](review-2026-12-10.md) (`PB
 | AB3-m01 | Phase B | Minor | `attach_unit` does not reject `NativeEntry::proc == nullptr`, allowing a handwritten unit to clear `predicate.native_ids` and leave `native == nullptr` with `native_unit != nullptr` | `src/machine/native.cpp:148-190`, `302-310` | done (`7f7b7448`) |
 | AB3-m02 | Phase B | Minor | `Ctrl::Native`-only accessors `rt::var` and `rt::frame_cut` assert `regs.words[frame] == 0` without checking `kNativeBit` or `vars.size()` bounds, unlike `AB2-m01`'s `rt::arg` guard | `include/mosa/runtime.hpp:182-202` | done (`30c10ad7`) |
 | AB3-m03 | Phase A | Minor | `measure_vector_allocs` reads only `probe[0].raw()` (constant `0`) without escaping `probe.data()` against C++20 allocation elision, and `embody_alloc_test` omits C++17 `std::align_val_t` overloads | `tests/cpp/embody_alloc_test.cpp:23-60`, `87-94` | done (`628435c8`) |
-| AB3-m04 | Phase A | Minor | Stale pre-`BuiltinTable` linear-dispatch comment remains in `run_format_support`, and public non-`const` `Machine::atoms()` does not document the append-only invariant required by `BuiltinTable` | `src/builtins/format_support.cpp:105-118`, `include/mosa/machine.hpp:50`, `src/codegen/emit.cpp:97` | done (this commit) |
+| AB3-m04 | Phase A | Minor | Stale pre-`BuiltinTable` linear-dispatch comment remains in `run_format_support`, and public non-`const` `Machine::atoms()` does not document the append-only invariant required by `BuiltinTable` | `src/builtins/format_support.cpp:105-118`, `include/mosa/machine.hpp:50`, `src/codegen/emit.cpp:97` | done (`df859bd0`) |
 
 ---
 
@@ -70,9 +70,10 @@ Relationship to prior reviews: [review-2026-12-10.md](review-2026-12-10.md) (`PB
 ### AB3-m02. `rt::var` and `rt::frame_cut` omit `kNativeBit` and `vars.size()` debug assertions
 
 - **Status**: done (`30c10ad7`)
-- **Where**: `include/mosa/runtime.hpp:182-202`
+- **Where**: `include/mosa/runtime.hpp:182-202`, `src/machine/native_redo.cpp:26-28`
 - **Problem**: `AB2-m01` strengthened the heap branches of `rt::arg` (`runtime.hpp:187`) with `regs.words[frame] != 0 && index < goal_word_arity(...)`, whereas the `Ctrl::Native`-only accessors `rt::var` (line 195) and `rt::frame_cut` (line 200) check only `regs.words[frame] == 0`. Because `Extra` frames (`src/machine/state_count.cpp:147`) also have `words[frame] == 0` (with `kNativeBit` clear), the assertion does not distinguish `Ctrl::Native` frames from `Extra` frames and does not bounds-check `index` in `rt::var`.
 - **Fix**: Strengthen both assertions to require `(regs.words[frame + 1] & kNativeBit) != 0`, and add `index < static_cast<std::size_t>((regs.words[frame + 1] >> 32) & kNativeCountMask)` to `rt::var`.
+- **Note**: Commit `30c10ad7` also added the matching `kNativeBit` assertion to `frame_native_unit` (`src/machine/native_redo.cpp:26-28`).
 
 ### AB3-m03. `embody_alloc_test.cpp` allocation-elision fragility and missing `std::align_val_t` overloads
 
@@ -85,7 +86,7 @@ Relationship to prior reviews: [review-2026-12-10.md](review-2026-12-10.md) (`PB
 
 ### AB3-m04. Stale pre-`BuiltinTable` comment in `format_support.cpp` and undocumented `Machine::atoms()` invariant
 
-- **Status**: done (this commit)
+- **Status**: done (`df859bd0`)
 - **Where**: `src/builtins/format_support.cpp:105-118`, `include/mosa/machine.hpp:50`, `src/codegen/emit.cpp:97`
 - **Problem**:
   1. `run_format_support` (`format_support.cpp:106`) retains the pre-Phase-A linear-dispatch comment ("every goal passes through here, so reject by arity before looking up the name"), which is no longer true now that `BuiltinTable` routes only `$stream_column/2` and `$format_radix/4` here.
