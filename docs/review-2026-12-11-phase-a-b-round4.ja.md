@@ -29,7 +29,7 @@
 | AB5-m02 | Phase B | Minor | `check_run_goal_unwinds_on_resource_limit` の一部の検査がガードの有無を見分けられない | `tests/cpp/choice_exit_test.cpp:105-142` | done (`5a896905`) |
 | AB5-m03 | Phase B | Minor | `finish()` より後の失敗はガードの外で、コメントがそれを書いていない | `src/builtins/write_portray.cpp:136`、`267-275` | done (`5a896905`) |
 | AB5-m04 | Phase A/B | Minor | `is_builtin_procedure` のコメントが「ISO 7.5.2」と書くが ISO の外の手続きを含む | `src/machine/internal.hpp:161` | done (`5a896905`) |
-| AB5-m05 | Phase A/B | Minor | 第 4 回はレビュー文書も、コミットの項目 ID もない | `docs/STATUS.md:7`、コミット `60c78671..90c63662` | 未対応 |
+| AB5-m05 | Phase A/B | Minor | 第 4 回はレビュー文書も、コミットの項目 ID もない | `docs/STATUS.md:7`、コミット `60c78671..90c63662` | done (`8cd5191a`) |
 | AB5-m06 | Phase A | Minor | `931a08d2` のコミットメッセージがコードと合わず、断った確保でも `g_news` が増える | `tests/cpp/embody_alloc_test.cpp:44-60` | done (`f7c733a9`) |
 | AB5-m07 | Phase B | Minor | テストがゴール枠を手で組み、先頭の語を初期化しない | `tests/cpp/choice_exit_test.cpp:120-123` | done (`5a896905`) |
 
@@ -96,7 +96,7 @@
 
 ### AB5-m05. 第 4 回を追跡できない
 
-- **状態**：未対応
+- **状態**：done (`8cd5191a`)
 - **場所**：`docs/STATUS.md:7`、コミット `60c78671..90c63662`
 - **問題**：第 1〜3 回は、項目 ID と完了ハッシュを日英の `docs/review-*.md` に記録した。第 4 回は文書が無く、コミットにも項目 ID が無い。`STATUS.md` の「6 items」のそれぞれをどのコミットが閉じたのか追えない。
 - **修正**：この文書を記録に使い、修正ごとに ID（`AB5-*`）とコミットのハッシュを結び付ける。

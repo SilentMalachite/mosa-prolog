@@ -29,7 +29,7 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 | AB5-m02 | Phase B | Minor | Some checks of `check_run_goal_unwinds_on_resource_limit` cannot tell whether the guard is present | `tests/cpp/choice_exit_test.cpp:105-142` | done (`5a896905`) |
 | AB5-m03 | Phase B | Minor | Failures after `finish()` are outside the guard, and the comment does not say so | `src/builtins/write_portray.cpp:136`, `267-275` | done (`5a896905`) |
 | AB5-m04 | Phase A/B | Minor | The comment on `is_builtin_procedure` says "ISO 7.5.2" but includes non-ISO procedures | `src/machine/internal.hpp:161` | done (`5a896905`) |
-| AB5-m05 | Phase A/B | Minor | Round 4 has no review document and no item IDs in its commits | `docs/STATUS.md:7`, commits `60c78671..90c63662` | open |
+| AB5-m05 | Phase A/B | Minor | Round 4 has no review document and no item IDs in its commits | `docs/STATUS.md:7`, commits `60c78671..90c63662` | done (`8cd5191a`) |
 | AB5-m06 | Phase A | Minor | The `931a08d2` commit message does not match the code, and rejected allocations increment `g_news` | `tests/cpp/embody_alloc_test.cpp:44-60` | done (`f7c733a9`) |
 | AB5-m07 | Phase B | Minor | The test builds a goal frame by hand and leaves its head words uninitialized | `tests/cpp/choice_exit_test.cpp:120-123` | done (`5a896905`) |
 
@@ -96,7 +96,7 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 
 ### AB5-m05. Round 4 cannot be traced
 
-- **Status**: open
+- **Status**: done (`8cd5191a`)
 - **Where**: `docs/STATUS.md:7`, commits `60c78671..90c63662`
 - **Problem**: Rounds 1–3 recorded item IDs and completion hashes in `docs/review-*.md` in both languages. Round 4 has no document, and its commits carry no item IDs. Which commit closes each of the "6 items" in `STATUS.md` cannot be traced.
 - **Fix**: Use this document for the record, and tie each fix to its ID (`AB5-*`) and commit hash.
