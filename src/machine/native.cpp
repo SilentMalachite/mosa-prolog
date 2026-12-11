@@ -149,7 +149,11 @@ bool attachable(const Impl& machine, const Predicate* predicate, std::uint64_t f
   return clause_fingerprint(machine.atoms, *predicate) == fingerprint;
 }
 
+void hold_native_scans(Impl& machine, Predicate& predicate);
+
 void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::UnitState* unit) {
+  // 空ソース単位が既存アタッチ述語を直接上書きする場合も、開いた旧単位の選択点を先に scan_log へ記録する。
+  if (predicate.native != nullptr) hold_native_scans(machine, predicate);
   const bool prefers_heap = proc != nullptr && always_pushes_choice(predicate);
   predicate.native = proc;
   predicate.native_unit = unit;

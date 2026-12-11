@@ -392,6 +392,64 @@ void check_reinstall_same_unit_tag_preserves_live_state() {
         "both preserved U1 predicates and latest U2 predicate work after re-install");
 }
 
+constexpr std::string_view kOvScanSrc = "ov_scan(u1_first).\nov_scan(u1_second).\nov_trigger.\n";
+constinit rt::UnitTag kOvScanU1Tag{}, kOvScanU2Tag{};
+constexpr std::array<std::string_view, 2> kOvScanU1Atoms{"u1_first", "u2_only"};
+Machine* g_ov_scan_machine = nullptr;
+
+void ov_scan_u1(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  static constexpr std::array<std::uint32_t, 1> kAlt{rt::state_of(2, 0)};
+  if (state == rt::kCall) {
+    frame = rt::push_alternative(m, r, frame, &ov_scan_u1, kAlt);
+    if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  if (state == rt::state_of(2, 0)) {
+    return rt::interpret_clause(m, r, 0, frame, 2);
+  }
+  rt::fail(m);
+}
+
+void ov_scan_u2(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[1]))) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void ov_trigger_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const std::vector<rt::NativeEntry> u2_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u2)};
+  // 空ソース単位 U2 で既にアタッチ済みの ov_scan/1 を上書き attach し、続けて再定義で detach_native + retire_clauses を走らせる。
+  check(rt::install_unit(*g_ov_scan_machine,
+                         rt::NativeUnit{"ov_u2", "", &kOvScanU2Tag, u2_entries, kOvScanU1Atoms, {}}),
+        "install empty-source overlay unit U2");
+  check(g_ov_scan_machine->load_program("ov_scan(replaced).\n").ok, "redefine ov_scan/1 under parked choice point");
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+// テスト 6 (AB2-m02): 開いた Pick::Native 選択点（第 2 節が interpret_clause）がある状態で空ソース単位 U2 を上書き
+// attach し、さらに指示内再定義で retire_clauses が走っても、旧選択点が scan_log に保持されて第 2 解を返せることを検証。
+void check_empty_source_overlay_preserves_open_scans() {
+  const std::vector<rt::NativeEntry> u1_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u1),
+                                                entry_of(kOvScanSrc, "ov_trigger", 0, &ov_trigger_proc)};
+  auto machine = Machine::create();
+  g_ov_scan_machine = machine.get();
+  check(rt::install_unit(*machine, rt::NativeUnit{"ov_u1", kOvScanSrc, &kOvScanU1Tag, u1_entries, kOvScanU1Atoms, {}}),
+        "install initial U1 for empty-source overlay scan test");
+  const auto first = machine->query("ov_scan(X).");
+  check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "X = u1_first",
+        "ov_scan first solution leaves open U1 choice point");
+  check(machine->load_program(":- ov_trigger.\n").ok, "run directive triggering empty-source overlay + redefine");
+  const auto second = machine->next();
+  check(second.kind == mosa::StopKind::Success && !second.more &&
+            mosa::format_answer(*machine, second) == "X = u1_second",
+        "open U1 choice point preserves fallback clause across empty-source overlay and retire_clauses");
+  const auto fresh = machine->query("ov_scan(Y).");
+  check(fresh.kind == mosa::StopKind::Success && !fresh.more && mosa::format_answer(*machine, fresh) == "Y = replaced",
+        "subsequent query observes replaced clause");
+  g_ov_scan_machine = nullptr;
+}
+
 }  // namespace
 
 int main() {
@@ -400,5 +458,6 @@ int main() {
   check_failed_install_unit_and_resume_frame_cut();
   check_overflow_unit_icf_and_gc_compaction();
   check_reinstall_same_unit_tag_preserves_live_state();
+  check_empty_source_overlay_preserves_open_scans();
   return mosa_test::failures() == 0 ? 0 : 1;
 }
