@@ -24,8 +24,8 @@ namespace mosa::rt {
 struct Regs;
 // トランポリン 1 歩の間だけ単一の Impl::native_regs と非ルートのレジスタ状態を占有する。
 // 生成コードは install_unit / load_program / consult / query へ直接再入せず call_goal でゴールを積む（query / next 再入は常に禁止）。
-// 手書きテスト専用フックで install_unit / load_program / consult へ再入する場合に限り、再入前に frame_cont 等を退避して
-// RootScope で保護し、再入後は regs と frame を一切読まず proceed / fail のみで抜ける条件で許容する。
+// 節入口（state == kCall）の手書きテスト専用フックで install_unit / load_program / consult へ再入する場合に限り、再入前に
+// frame_cont 等を退避して RootScope で保護し、再入後は regs と frame を一切読まず proceed / fail のみで抜ける条件で許容する。
 using NativeProc = void (*)(Machine::Impl& machine, Regs& regs, std::uint64_t frame, std::uint32_t state);
 struct UnitTag { char unused = 0; };  // 翻訳単位ごとに constinit で 1 つ置く。番地だけを使う
 struct UnitState;                     // Machine ごとの単位の表。internal.hpp で定義する

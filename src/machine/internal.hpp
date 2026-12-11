@@ -620,7 +620,7 @@ void exit_box(Impl& machine, std::size_t extra_index);
                           std::span<const SharedTerm> shared = {});
 // clause/2 が見せる形が格納した IR と違うか（変数ゴール、Call、halt/0、catch の隠し引数）。
 [[nodiscard]] bool shown_differs(const IrTerm& term, bool as_goal);
-// この実装の組込手続き（ISO の外の *->/2 を含む制御構造 6 種を含み、内部の '$...' や '^^'/1 は含まない）。
+// この実装の組込手続き（ISO の外の *->/2 を含む制御構造 6 種と内部の '$...' を含み、'^^'/1 と :-/1,2 は含まない）。
 [[nodiscard]] bool is_builtin_procedure(const Impl& machine, std::uint32_t name, std::uint16_t arity);
 // :-/1 と :-/2。組込ではないが静的な手続きとして、assertz/1 も宣言も断る（iso-notes 7.4、レビュー M-14）。
 [[nodiscard]] bool neck_static(const Impl& machine, std::uint32_t name, std::uint16_t arity);
