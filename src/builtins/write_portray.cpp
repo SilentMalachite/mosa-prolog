@@ -2,8 +2,10 @@
 // portray/1 は user から呼び、その束縛は字面を取った後に戻す（レビュー H-24、H-25）。halt と例外の扱いは
 // write_pred.cpp の頭の注釈のとおり。引数の検査と誤り（existence_error(stream) を含む）は write_pred.cpp の
 // run_out と emit_written が受け持ち、ここは誤りを投げない。run_goal は with_output_to/2（write_capture.cpp）も使う。
-// write_pred.cpp から分けた（800 行の上限のため）。移しただけで、振る舞いは変えない。
-// テスト: tests/pl/print.pl, tests/pl/print_module.pl, tests/cpp/portray_halt_test.cpp, tests/pl/write.pl
+// write_pred.cpp から分けた（800 行の上限のため）。run_goal は Barrier より下の枠を保持し、disarm した Catch の
+// armed とログのみ戻す（レビュー AB3-I01）。
+// テスト: tests/pl/print.pl, tests/pl/print_module.pl, tests/cpp/portray_halt_test.cpp, tests/pl/write.pl,
+//   tests/pl/native.pl
 
 #include "write_internal.hpp"
 
@@ -24,7 +26,7 @@ namespace {
 
 struct Snap {
   std::size_t stack_floor = 0;
-  std::vector<std::size_t> disarmed_catches;
+  std::vector<CatchRecord> disarmed_catches;
   bool failed = false;
   bool exception = false;
   bool eval_abort = false;
@@ -94,20 +96,23 @@ Snap take_snap(const Impl& machine) {
   return saved;
 }
 
-void disarm(Impl& machine, std::size_t floor, std::vector<std::size_t>& disarmed) {
+void disarm(Impl& machine, std::size_t floor, std::vector<CatchRecord>& disarmed) {
   for (std::size_t index = 0; index < floor; ++index) {
     Entry& entry = machine.stack[index];
     if (entry.pick == Pick::Catch && entry.armed) {
       entry.armed = false;
-      disarmed.push_back(index);
+      disarmed.push_back(CatchRecord{index, entry.effect_id});
     }
   }
 }
 
-void restore_armed(Impl& machine, const std::vector<std::size_t>& disarmed) {
-  for (const std::size_t index : disarmed) {
-    assert(index < machine.stack.size() && machine.stack[index].pick == Pick::Catch);
-    machine.stack[index].armed = true;
+void restore_armed(Impl& machine, const std::vector<CatchRecord>& disarmed) {
+  for (const CatchRecord& record : disarmed) {
+    assert(record.index < machine.stack.size() && machine.stack[record.index].pick == Pick::Catch &&
+           machine.stack[record.index].effect_id == record.id);
+    if (record.index >= machine.stack.size()) continue;
+    Entry& entry = machine.stack[record.index];
+    if (entry.pick == Pick::Catch && entry.effect_id == record.id) entry.armed = true;
   }
 }
 
