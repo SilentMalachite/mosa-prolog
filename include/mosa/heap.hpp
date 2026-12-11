@@ -54,6 +54,7 @@ class Heap {
   Heap& operator=(const Heap&) = delete;
 
   // const の Heap からは原子を足せない（レビュー L-03）。
+  // Machine が所有する AtomTable と共有している場合は追記専用（別 AtomTable の代入・swap は禁止）。
   [[nodiscard]] AtomTable& atoms() { return atoms_; }
   [[nodiscard]] const AtomTable& atoms() const { return atoms_; }
   [[nodiscard]] std::size_t limit() const { return limit_; }

@@ -103,7 +103,7 @@ void prove_format_radix(Impl& machine, const Goal& goal) {
 }  // namespace
 
 bool run_format_support(Impl& machine, const Goal& goal) {
-  // どのゴールもここを通るので、名前を引く前に引数の数で外す。
+  // BuiltinTable からは $stream_column/2 と $format_radix/4 のみが届くが、直接呼び出しに備えてアリティと名前を照合する。
   if (goal.arity != 2 && goal.arity != 4) return false;
   const std::string_view name = machine.atoms.name(goal.name);
   if (goal.arity == 2 && name == "$stream_column") {

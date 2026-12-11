@@ -47,6 +47,8 @@ class Machine {
   Machine(const Machine&) = delete;
   Machine& operator=(const Machine&) = delete;
 
+  // 追記専用（intern / intern_char のみ）。BuiltinTable 等の内部表は構築時のアトム ID に依存するため、
+  // 返された参照への別 AtomTable の代入や swap は禁止。
   [[nodiscard]] AtomTable& atoms();
   [[nodiscard]] const AtomTable& atoms() const;
   [[nodiscard]] Heap& heap();
