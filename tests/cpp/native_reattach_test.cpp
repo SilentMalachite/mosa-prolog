@@ -450,6 +450,46 @@ void check_empty_source_overlay_preserves_open_scans() {
   g_ov_scan_machine = nullptr;
 }
 
+constinit rt::UnitTag kNullProcBaseTag{}, kNullProcBadTag{};
+
+// テスト 7 (AB3-m01): proc == nullptr の手書き NativeEntry を渡しても attach_unit が無視し、
+// 既存アタッチ済み述語の native/native_unit およびデタッチ済み述語の native_ids を破壊しないことを検証。
+void check_null_proc_entry_ignored() {
+  const std::vector<rt::NativeEntry> base_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u1)};
+  const std::vector<rt::NativeEntry> null_entries{entry_of(kOvScanSrc, "ov_scan", 1, nullptr)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine,
+                         rt::NativeUnit{"null_base", kOvScanSrc, &kNullProcBaseTag, base_entries, kOvScanU1Atoms, {}}),
+        "install base unit for null proc test");
+  auto& impl = mosa::engine_impl(*machine);
+  const auto key = mosa::PredKey{impl.user_module, impl.atoms.intern("ov_scan"), 1};
+  mosa::Predicate* pred = mosa::find_pred(impl, key);
+  check(pred != nullptr && pred->native == &ov_scan_u1 && pred->native_unit != nullptr, "base unit attached");
+  const auto* original_unit = pred->native_unit;
+
+  // アタッチ中に proc == nullptr 単位を重ねても既存アタッチが壊れないこと。
+  check(rt::install_unit(*machine, rt::NativeUnit{"null_while_attached", "", &kNullProcBadTag, null_entries, {}, {}}),
+        "install null-proc unit while attached");
+  check(pred->native == &ov_scan_u1 && pred->native_unit == original_unit,
+        "null-proc unit does not overwrite attached native/native_unit");
+
+  // 選択点を開いてデタッチした状態で proc == nullptr 単位を重ねても native_ids と第 2 解が保たれること。
+  const auto first = machine->query("ov_scan(X).");
+  check(first.kind == mosa::StopKind::Success && first.more && mosa::format_answer(*machine, first) == "X = u1_first",
+        "null-proc test first solution leaves choice point");
+  mosa::detach_native(impl, *pred);
+  check(pred->native == nullptr && pred->native_unit == nullptr && pred->native_ids.size() == 2,
+        "detached predicate retains native_ids");
+  check(rt::install_unit(*machine, rt::NativeUnit{"null_while_detached", "", &kNullProcBadTag, null_entries, {}, {}}),
+        "install null-proc unit while detached");
+  check(pred->native == nullptr && pred->native_unit == nullptr && pred->native_ids.size() == 2,
+        "null-proc unit keeps detached native_unit null and preserves native_ids");
+  const auto second = machine->next();
+  check(second.kind == mosa::StopKind::Success && !second.more &&
+            mosa::format_answer(*machine, second) == "X = u1_second",
+        "open detached choice point still yields second solution after null-proc install");
+}
+
 }  // namespace
 
 int main() {
@@ -459,5 +499,6 @@ int main() {
   check_overflow_unit_icf_and_gc_compaction();
   check_reinstall_same_unit_tag_preserves_live_state();
   check_empty_source_overlay_preserves_open_scans();
+  check_null_proc_entry_ignored();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

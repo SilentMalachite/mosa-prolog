@@ -24,7 +24,8 @@ rt::Regs make_native_regs(Impl& machine, const rt::UnitState* unit, std::size_t 
 }
 
 const rt::UnitState* frame_native_unit(const Impl& machine, std::uint64_t frame) {
-  assert(frame != rt::kRegFrame && frame != kNoFrame);
+  assert(frame != rt::kRegFrame && frame != kNoFrame && machine.heap.word_at(frame) == 0 &&
+         (machine.heap.word_at(frame + 1) & rt::kNativeBit) != 0);
   const std::uint64_t* base = machine.heap.data() + frame;
   const std::uint64_t info = base[1];
   const auto packed = static_cast<std::uint32_t>((info >> rt::kNativeUnitShift) & rt::kNativeUnitUnknown);
@@ -90,6 +91,7 @@ namespace rt {
 
 std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc, std::uint32_t state,
                            std::size_t cut, std::uint64_t cont, std::span<const Cell> vars) {
+  assert(proc != nullptr);
   if (vars.size() > kNativeCountMask) [[unlikely]] throw ResourceLimit("heap_limit");
   const bool inline_unit = regs.unit != nullptr && regs.unit->slot < kNativeUnitUnknown;
   const std::uint64_t packed =
@@ -110,6 +112,7 @@ std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc 
 
 std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
                                std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) {
+  assert(proc != nullptr);
   // バックトラックの restore_state で枠ごと消えないよう、entry.heap_mark の取得前にヒープへ実体化する。
   if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
   Entry entry;

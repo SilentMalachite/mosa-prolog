@@ -153,9 +153,10 @@ bool attachable(const Impl& machine, const Predicate* predicate, std::uint64_t f
 void hold_native_scans(Impl& machine, Predicate& predicate);
 
 void attach(Impl& machine, Predicate& predicate, rt::NativeProc proc, const rt::UnitState* unit) {
+  assert(proc != nullptr);
   // 空ソース単位が既存アタッチ述語を直接上書きする場合も、開いた旧単位の選択点を先に scan_log へ記録する。
   if (predicate.native != nullptr) hold_native_scans(machine, predicate);
-  const bool prefers_heap = proc != nullptr && always_pushes_choice(predicate);
+  const bool prefers_heap = always_pushes_choice(predicate);
   predicate.native = proc;
   predicate.native_unit = unit;
   predicate.native_prefers_heap = prefers_heap;
@@ -176,7 +177,7 @@ void attach_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit) {
   rt::UnitState& state = machine.native_units[slot];
   for (std::size_t index = 0; index < unit.entries.size(); ++index) {
     Predicate* predicate = find_pred(machine, state.entries[index]);
-    if (attachable(machine, predicate, unit.entries[index].fingerprint)) {
+    if (unit.entries[index].proc != nullptr && attachable(machine, predicate, unit.entries[index].fingerprint)) {
       attach(machine, *predicate, unit.entries[index].proc, &state);
     }
   }
