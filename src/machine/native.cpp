@@ -491,18 +491,21 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
     machine.native_next_pred = PredKey{callee.module, callee.name, callee.arity};
     return;
   }
+  if (args.size() > kMaxFunctorArity) throw ResourceLimit("heap_limit");
+  const auto arity = static_cast<std::uint16_t>(args.size());
   const auto at = machine.heap.allocate_words(kFrameHead + args.size());
   auto* words = writable(machine, at);
   words[0] = callee.name;
-  words[1] = pack_goal_word(callee.arity, callee.module);
+  words[1] = pack_goal_word(arity, callee.module);
   words[2] = cut;
   words[3] = cont;
   for (std::size_t index = 0; index < args.size(); ++index) words[kFrameHead + index] = args[index].raw();
   machine.native_reg_active = false;
   machine.ip = at;
-  // 外した述語と取り込んだ述語の proc/unit は空。デバッガ有効時は step の debug_wants_box / open_box を通すため
-  // native_next による直接呼び出しを抑止し、通常のゴール枠として run_boxed → enter_user → call_native に委ねる。
-  const bool direct = callee.proc != nullptr && !(machine.debug_on && machine.debug.console);
+  // 外した述語・取り込んだ述語・実引数と callee.arity が食い違う手書き呼び出し、およびデバッガ有効時は
+  // native_next による直接呼び出しを抑止し、通常のゴール枠として step → enter_user に委ねる。
+  const bool direct = callee.proc != nullptr && args.size() == callee.arity &&
+                      !(machine.debug_on && machine.debug.console);
   machine.native_next = direct ? callee.proc : nullptr;
   machine.native_next_unit = direct ? callee.unit : nullptr;
   machine.native_next_pred = direct ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};

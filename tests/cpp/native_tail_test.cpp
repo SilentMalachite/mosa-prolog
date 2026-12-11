@@ -7,6 +7,7 @@
 #include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/runtime.hpp"
+#include "mosa/writer.hpp"
 
 #include <array>
 #include <cstddef>
@@ -102,9 +103,10 @@ void check_generated_lists_tail_loop() {
   impl.gc_trigger = saved_trigger;
 }
 
-constexpr std::string_view kGuardSource = "ch(X, 1).\nch(X, 2).\ndet(a, 1).\ndet(b, 2).\n";
+constexpr std::string_view kGuardSource =
+    "ch(X, 1).\nch(X, 2).\ndet(a, 1).\ndet(b, 2).\ndet(a, 1, wrap(ok)).\n";
 constinit rt::UnitTag kGuardTag{};
-constexpr std::array<std::string_view, 2> kGuardAtoms{"a", "b"};
+constexpr std::array<std::string_view, 5> kGuardAtoms{"a", "b", "wrap", "alive", "ok"};
 constexpr std::array<rt::NativeCallee, 2> kGuardCalls{
     rt::NativeCallee{"user", "ch", 2},
     rt::NativeCallee{"user", "det", 2},
@@ -115,6 +117,21 @@ void guard_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_
   if (state != rt::kCall) return rt::fail(m);
   g_last_frame = frame;
   rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void det_guard_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  g_last_frame = frame;
+  const Cell first = rt::deref(rt::arg(r, frame, 0));
+  if (first.raw() == rt::atom_cell(r.atoms[0]).raw()) {
+    if (!rt::unify(m, rt::arg(r, frame, 1), rt::small_int(1))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  if (first.raw() == rt::atom_cell(r.atoms[1]).raw()) {
+    if (!rt::unify(m, rt::arg(r, frame, 1), rt::small_int(2))) return rt::fail(m);
+    return rt::proceed(m, rt::frame_cont(r, frame));
+  }
+  rt::fail(m);
 }
 
 rt::NativeEntry entry_of(std::string_view source, std::string_view name, std::uint16_t arity, rt::NativeProc proc) {
@@ -130,7 +147,7 @@ rt::NativeEntry entry_of(std::string_view source, std::string_view name, std::ui
 // args.size() != callee.arity の不整合手書き呼び出しでもレジスタ経路を回避して安全に動くことを検証。
 void check_always_choice_prefers_heap_and_arity_guard() {
   const std::vector<rt::NativeEntry> entries{entry_of(kGuardSource, "ch", 2, &guard_proc),
-                                             entry_of(kGuardSource, "det", 2, &guard_proc)};
+                                             entry_of(kGuardSource, "det", 2, &det_guard_proc)};
   auto machine = Machine::create();
   check(rt::install_unit(*machine, rt::NativeUnit{"guard", kGuardSource, &kGuardTag, entries, kGuardAtoms, kGuardCalls}),
         "install guard");
@@ -158,13 +175,75 @@ void check_always_choice_prefers_heap_and_arity_guard() {
             mosa::run_loop(impl).kind == mosa::StopKind::Success && g_last_frame == rt::kRegFrame,
         "deterministic callee uses kRegFrame with zero heap alloc");
   mosa::drop_run(impl);
+}
 
-  // args.size() (1) != callee.arity (2) の不整合呼び出しはレジスタ経路を回避しヒープ枠へ落とす。
+// args.size() (1) < callee.arity (2) の不整合呼び出しがヒープ 5 語だけを確保し、直後の隣枠の GC マークも壊さず det/1 として評価されることを検証。
+void check_call_goal_under_arity_and_gc() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kGuardSource, "ch", 2, &guard_proc),
+                                             entry_of(kGuardSource, "det", 2, &det_guard_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"guard_under", kGuardSource, &kGuardTag, entries, kGuardAtoms, kGuardCalls}),
+        "install guard_under");
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kGuardTag);
+
+  static_cast<void>(rt::alloc(impl, 16));
+  const Cell live_wrap = rt::put_struct(rt::alloc(impl, 2), regs.atoms[2], std::array<Cell, 1>{rt::atom_cell(regs.atoms[3])});
   const std::array<Cell, 1> args1{rt::atom_cell(regs.atoms[0])};
   const std::size_t before_bad = impl.heap.size();
   rt::call_goal(impl, regs, 1, args1, mosa::kNoFrame, 0);
-  check(impl.heap.size() - before_bad == rt::kFrameHead + 1 && !impl.native_reg_active && impl.ip != rt::kRegFrame,
-        "mismatched args.size() != callee.arity avoids register path");
+  check(impl.heap.size() - before_bad == rt::kFrameHead + 1 && !impl.native_reg_active && impl.ip != rt::kRegFrame &&
+            impl.native_next == nullptr,
+        "mismatched args.size() < callee.arity allocates exact frame and suppresses direct native_next");
+  const auto neighbor =
+      rt::resume_frame(impl, regs, &guard_proc, rt::state_of(1, 1), 0, mosa::kNoFrame, std::array<Cell, 1>{live_wrap});
+  rt::push_branch(impl, neighbor, 0);
+  mosa::collect_garbage(impl);
+  const auto moved_neighbor = impl.stack.back().redo_goal;
+  const Cell survived = rt::deref(rt::var(rt::regs(impl, kGuardTag), moved_neighbor, 0));
+  check(mosa::write_term(machine->heap(), machine->operators(), survived, mosa::WriteOptions{}, {}) == "wrap(alive)",
+        "adjacent Ctrl::Native frame variable survives GC compaction after under-arity call_goal");
+  impl.stack.pop_back();
+  g_last_frame = 999;
+  const auto under = mosa::run_loop(impl);
+  const std::string under_err =
+      under.kind == mosa::StopKind::Exception
+          ? mosa::write_term(machine->heap(), machine->operators(), under.exception, mosa::WriteOptions{}, {})
+          : "";
+  check(g_last_frame == 999 && under.kind == mosa::StopKind::Exception &&
+            under_err.find("existence_error(procedure,det/1)") != std::string::npos,
+        "under-arity call_goal raises existence_error(procedure, det/1): " + under_err);
+  mosa::drop_run(impl);
+}
+
+void check_call_goal_over_arity_and_limit() {
+  const std::vector<rt::NativeEntry> entries{entry_of(kGuardSource, "det", 2, &det_guard_proc)};
+  auto machine = Machine::create();
+  check(rt::install_unit(*machine, rt::NativeUnit{"guard_over", kGuardSource, &kGuardTag, entries, kGuardAtoms, kGuardCalls}),
+        "install guard_over");
+  auto& impl = mosa::engine_impl(*machine);
+  const rt::Regs regs = rt::regs(impl, kGuardTag);
+
+  // args.size() (3) > callee.arity (2): 第 3 引数の複合項が GC でマークされ、インタプリタ節 det/3 で成功すること。
+  static_cast<void>(rt::alloc(impl, 16));
+  const Cell wrap_ok = rt::put_struct(rt::alloc(impl, 2), regs.atoms[2], std::array<Cell, 1>{rt::atom_cell(regs.atoms[4])});
+  const std::array<Cell, 3> args3{rt::atom_cell(regs.atoms[0]), rt::small_int(1), wrap_ok};
+  rt::call_goal(impl, regs, 1, args3, mosa::kNoFrame, 0);
+  mosa::collect_garbage(impl);
+  g_last_frame = 999;
+  const auto over = mosa::run_loop(impl);
+  check(g_last_frame == 999 && over.kind == mosa::StopKind::Success,
+        "over-arity call_goal preserves trailing arguments across GC and dispatches to det/3");
+  mosa::drop_run(impl);
+
+  const std::vector<Cell> huge(mosa::kMaxFunctorArity + 1, rt::small_int(0));
+  bool hit_limit = false;
+  try {
+    rt::call_goal(impl, regs, 1, huge, mosa::kNoFrame, 0);
+  } catch (const mosa::ResourceLimit& err) {
+    hit_limit = (std::string_view{err.what()} == "heap_limit");
+  }
+  check(hit_limit, "call_goal above kMaxFunctorArity throws ResourceLimit(heap_limit)");
   mosa::drop_run(impl);
 }
 
@@ -406,6 +485,8 @@ void check_tail_loop_yields_to_debugger_boxes() {
 int main() {
   check_generated_lists_tail_loop();
   check_always_choice_prefers_heap_and_arity_guard();
+  check_call_goal_under_arity_and_gc();
+  check_call_goal_over_arity_and_limit();
   check_load_preserves_reg_frame_and_resets();
   check_reattach_stops_stale_tail_loop();
   check_tail_loop_yields_to_debugger_boxes();
