@@ -43,26 +43,28 @@ static_assert(sizeof(void*) == sizeof(std::uintptr_t));
 
 void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
   ++g_news;
-  const std::size_t requested = std::max(static_cast<std::size_t>(alignment), alignof(void*));
-  const std::size_t align = std::bit_ceil(requested);
+  const auto raw_align = static_cast<std::size_t>(alignment);
+  if (!std::has_single_bit(raw_align)) return nullptr;
+  const std::size_t align = std::max(raw_align, alignof(void*));
   const std::size_t payload = size == 0 ? 1 : size;
-  if (align == 0 || payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  if (payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
   void* raw = std::malloc(payload + align + sizeof(void*));
   if (raw == nullptr) return nullptr;
-  const std::uintptr_t base = std::bit_cast<std::uintptr_t>(raw) + sizeof(void*);
-  const std::uintptr_t aligned = (base + (align - 1)) & ~(static_cast<std::uintptr_t>(align) - 1);
-  void* header = std::bit_cast<void*>(aligned - sizeof(void*));
-  std::memcpy(header, &raw, sizeof(void*));
+  auto* const raw_bytes = static_cast<unsigned char*>(raw);
+  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes + sizeof(void*));
+  const std::size_t pad = static_cast<std::size_t>((align - (base_addr & (align - 1))) & (align - 1));
+  unsigned char* const aligned = raw_bytes + sizeof(void*) + pad;
+  std::memcpy(aligned - sizeof(void*), &raw, sizeof(void*));
   ++g_live;
-  return std::bit_cast<void*>(aligned);
+  return aligned;
 }
 
 void free_aligned_counted(void* block) noexcept {
   if (block == nullptr) return;
   --g_live;
-  const std::uintptr_t aligned = std::bit_cast<std::uintptr_t>(block);
+  const auto* const aligned = static_cast<const unsigned char*>(block);
   void* raw = nullptr;
-  std::memcpy(&raw, std::bit_cast<const void*>(aligned - sizeof(void*)), sizeof(void*));
+  std::memcpy(&raw, aligned - sizeof(void*), sizeof(void*));
   std::free(raw);
 }
 
@@ -183,6 +185,36 @@ void check_aligned_allocator_overloads() {
                    "nothrow aligned array new counted and aligned");
   ::operator delete[](s, kAlign, std::nothrow);
   mosa_test::check(g_live == live0, "nothrow aligned array delete balanced");
+}
+
+void check_aligned_allocator_unsized_and_invalid() {
+  constexpr std::align_val_t kAlign{64};
+  const std::size_t live0 = g_live;
+
+  void* const u = ::operator new(32, kAlign);
+  void* volatile keep_u = u;
+  mosa_test::check(keep_u != nullptr && g_live == live0 + 1, "aligned scalar new for unsized delete");
+  ::operator delete(u, kAlign);
+  mosa_test::check(g_live == live0, "unsized aligned scalar delete balanced");
+
+  void* const v = ::operator new[](64, kAlign);
+  void* volatile keep_v = v;
+  mosa_test::check(keep_v != nullptr && g_live == live0 + 1, "aligned array new for unsized delete");
+  ::operator delete[](v, kAlign);
+  mosa_test::check(g_live == live0, "unsized aligned array delete balanced");
+
+  // 0・非 2 べき・size_t 上限付近のアライメントは std::bit_ceil の UB を踏まず nullptr を返すこと。
+  // ::operator new の直接呼び出しはコンパイラの alloc_align 属性が 2 べき前提を仮定するため、alloc_aligned_counted を直接検証する。
+  constexpr std::size_t kTopBit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
+  mosa_test::check(alloc_aligned_counted(16, std::align_val_t{0}) == nullptr,
+                   "zero alignment rejected");
+  mosa_test::check(alloc_aligned_counted(16, std::align_val_t{24}) == nullptr,
+                   "non-power-of-two alignment rejected");
+  mosa_test::check(alloc_aligned_counted(std::numeric_limits<std::size_t>::max() - 32, std::align_val_t{kTopBit}) == nullptr,
+                   "oversized power-of-two alignment overflow rejected");
+  mosa_test::check(alloc_aligned_counted(16, std::align_val_t{kTopBit + 1}) == nullptr,
+                   "oversized non-power-of-two alignment rejected without UB");
+  mosa_test::check(g_live == live0, "rejected aligned allocations leave live count intact");
 }
 
 std::size_t measure_vector_allocs(std::size_t arity) {
@@ -480,6 +512,7 @@ void check_heap_limit_safety() {
 int main() {
   check_allocator_overloads();
   check_aligned_allocator_overloads();
+  check_aligned_allocator_unsized_and_invalid();
   check_zero_alloc_up_to_16();
   check_zero_alloc_call_leaf();
   check_fallback_above_16_and_order();
