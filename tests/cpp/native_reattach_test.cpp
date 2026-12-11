@@ -450,7 +450,7 @@ void check_empty_source_overlay_preserves_open_scans() {
   g_ov_scan_machine = nullptr;
 }
 
-constinit rt::UnitTag kNullProcBaseTag{}, kNullProcBadTag{};
+constinit rt::UnitTag kNullProcBaseTag{}, kNullProcAttachedTag{}, kNullProcDetachedTag{};
 
 // テスト 7 (AB3-m01): proc == nullptr の手書き NativeEntry を渡しても attach_unit が無視し、
 // 既存アタッチ済み述語の native/native_unit およびデタッチ済み述語の native_ids を破壊しないことを検証。
@@ -468,7 +468,8 @@ void check_null_proc_entry_ignored() {
   const auto* original_unit = pred->native_unit;
 
   // アタッチ中に proc == nullptr 単位を重ねても既存アタッチが壊れないこと。
-  check(rt::install_unit(*machine, rt::NativeUnit{"null_while_attached", "", &kNullProcBadTag, null_entries, {}, {}}),
+  check(rt::install_unit(*machine,
+                         rt::NativeUnit{"null_while_attached", "", &kNullProcAttachedTag, null_entries, {}, {}}),
         "install null-proc unit while attached");
   check(pred->native == &ov_scan_u1 && pred->native_unit == original_unit,
         "null-proc unit does not overwrite attached native/native_unit");
@@ -480,7 +481,8 @@ void check_null_proc_entry_ignored() {
   mosa::detach_native(impl, *pred);
   check(pred->native == nullptr && pred->native_unit == nullptr && pred->native_ids.size() == 2,
         "detached predicate retains native_ids");
-  check(rt::install_unit(*machine, rt::NativeUnit{"null_while_detached", "", &kNullProcBadTag, null_entries, {}, {}}),
+  check(rt::install_unit(*machine,
+                         rt::NativeUnit{"null_while_detached", "", &kNullProcDetachedTag, null_entries, {}, {}}),
         "install null-proc unit while detached");
   check(pred->native == nullptr && pred->native_unit == nullptr && pred->native_ids.size() == 2,
         "null-proc unit keeps detached native_unit null and preserves native_ids");
