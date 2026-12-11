@@ -23,12 +23,12 @@
 | ID | フェーズ | 重大度 | 項目 | 場所 | 状態 |
 | --- | --- | --- | --- | --- | --- |
 | AB5-I01 | Phase B | Important | `ov_trigger_proc` に足した `RootScope` と `:- garbage_collect.` を、テストが検出できない | `tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`) |
-| AB5-I02 | Phase B | Important | NativeProc の非再入契約が、直接再入に依存するテストと矛盾する | `include/mosa/runtime.hpp:25-26`、`tests/cpp/native_tail_test.cpp:340-360`、`tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`) |
+| AB5-I02 | Phase B | Important | NativeProc の非再入契約が、直接再入に依存するテストと矛盾する | `include/mosa/runtime.hpp:25-26`、`tests/cpp/native_tail_test.cpp:340-360`、`tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`, `79b029cb`) |
 | AB5-I03 | Phase B | Important | 新しい防御 assert が生成コードの経路で評価されない | `.github/workflows/ci.yml:245`、`tests/mosac_tests.cmake:317`、`include/mosa/runtime.hpp:218-221` | done (`59ecb2dd`) |
 | AB5-m01 | Phase B | Minor | 不変条件が崩れると `~GoalStackGuard` が巻き戻しの途中で例外を投げうる | `src/builtins/write_portray.cpp:125-155` | done (`5a896905`) |
 | AB5-m02 | Phase B | Minor | `check_run_goal_unwinds_on_resource_limit` の一部の検査がガードの有無を見分けられない | `tests/cpp/choice_exit_test.cpp:105-142` | done (`5a896905`) |
 | AB5-m03 | Phase B | Minor | `finish()` より後の失敗はガードの外で、コメントがそれを書いていない | `src/builtins/write_portray.cpp:136`、`267-275` | done (`5a896905`) |
-| AB5-m04 | Phase A/B | Minor | `is_builtin_procedure` のコメントが「ISO 7.5.2」と書くが ISO の外の手続きを含む | `src/machine/internal.hpp:161` | done (`5a896905`) |
+| AB5-m04 | Phase A/B | Minor | `is_builtin_procedure` のコメントが「ISO 7.5.2」と書くが ISO の外の手続きを含む | `src/machine/internal.hpp:161` | done (`5a896905`, `79b029cb`) |
 | AB5-m05 | Phase A/B | Minor | 第 4 回はレビュー文書も、コミットの項目 ID もない | `docs/STATUS.md:7`、コミット `60c78671..90c63662` | done (`8cd5191a`) |
 | AB5-m06 | Phase A | Minor | `931a08d2` のコミットメッセージがコードと合わず、断った確保でも `g_news` が増える | `tests/cpp/embody_alloc_test.cpp:44-60` | done (`f7c733a9`) |
 | AB5-m07 | Phase B | Minor | テストがゴール枠を手で組み、先頭の語を初期化しない | `tests/cpp/choice_exit_test.cpp:120-123` | done (`5a896905`) |
@@ -44,7 +44,7 @@
 
 ### AB5-I02. 非再入契約がテストと矛盾する
 
-- **状態**：done (`97e225b0`)
+- **状態**：done (`97e225b0`, `79b029cb`)
 - **場所**：`include/mosa/runtime.hpp:25-26`（`NativeProc` のコメント）、`tests/cpp/native_tail_test.cpp:340-360`（`reattach_hook_proc`）、`tests/cpp/native_reattach_test.cpp:419-431`（`ov_trigger_proc`）
 - **問題**：`runtime.hpp` は、NativeProc から `install_unit`、`load_program`、`consult`、`query` へ直接再入してはならないと書くようになった。ところが `reattach_hook_proc` と `ov_trigger_proc` はまさにそれをしており、新しい `ReMode::DirectiveGc` のケースで回帰テストはさらにそれに依存した。文書は禁じ、実装は検出せず、テストは依存している。
 - **修正**：次のどちらかにする。
@@ -89,7 +89,7 @@
 
 ### AB5-m04. `is_builtin_procedure` のコメントが不正確
 
-- **状態**：done (`5a896905`)
+- **状態**：done (`5a896905`, `79b029cb`)
 - **場所**：`src/machine/internal.hpp:161`
 - **問題**：コメントは「ISO 7.5.2 の組込手続き（制御構造 6 種を含む）」と書く。6 つの `kNone` の行には ISO に無い `*->`/2 が入り、集合には `false`/0 と `:`/2 も入る。
 - **修正**：「ISO 7.5.2 の」を消すか、「この実装の組込手続き（ISO の外の `*->`/2 を含む）」と書き直す。
@@ -101,11 +101,11 @@
 - **問題**：第 1〜3 回は、項目 ID と完了ハッシュを日英の `docs/review-*.md` に記録した。第 4 回は文書が無く、コミットにも項目 ID が無い。`STATUS.md` の「6 items」のそれぞれをどのコミットが閉じたのか追えない。
 - **修正**：この文書を記録に使い、修正ごとに ID（`AB5-*`）とコミットのハッシュを結び付ける。
 - **`60c78671..90c63662`（前 `STATUS.md` の「6 items」）の対応記録**：
-  1. `NativeProc` の再入契約コメントと手書きテスト継続の `RootScope` 保護：`60c78671`（追補：`97e225b0` の `AB5-I01` / `AB5-I02`）。
+  1. `NativeProc` の再入契約コメントと手書きテスト継続の `RootScope` 保護：`60c78671`（追補：`97e225b0`, `79b029cb` の `AB5-I01` / `AB5-I02`）。
   2. `cont != kRegFrame` と `push_catch` の `kNativeBit` 防御 assert：`60c78671`（追補：`59ecb2dd` の `AB5-I03`）。
   3. `embody_alloc_test` のアライン付き `operator new`/`delete` の UB 回避と拒否検証：`931a08d2`（追補：`f7c733a9` の `AB5-m06`）。
   4. `write_portray::run_goal` の `ResourceLimit` 送出時 `GoalStackGuard` RAII 復元：`86a1bf51`（追補：`5a896905` の `AB5-m01` / `AB5-m02` / `AB5-m03` / `AB5-m07`）。
-  5. `is_builtin_procedure` のコメントと `write_goal_frame` の assert：`86a1bf51`（追補：`5a896905` の `AB5-m04`）。
+  5. `is_builtin_procedure` のコメントと `write_goal_frame` の assert：`86a1bf51`（追補：`5a896905`, `79b029cb` の `AB5-m04`）。
   6. `README.md` / `README.ja.md` の差分テスト一致件数 `7,420/7,420` 同期と `STATUS.md` 更新：`90c63662`。
 
 ### AB5-m06. `embody_alloc_test` のコミットメッセージと計数

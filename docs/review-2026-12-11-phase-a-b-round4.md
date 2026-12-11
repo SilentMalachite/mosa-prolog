@@ -23,12 +23,12 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 | ID | Phase | Severity | Item | Where | Status |
 | --- | --- | --- | --- | --- | --- |
 | AB5-I01 | Phase B | Important | The `RootScope` and `:- garbage_collect.` added to `ov_trigger_proc` are not detected by the test | `tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`) |
-| AB5-I02 | Phase B | Important | The NativeProc no-re-entry contract contradicts the tests that rely on direct re-entry | `include/mosa/runtime.hpp:25-26`, `tests/cpp/native_tail_test.cpp:340-360`, `tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`) |
+| AB5-I02 | Phase B | Important | The NativeProc no-re-entry contract contradicts the tests that rely on direct re-entry | `include/mosa/runtime.hpp:25-26`, `tests/cpp/native_tail_test.cpp:340-360`, `tests/cpp/native_reattach_test.cpp:419-431` | done (`97e225b0`, `79b029cb`) |
 | AB5-I03 | Phase B | Important | The new defensive asserts are not evaluated on the generated-code path | `.github/workflows/ci.yml:245`, `tests/mosac_tests.cmake:317`, `include/mosa/runtime.hpp:218-221` | done (`59ecb2dd`) |
 | AB5-m01 | Phase B | Minor | `~GoalStackGuard` can throw during unwinding when the invariant is broken | `src/builtins/write_portray.cpp:125-155` | done (`5a896905`) |
 | AB5-m02 | Phase B | Minor | Some checks of `check_run_goal_unwinds_on_resource_limit` cannot tell whether the guard is present | `tests/cpp/choice_exit_test.cpp:105-142` | done (`5a896905`) |
 | AB5-m03 | Phase B | Minor | Failures after `finish()` are outside the guard, and the comment does not say so | `src/builtins/write_portray.cpp:136`, `267-275` | done (`5a896905`) |
-| AB5-m04 | Phase A/B | Minor | The comment on `is_builtin_procedure` says "ISO 7.5.2" but includes non-ISO procedures | `src/machine/internal.hpp:161` | done (`5a896905`) |
+| AB5-m04 | Phase A/B | Minor | The comment on `is_builtin_procedure` says "ISO 7.5.2" but includes non-ISO procedures | `src/machine/internal.hpp:161` | done (`5a896905`, `79b029cb`) |
 | AB5-m05 | Phase A/B | Minor | Round 4 has no review document and no item IDs in its commits | `docs/STATUS.md:7`, commits `60c78671..90c63662` | done (`8cd5191a`) |
 | AB5-m06 | Phase A | Minor | The `931a08d2` commit message does not match the code, and rejected allocations increment `g_news` | `tests/cpp/embody_alloc_test.cpp:44-60` | done (`f7c733a9`) |
 | AB5-m07 | Phase B | Minor | The test builds a goal frame by hand and leaves its head words uninitialized | `tests/cpp/choice_exit_test.cpp:120-123` | done (`5a896905`) |
@@ -44,7 +44,7 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 
 ### AB5-I02. The no-re-entry contract contradicts the tests
 
-- **Status**: done (`97e225b0`)
+- **Status**: done (`97e225b0`, `79b029cb`)
 - **Where**: `include/mosa/runtime.hpp:25-26` (the comment on `NativeProc`), `tests/cpp/native_tail_test.cpp:340-360` (`reattach_hook_proc`), `tests/cpp/native_reattach_test.cpp:419-431` (`ov_trigger_proc`)
 - **Problem**: `runtime.hpp` now says a NativeProc must not re-enter `install_unit`, `load_program`, `consult` or `query` directly. `reattach_hook_proc` and `ov_trigger_proc` do exactly that, and the new `ReMode::DirectiveGc` case makes the regression tests depend on it even more. The result is a behavior that the documentation forbids, the implementation does not detect, and the tests rely on.
 - **Fix**: Choose one.
@@ -89,7 +89,7 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 
 ### AB5-m04. Inaccurate comment on `is_builtin_procedure`
 
-- **Status**: done (`5a896905`)
+- **Status**: done (`5a896905`, `79b029cb`)
 - **Where**: `src/machine/internal.hpp:161`
 - **Problem**: The comment says "ISO 7.5.2 built-in procedures (including the 6 control constructs)". The 6 `kNone` rows include `*->`/2, which is not in ISO, and the set also includes `false`/0 and `:`/2.
 - **Fix**: Remove "ISO 7.5.2" or reword it as "the built-in procedures of this implementation (including the non-ISO `*->`/2)".
@@ -101,11 +101,11 @@ Review of the four commits made after [review-2026-12-11-phase-a-b-round3.md](re
 - **Problem**: Rounds 1–3 recorded item IDs and completion hashes in `docs/review-*.md` in both languages. Round 4 has no document, and its commits carry no item IDs. Which commit closes each of the "6 items" in `STATUS.md` cannot be traced.
 - **Fix**: Use this document for the record, and tie each fix to its ID (`AB5-*`) and commit hash.
 - **Trace of `60c78671..90c63662` ("6 items" in prior `STATUS.md`)**:
-  1. `NativeProc` re-entry contract comment and test continuation `RootScope` protection: `60c78671` (follow-up: `AB5-I01` / `AB5-I02` in `97e225b0`).
+  1. `NativeProc` re-entry contract comment and test continuation `RootScope` protection: `60c78671` (follow-up: `AB5-I01` / `AB5-I02` in `97e225b0`, `79b029cb`).
   2. Defensive `cont != kRegFrame` and `push_catch` `kNativeBit` asserts: `60c78671` (follow-up: `AB5-I03` in `59ecb2dd`).
   3. Aligned `operator new`/`delete` UB-free padding and rejected-alignment tests in `embody_alloc_test`: `931a08d2` (follow-up: `AB5-m06` in `f7c733a9`).
   4. `GoalStackGuard` RAII unwinding on `ResourceLimit` in `write_portray::run_goal`: `86a1bf51` (follow-up: `AB5-m01` / `AB5-m02` / `AB5-m03` / `AB5-m07` in `5a896905`).
-  5. `is_builtin_procedure` comment and `write_goal_frame` assert: `86a1bf51` (follow-up: `AB5-m04` in `5a896905`).
+  5. `is_builtin_procedure` comment and `write_goal_frame` assert: `86a1bf51` (follow-up: `AB5-m04` in `5a896905`, `79b029cb`).
   6. `README.md` / `README.ja.md` `7,420/7,420` differential test agreement count sync and `STATUS.md` update: `90c63662`.
 
 ### AB5-m06. Commit message and counting in `embody_alloc_test`
