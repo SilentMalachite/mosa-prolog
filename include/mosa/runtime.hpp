@@ -192,12 +192,15 @@ inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
   regs.reg_args[index] = value;
 }
 [[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
-  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0 &&
+         (regs.words[frame + 1] & kNativeBit) != 0 &&
+         index < static_cast<std::size_t>((regs.words[frame + 1] >> 32) & kNativeCountMask));
   return Cell{regs.words[frame + kNativeVars + index]};
 }
-// Ctrl::Native 再開枠（語 0 == 0）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
+// Ctrl::Native 再開枠（語 0 == 0 かつ語 1 に kNativeBit）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
 [[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
-  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0);
+  assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0 &&
+         (regs.words[frame + 1] & kNativeBit) != 0);
   return regs.words[frame + 2];
 }
 // ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
