@@ -5,10 +5,14 @@
 #include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <string_view>
@@ -31,6 +35,35 @@ void free_counted(void* block) noexcept {
   if (block == nullptr) return;
   --g_live;
   std::free(block);
+}
+
+// 3 OS（MSVC 含む）で std::aligned_alloc の有無や制約に依存せず C++17 std::align_val_t 確保を計数するため、
+// 余剰領域に元ポインタを格納する標準 C++20 のみのアライメントラッパを使う。
+static_assert(sizeof(void*) == sizeof(std::uintptr_t));
+
+void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
+  ++g_news;
+  const std::size_t requested = std::max(static_cast<std::size_t>(alignment), alignof(void*));
+  const std::size_t align = std::bit_ceil(requested);
+  const std::size_t payload = size == 0 ? 1 : size;
+  if (align == 0 || payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  void* raw = std::malloc(payload + align + sizeof(void*));
+  if (raw == nullptr) return nullptr;
+  const std::uintptr_t base = std::bit_cast<std::uintptr_t>(raw) + sizeof(void*);
+  const std::uintptr_t aligned = (base + (align - 1)) & ~(static_cast<std::uintptr_t>(align) - 1);
+  void* header = std::bit_cast<void*>(aligned - sizeof(void*));
+  std::memcpy(header, &raw, sizeof(void*));
+  ++g_live;
+  return std::bit_cast<void*>(aligned);
+}
+
+void free_aligned_counted(void* block) noexcept {
+  if (block == nullptr) return;
+  --g_live;
+  const std::uintptr_t aligned = std::bit_cast<std::uintptr_t>(block);
+  void* raw = nullptr;
+  std::memcpy(&raw, std::bit_cast<const void*>(aligned - sizeof(void*)), sizeof(void*));
+  std::free(raw);
 }
 
 }  // namespace
@@ -58,6 +91,33 @@ void operator delete[](void* block) noexcept { free_counted(block); }
 void operator delete[](void* block, std::size_t) noexcept { free_counted(block); }
 void operator delete[](void* block, const std::nothrow_t&) noexcept { free_counted(block); }
 
+void* operator new(std::size_t size, std::align_val_t alignment) {
+  void* block = alloc_aligned_counted(size, alignment);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+  return alloc_aligned_counted(size, alignment);
+}
+
+void* operator new[](std::size_t size, std::align_val_t alignment) {
+  void* block = alloc_aligned_counted(size, alignment);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+  return alloc_aligned_counted(size, alignment);
+}
+
+void operator delete(void* block, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete(void* block, std::size_t, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete(void* block, std::align_val_t, const std::nothrow_t&) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::size_t, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::align_val_t, const std::nothrow_t&) noexcept { free_aligned_counted(block); }
+
 namespace {
 
 void check_allocator_overloads() {
@@ -84,11 +144,54 @@ void check_allocator_overloads() {
   mosa_test::check(g_live == live0, "nothrow array delete balanced");
 }
 
+void check_aligned_allocator_overloads() {
+  constexpr std::align_val_t kAlign{64};
+  const std::size_t live0 = g_live;
+
+  const std::size_t news0 = g_news;
+  void* const p = ::operator new(32, kAlign);
+  void* volatile keep_p = p;
+  mosa_test::check(keep_p != nullptr && (std::bit_cast<std::uintptr_t>(p) % 64) == 0 && g_news == news0 + 1 &&
+                       g_live == live0 + 1,
+                   "aligned scalar new counted and aligned");
+  ::operator delete(p, 32, kAlign);
+  mosa_test::check(g_live == live0, "sized aligned scalar delete balanced");
+
+  const std::size_t news1 = g_news;
+  void* const q = ::operator new(32, kAlign, std::nothrow);
+  void* volatile keep_q = q;
+  mosa_test::check(keep_q != nullptr && (std::bit_cast<std::uintptr_t>(q) % 64) == 0 && g_news == news1 + 1 &&
+                       g_live == live0 + 1,
+                   "nothrow aligned scalar new counted and aligned");
+  ::operator delete(q, kAlign, std::nothrow);
+  mosa_test::check(g_live == live0, "nothrow aligned scalar delete balanced");
+
+  const std::size_t news2 = g_news;
+  void* const r = ::operator new[](64, kAlign);
+  void* volatile keep_r = r;
+  mosa_test::check(keep_r != nullptr && (std::bit_cast<std::uintptr_t>(r) % 64) == 0 && g_news == news2 + 1 &&
+                       g_live == live0 + 1,
+                   "aligned array new counted and aligned");
+  ::operator delete[](r, 64, kAlign);
+  mosa_test::check(g_live == live0, "sized aligned array delete balanced");
+
+  const std::size_t news3 = g_news;
+  void* const s = ::operator new[](64, kAlign, std::nothrow);
+  void* volatile keep_s = s;
+  mosa_test::check(keep_s != nullptr && (std::bit_cast<std::uintptr_t>(s) % 64) == 0 && g_news == news3 + 1 &&
+                       g_live == live0 + 1,
+                   "nothrow aligned array new counted and aligned");
+  ::operator delete[](s, kAlign, std::nothrow);
+  mosa_test::check(g_live == live0, "nothrow aligned array delete balanced");
+}
+
 std::size_t measure_vector_allocs(std::size_t arity) {
   const std::size_t before = g_news;
   std::vector<mosa::Cell> probe(arity);
-  // Release ビルドのヒープ確保除去を防ぐため、先頭要素を volatile 経由で観測する。
+  // C++20 のヒープ確保除去（[expr.new]/13）を防ぐため、要素値に加えてバッファ先頭番地も volatile 経由で観測する。
+  const void* volatile keep_ptr = probe.data();
   const volatile std::uint64_t touched = probe.empty() ? 0 : probe[0].raw();
+  (void)keep_ptr;
   (void)touched;
   return g_news - before;
 }
@@ -376,6 +479,7 @@ void check_heap_limit_safety() {
 
 int main() {
   check_allocator_overloads();
+  check_aligned_allocator_overloads();
   check_zero_alloc_up_to_16();
   check_zero_alloc_call_leaf();
   check_fallback_above_16_and_order();
