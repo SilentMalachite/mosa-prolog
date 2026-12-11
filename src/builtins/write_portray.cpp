@@ -11,6 +11,7 @@
 
 #include "mosa/writer.hpp"
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -22,7 +23,8 @@ using namespace write_internal;
 namespace {
 
 struct Snap {
-  std::vector<Entry> stack;
+  std::size_t stack_floor = 0;
+  std::vector<std::size_t> disarmed_catches;
   bool failed = false;
   bool exception = false;
   bool eval_abort = false;
@@ -81,7 +83,7 @@ class HeldRoots final : public WriteRoots {
 
 Snap take_snap(const Impl& machine) {
   Snap saved;
-  saved.stack = machine.stack;
+  saved.stack_floor = machine.stack.size();
   saved.failed = machine.failed;
   saved.exception = machine.exception;
   saved.eval_abort = machine.eval_abort;
@@ -92,17 +94,40 @@ Snap take_snap(const Impl& machine) {
   return saved;
 }
 
-void disarm(Impl& machine, std::size_t floor) {
+void disarm(Impl& machine, std::size_t floor, std::vector<std::size_t>& disarmed) {
   for (std::size_t index = 0; index < floor; ++index) {
-    if (machine.stack[index].pick == Pick::Catch) machine.stack[index].armed = false;
+    Entry& entry = machine.stack[index];
+    if (entry.pick == Pick::Catch && entry.armed) {
+      entry.armed = false;
+      disarmed.push_back(index);
+    }
+  }
+}
+
+void restore_armed(Impl& machine, const std::vector<std::size_t>& disarmed) {
+  for (const std::size_t index : disarmed) {
+    assert(index < machine.stack.size() && machine.stack[index].pick == Pick::Catch);
+    machine.stack[index].armed = true;
   }
 }
 
 void trim_extras(Impl& machine, std::size_t mark) { shrink_extras(machine, mark); }
 
-// 入れ子の run_loop の間に GC が動かす値（gc.hpp）。saved.stack は呼ぶ前の機械のスタックの写しである。
+// Barrier より下の枠（hold_native_scans や abolish による in-place 更新、GC リロケート結果）を古い写しで
+// 上書きせず、Barrier 以上だけを切り詰めて disarm した Catch の armed とログを復元する（レビュー AB3-I01）。
+void restore_goal_stack(Impl& machine, const Snap& saved) {
+  assert(machine.stack.size() >= saved.stack_floor);
+  machine.stack.resize(saved.stack_floor);
+  restore_armed(machine, saved.disarmed_catches);
+  // 入れ子の枠の catch を無効にした印と節走査の記録も、戻したスタックまで削る（レビュー L-32、AB3-I01）。
+  prune_catch_log(machine);
+  prune_scan_log(machine);
+  count_vectors(machine);
+  trim_extras(machine, saved.extras_mark);
+}
+
+// 入れ子の run_loop の間に GC が動かす値（gc.hpp）。下層のスタック枠自体は machine.stack 側で visit_roots が辿る。
 void visit_snap(GcVisitor& visitor, Snap& saved) {
-  for (Entry& entry : saved.stack) visitor.entry(entry);
   // exception が偽のときの ball は古い番地でありうる（gc.hpp の Impl::ball と同じ）。辿らずに消す。
   if (saved.exception) visitor.cell(saved.ball);
   else saved.ball = Cell{};
@@ -182,7 +207,7 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
 Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_t module, Bindings bindings) {
   Snap saved = take_snap(machine);
   const RootScope roots(machine, [&saved](GcVisitor& visitor) { visit_snap(visitor, saved); });
-  disarm(machine, machine.stack.size());
+  disarm(machine, saved.stack_floor, saved.disarmed_catches);
   Entry barrier;
   barrier.pick = Pick::Barrier;
   barrier.heap_mark = saved.heap_mark;
@@ -196,15 +221,10 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_
   Stop stop = run_loop(machine);
   // portray は 1 回だけ解く。床の上に残った選択点を捨てる前に切り、setup_call_cleanup/3 の後始末を動かす（ADR 0016）。
   if (stop.kind == StopKind::Success) {
-    Stop closed = close_cleanups(machine, saved.stack.size() + 1);
+    Stop closed = close_cleanups(machine, saved.stack_floor + 1);
     if (closed.kind != StopKind::Success) stop = std::move(closed);
   }
-  machine.stack = saved.stack;
-  // 入れ子の枠の catch を無効にした印も、戻したスタックまで削る。前は後の切りや抜けまで残り、portray を呼ぶたびに
-  // 増えた（レビュー L-32）。
-  prune_catch_log(machine);
-  count_vectors(machine);
-  trim_extras(machine, saved.extras_mark);
+  restore_goal_stack(machine, saved);
   if (stop.kind == StopKind::Exception) {
     const ExportedTerm ball = export_term(machine, machine.ball);
     machine.failed = saved.failed;

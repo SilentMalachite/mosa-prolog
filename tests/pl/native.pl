@@ -586,3 +586,45 @@ test(nat_tail_meta_user, tail_meta(70, foo, R), solutions([R = user:foo])).
 test(nat_tail_meta_inside, tail_meta_inside(70, R), solutions([R = native_meta:inner_goal])).
 test(nat_tail_meta_rebind, tail_meta_rebind(70, foo, R), solutions([R = native_meta:inner_step(0)])).
 test(nat_tail_module_sum, tail_sum(70, 0, S), solutions([S = 2485])).
+
+% レビュー AB3-I01。with_output_to/2 や print/1（portray/1）の入れ子実行で再読み込み・abolish が走っても、
+% Barrier より下の開いた Pick::Native 選択点の hold_native_scans 刻印や Catch の armed 状態が壊れないこと。
+h05_with(first).
+h05_with(X) :- ( fail -> halt ; X = second ).
+h05_portray_p(first).
+h05_portray_p(X) :- ( fail -> halt ; X = second ).
+portray(h05_portray_trigger) :-
+    h05_reload(portray, 'h05_portray_p(replaced).\n'),
+    write(ok).
+:- dynamic(ab3_dyn/1).
+ab3_dyn(1).
+ab3_dyn(2).
+ab3_catch_with(R) :-
+    catch((catch((X = 1 ; X = 2), ab3_boom(_), R = inner),
+           with_output_to(atom(_), throw(ab3_boom(X)))),
+          ab3_boom(V),
+          R = outer(V)).
+
+test(native_h05_with_output_to,
+     findall(X-After,
+             (h05_with(X),
+              (X == first -> with_output_to(atom(_), h05_reload(with, 'h05_with(replaced).\n')), h05_with(After)
+                           ; After = second_ok)),
+             L),
+     solutions([L = [first-replaced, second-second_ok]])).
+test(native_h05_portray,
+     findall(X-After-Out,
+             (h05_portray_p(X),
+              (X == first -> with_output_to(atom(Out), print(h05_portray_trigger)), h05_portray_p(After)
+                           ; Out = none, After = second_ok)),
+             L),
+     solutions([L = [first-replaced-ok, second-second_ok-none]])).
+test(native_ab3_with_output_to_catch, ab3_catch_with(R), solutions([R = outer(1)])).
+test(native_ab3_with_output_to_abolish,
+     (findall(X,
+              (ab3_dyn(X),
+               (X =:= 1 -> with_output_to(atom(_), (abolish(ab3_dyn/1), assertz(ab3_dyn(10)), assertz(ab3_dyn(20))))
+                         ; true)),
+              L),
+      findall(Y, ab3_dyn(Y), L2)),
+     solutions([(L = [1, 2], L2 = [10, 20])])).
