@@ -7,6 +7,7 @@
 #include "../module/module.hpp"
 
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <utility>
 
@@ -53,6 +54,7 @@ void soft_commit(Machine::Impl& machine, std::size_t soft_id) {
 // \+ A の床（run_not の Pick::Negation）。A が成功したら生成コードが床まで切って失敗し、A が失敗して床へ戻れば
 // redo_not が cont へ進む。
 void push_negation(Machine::Impl& machine, std::uint64_t cont) {
+  assert(cont != kRegFrame);
   Entry entry;
   entry.pick = Pick::Negation;
   entry.cont = cont;
@@ -67,6 +69,8 @@ void throw_term(Machine::Impl& machine, Cell ball) { throw_ball(machine, ball); 
 // catch/3（arm_catch の Entry）。回復ゴールは IR ではなく継続枠なので redo_goal に置き、propagate_throw はそれが
 // あれば launch の代わりに ip に置く。枠の状態の関数が入口で局所のカット境界を取る（7.8.9）。
 void push_catch(Machine::Impl& machine, Cell pattern, std::uint64_t recovery, std::size_t cut) {
+  assert(recovery != kRegFrame && recovery != kNoFrame && machine.heap.word_at(recovery) == 0 &&
+         (machine.heap.word_at(recovery + 1) & kNativeBit) != 0);
   Entry entry;
   entry.pick = Pick::Catch;
   entry.pattern = pattern;

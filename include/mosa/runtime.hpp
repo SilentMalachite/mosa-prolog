@@ -22,6 +22,8 @@
 namespace mosa::rt {
 
 struct Regs;
+// トランポリン 1 歩の間だけ単一の Impl::native_regs と非ルートのレジスタ状態を占有する。
+// NativeProc 内から install_unit / load_program / consult / query へ直接再入してはならない（ゴールは call_goal で積む）。
 using NativeProc = void (*)(Machine::Impl& machine, Regs& regs, std::uint64_t frame, std::uint32_t state);
 struct UnitTag { char unused = 0; };  // 翻訳単位ごとに constinit で 1 つ置く。番地だけを使う
 struct UnitState;                     // Machine ごとの単位の表。internal.hpp で定義する
@@ -213,7 +215,10 @@ inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
   assert(frame != ~std::uint64_t{0});
   return regs.words[frame + 3];
 }
-inline void set_reg_cont(const Regs& regs, std::uint64_t cont) { *regs.reg_cont = cont; }
+inline void set_reg_cont(const Regs& regs, std::uint64_t cont) {
+  assert(cont != kRegFrame);
+  *regs.reg_cont = cont;
+}
 // 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
 [[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_module;

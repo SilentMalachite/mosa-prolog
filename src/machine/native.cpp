@@ -480,7 +480,7 @@ bool unify(Machine::Impl& machine, Cell left, Cell right) {
 
 void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, std::span<const Cell> args,
                std::uint64_t cont, std::size_t cut) {
-  assert(regs.unit != nullptr && number < regs.unit->calls.size());
+  assert(regs.unit != nullptr && number < regs.unit->calls.size() && cont != kRegFrame);
   const NativeCall& callee = regs.unit->calls[number];
   // アタッチ済み・常に選択点を作らない・16 引数以下・アリティ一致・デバッガ非アクティブ・後始末なしの呼び出しは
   // ヒープを確保せずレジスタ渡しにする。
@@ -551,7 +551,10 @@ std::uint64_t big_key_of(Cell cell) {
   return big_key(big_header_negative(*head), {head + 1, static_cast<std::size_t>(big_header_words(*head))});
 }
 
-void proceed(Machine::Impl& machine, std::uint64_t cont) { machine.ip = cont; }
+void proceed(Machine::Impl& machine, std::uint64_t cont) {
+  assert(cont != kRegFrame);
+  machine.ip = cont;
+}
 
 void fail(Machine::Impl& machine) { machine.failed = true; }
 

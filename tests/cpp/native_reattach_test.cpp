@@ -418,13 +418,17 @@ void ov_scan_u2(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_
 
 void ov_trigger_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
+  // 手書きフックから install_unit / load_program へ直接再入するテスト専用経路のため、先に継続を取り出してルート保護する。
+  std::uint64_t cont = rt::frame_cont(r, frame);
+  const mosa::RootScope roots(m, [&cont](mosa::GcVisitor& visitor) { visitor.frame(cont); });
   const std::vector<rt::NativeEntry> u2_entries{entry_of(kOvScanSrc, "ov_scan", 1, &ov_scan_u2)};
-  // 空ソース単位 U2 で既にアタッチ済みの ov_scan/1 を上書き attach し、続けて再定義で detach_native + retire_clauses を走らせる。
+  // 空ソース単位 U2 で既にアタッチ済みの ov_scan/1 を上書き attach し、続けて再定義（+ GC）で detach_native + retire_clauses を走らせる。
   check(rt::install_unit(*g_ov_scan_machine,
                          rt::NativeUnit{"ov_u2", "", &kOvScanU2Tag, u2_entries, kOvScanU1Atoms, {}}),
         "install empty-source overlay unit U2");
-  check(g_ov_scan_machine->load_program("ov_scan(replaced).\n").ok, "redefine ov_scan/1 under parked choice point");
-  rt::proceed(m, rt::frame_cont(r, frame));
+  check(g_ov_scan_machine->load_program("ov_scan(replaced).\n:- garbage_collect.\n").ok,
+        "redefine ov_scan/1 under parked choice point");
+  rt::proceed(m, cont);
 }
 
 // テスト 6 (AB2-m02): 開いた Pick::Native 選択点（第 2 節が interpret_clause）がある状態で空ソース単位 U2 を上書き

@@ -301,19 +301,35 @@ void check_load_preserves_reg_frame_and_resets() {
   check(impl.native_units.size() == units_before + 2, "distinct null-tag units do not overwrite each other");
 }
 
-constexpr std::string_view kReOldSrc = "re_p(swap, R) :- !, re_hook, re_p(base, R).\nre_p(base, old_unit).\nre_hook.\n";
+constexpr std::string_view kReOldSrc =
+    "re_p(swap, R) :- !, re_hook, re_p(base, R).\nre_p(base, old_unit).\nre_hook.\nre_clobber :- re_leaf(ok).\nre_leaf(_).\n";
 constexpr std::string_view kReNewSrc = "re_p(base, new_proc_val).\n";
 constexpr std::string_view kReIcfSrc = "re_p(swap, R) :- !, re_hook, re_p(base, R).\nre_p(base, new_icf_unit).\n";
-constinit rt::UnitTag kReOldTag{}, kReNewTag{}, kReIcfTag{};
-constexpr std::array<std::string_view, 3> kReOldAtoms{"old_unit", "swap", "base"};
+constexpr std::string_view kReDirSrc = "re_p(base, dir_proc_val).\n:- garbage_collect, catch(re_clobber, _, true).\n";
+constinit rt::UnitTag kReOldTag{}, kReNewTag{}, kReIcfTag{}, kReDirTag{};
+constexpr std::array<std::string_view, 4> kReOldAtoms{"old_unit", "swap", "base", "ok"};
 constexpr std::array<std::string_view, 3> kReIcfAtoms{"new_icf_unit", "swap", "base"};
 constexpr std::array<std::string_view, 1> kReNewAtoms{"new_proc_val"};
-constexpr std::array<rt::NativeCallee, 2> kReCalls{rt::NativeCallee{"user", "re_p", 2},
-                                                   rt::NativeCallee{"user", "re_hook", 0}};
+constexpr std::array<std::string_view, 1> kReDirAtoms{"dir_proc_val"};
+constexpr std::array<rt::NativeCallee, 3> kReCalls{rt::NativeCallee{"user", "re_p", 2},
+                                                   rt::NativeCallee{"user", "re_hook", 0},
+                                                   rt::NativeCallee{"user", "re_leaf", 1}};
+enum class ReMode { DistinctProc, SameProcIcf, DirectiveGc };
 Machine* g_re_machine = nullptr;
-bool g_re_use_icf = false;
+ReMode g_re_mode = ReMode::DistinctProc;
 
 void reattach_loop_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
+
+void reattach_leaf_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void reattach_clobber_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const std::array<Cell, 1> args{rt::atom_cell(r.atoms[3])};
+  rt::call_goal(m, r, 2, args, rt::frame_cont(r, frame), r.cut);
+}
 
 void reattach_new_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
@@ -323,16 +339,24 @@ void reattach_new_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::
 
 void reattach_hook_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
-  if (g_re_use_icf) {
+  // 手書きフックから install_unit へ直接再入するテスト専用経路。入れ子指示での GC やネイティブ呼び出しで
+  // native_cont と native_regs が上書き・移動されても継続を失わないよう、先に cont を退避し RootScope で保護する。
+  std::uint64_t cont = rt::frame_cont(r, frame);
+  const mosa::RootScope roots(m, [&cont](mosa::GcVisitor& visitor) { visitor.frame(cont); });
+  if (g_re_mode == ReMode::SameProcIcf) {
     const std::vector<rt::NativeEntry> entries{entry_of(kReIcfSrc, "re_p", 2, &reattach_loop_proc)};
     check(rt::install_unit(*g_re_machine, rt::NativeUnit{"re_icf", kReIcfSrc, &kReIcfTag, entries, kReIcfAtoms, kReCalls}),
           "reattach same proc on distinct unit");
+  } else if (g_re_mode == ReMode::DirectiveGc) {
+    const std::vector<rt::NativeEntry> entries{entry_of(kReDirSrc, "re_p", 2, &reattach_new_proc)};
+    check(rt::install_unit(*g_re_machine, rt::NativeUnit{"re_dir", kReDirSrc, &kReDirTag, entries, kReDirAtoms, {}}),
+          "reattach distinct proc with directive GC and native call");
   } else {
     const std::vector<rt::NativeEntry> entries{entry_of(kReNewSrc, "re_p", 2, &reattach_new_proc)};
     check(rt::install_unit(*g_re_machine, rt::NativeUnit{"re_new", kReNewSrc, &kReNewTag, entries, kReNewAtoms, {}}),
           "reattach distinct proc on distinct unit");
   }
-  rt::proceed(m, rt::frame_cont(r, frame));
+  rt::proceed(m, cont);
 }
 
 void reattach_loop_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -374,26 +398,32 @@ void reattach_loop_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std:
   }
 }
 
-void run_reattach_case(bool use_icf, std::string_view expected_atom, std::string_view label) {
+void run_reattach_case(ReMode mode, std::string_view expected_atom, std::string_view label) {
   auto machine = Machine::create();
   g_re_machine = machine.get();
-  g_re_use_icf = use_icf;
+  g_re_mode = mode;
   const std::vector<rt::NativeEntry> entries{entry_of(kReOldSrc, "re_p", 2, &reattach_loop_proc),
-                                             entry_of(kReOldSrc, "re_hook", 0, &reattach_hook_proc)};
+                                             entry_of(kReOldSrc, "re_hook", 0, &reattach_hook_proc),
+                                             entry_of(kReOldSrc, "re_clobber", 0, &reattach_clobber_proc),
+                                             entry_of(kReOldSrc, "re_leaf", 1, &reattach_leaf_proc)};
   check(rt::install_unit(*machine, rt::NativeUnit{"re_old", kReOldSrc, &kReOldTag, entries, kReOldAtoms, kReCalls}),
         "install initial tail-loop unit");
   auto& impl = mosa::engine_impl(*machine);
   impl.gc_stress = 0;
   impl.gc_trigger = impl.gc_threshold;
-  check(machine->query("re_p(swap, " + std::string{expected_atom} + ").").kind == mosa::StopKind::Success, label);
+  const auto stop = machine->query("re_p(swap, X).");
+  check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "X = " + std::string{expected_atom},
+        label);
   g_re_machine = nullptr;
 }
 
 // テスト 4: 節の途中ゴールで同名述語が別単位の関数（または ICF で同一番地だが別単位）へ再アタッチされたとき、
 // 再開状態末尾の can_tail_loop が false を返して旧ループを脱出し新定義を実行することを検証。
 void check_reattach_stops_stale_tail_loop() {
-  run_reattach_case(false, "new_proc_val", "reattach to distinct proc breaks old tail loop");
-  run_reattach_case(true, "new_icf_unit", "reattach to same proc on distinct unit breaks old tail loop");
+  run_reattach_case(ReMode::DistinctProc, "new_proc_val", "reattach to distinct proc breaks old tail loop");
+  run_reattach_case(ReMode::SameProcIcf, "new_icf_unit", "reattach to same proc on distinct unit breaks old tail loop");
+  run_reattach_case(ReMode::DirectiveGc, "dir_proc_val",
+                    "reattach hook preserves continuation across directive GC and nested native call");
 }
 
 std::size_t count_substring(std::string_view text, std::string_view needle) {

@@ -91,7 +91,7 @@ namespace rt {
 
 std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc proc, std::uint32_t state,
                            std::size_t cut, std::uint64_t cont, std::span<const Cell> vars) {
-  assert(proc != nullptr);
+  assert(proc != nullptr && cont != kRegFrame);
   if (vars.size() > kNativeCountMask) [[unlikely]] throw ResourceLimit("heap_limit");
   const bool inline_unit = regs.unit != nullptr && regs.unit->slot < kNativeUnitUnknown;
   const std::uint64_t packed =
