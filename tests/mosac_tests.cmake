@@ -314,7 +314,7 @@ set(diff_bench_files bench_nrev.pl bench_queens.pl bench_zebra.pl bench_tak.pl b
   bench_bigint.pl)
 add_test(NAME diff_tests_pl COMMAND ${CMAKE_COMMAND}
   -DMOSATEST=$<TARGET_FILE:mosatest> -DDIR=tests/pl -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/diff_tests_pl
-  "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
+  "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
   "-DREQUIRE=japanese.pl;native.pl;dcg.pl;lib_dcg.pl;modules.pl;${diff_bench_files}" "-DATTACHED=native.pl;${diff_bench_files}" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
 set_tests_properties(diff_tests_pl PROPERTIES ENVIRONMENT "${mosatest_bench_env}" LABELS diff RESOURCE_LOCK "agreement;pl_tmp"
@@ -323,11 +323,21 @@ set_tests_properties(diff_tests_pl PROPERTIES ENVIRONMENT "${mosatest_bench_env}
 # ラベル diff で外せる（ctest -LE diff）。
 add_test(NAME diff_conformance COMMAND ${CMAKE_COMMAND}
   -DMOSATEST=$<TARGET_FILE:mosatest> -DDIR=tests/conformance -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/diff_conformance
-  "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>"
+  "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
   "-DREQUIRE=" "-DATTACHED=" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
 set_tests_properties(diff_conformance PROPERTIES ENVIRONMENT "${mosatest_bench_env}" LABELS diff RESOURCE_LOCK "agreement;suite_scratch"
   TIMEOUT 3000)
+# AB5-I03。CI の linux-asan（Debug + ASan/UBSan）と ctest -LE diff でも生成コードの翻訳単位を本体と同一構成（Debug では NDEBUG 無し）で
+# ビルド・実行し、runtime.hpp のインライン assert（set_reg_cont 等）と libmosa の非インライン assert を生成コード経路で評価する。
+# tests/pl や tests/conformance 以外のディレクトリなので docs/agreement.{json,md} は書き換えない。
+add_test(NAME diff_codegen_smoke COMMAND ${CMAKE_COMMAND}
+  -DMOSATEST=$<TARGET_FILE:mosatest> -DDIR=tests/mosac/diff_smoke
+  -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/diff_codegen_smoke
+  "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
+  "-DREQUIRE=smoke.pl" "-DATTACHED=smoke.pl" -DROOT=${CMAKE_SOURCE_DIR}
+  -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
+set_tests_properties(diff_codegen_smoke PROPERTIES ENVIRONMENT "${mosatest_bench_env}" TIMEOUT 600)
 
 # ADR 0009 改訂。2,000 個のキーを持つ静的述語の先頭キーと末尾キーの呼び出し時間が O(1) 比に収まること。
 add_test(NAME mosac_dispatch_scale COMMAND ${CMAKE_COMMAND}

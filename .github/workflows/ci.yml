@@ -219,7 +219,9 @@ jobs:
           sed -n 's/.*"message":"\([^"]*\)".*/mosatest --diff: \1/p' docs/agreement.json | head -n 1 >> "$GITHUB_STEP_SUMMARY"
 
   # Debug + ASan/UBSan のジョブ（全体レビュー推奨5）。Release だけだと assert が効かず、メモリ誤りと未定義動作の検査も無い。
-  # mosac build と差分テストは、生成した実行ファイルを ASan 無しでリンクする（libmosa が ASan の記号を引く）ので外す。
+  # mosac build は生成した実行ファイルを ASan 無しでリンクする（libmosa が ASan の記号を引く）ので外す。
+  # mosatest --diff は mosatest_bench_env で CXXFLAGS / LDFLAGS と構成を引き継ぐため、小規模な diff_codegen_smoke で生成コード経路の
+  # インライン・非インライン assert と ASan/UBSan を評価し、時間の長い diff_tests_pl と diff_conformance だけを外す（AB5-I03）。
   # manual_en_ja と package_layout と mosa_std_binary もその経路を含む。scale は時間の比を測るので、Debug と ASan のもとでは意味が無い。
   # 名前は頭と尾を固定して並べる。部分一致だと、生成コードを作らない manual_* の 15 本と mosac_version、mosac_cli、
   # mosac_library_clean、mosac_bracket_path、diff_module_test まで外れていた（レビュー M-57、手元の ASan で 20 本とも通る）。

@@ -14,7 +14,11 @@ struct DiffArgs {
   std::string report;             // docs/agreement.json。空なら報告を書かない
   std::string work;               // 目録とビルドとログの置き場。空なら mosatest の隣（ビルド木）の mosatest-diff
   std::string cmake = "cmake";    // 翻訳側を作る CMake。既定は PATH から引く
-  std::string config = "Release"; // 翻訳側の構成。libmosa と合わせる必要がある（MSVC の /MT と /MTd）ので CTest が渡す
+#ifdef NDEBUG
+  std::string config = "Release"; // 翻訳側の構成。libmosa と合わせる必要がある（MSVC の /MT と /MTd、NDEBUG の一致）
+#else
+  std::string config = "Debug";   // 翻訳側の構成。libmosa と合わせる必要がある（MSVC の /MT と /MTd、NDEBUG の一致）
+#endif
   bool ok = false;
 };
 

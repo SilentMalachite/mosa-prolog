@@ -12,9 +12,14 @@ foreach(name MOSATEST DIR WORK CMAKE_PATH CONFIG ROOT)
   endif()
 endforeach()
 
+set(diff_args --diff "${DIR}" --work "${WORK}" --cmake "${CMAKE_PATH}")
+if(NOT "${CONFIG}" STREQUAL "")
+  list(APPEND diff_args --config "${CONFIG}")
+endif()
+
 set(ENV{MOSA_WERROR} 1)
 # ENCODING UTF-8: 子は UTF-8 で書く。Windows の既定は CMP0176（3.31）が NEW でなければ AUTO で、コンソールのコードページで読み、932 などでは化ける。
-execute_process(COMMAND "${MOSATEST}" --diff "${DIR}" --work "${WORK}" --cmake "${CMAKE_PATH}" --config "${CONFIG}"
+execute_process(COMMAND "${MOSATEST}" ${diff_args}
   WORKING_DIRECTORY "${ROOT}"
   OUTPUT_VARIABLE out
   ERROR_VARIABLE err
