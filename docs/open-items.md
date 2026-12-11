@@ -100,8 +100,8 @@ All items below currently run on **default A**.
 
 ## Maintenance and technical debt
 
-- **Split before next edit**: `src/machine/lgt_exec.cpp` (749 lines), `tests/cpp/native_reg_test.cpp`
-  (772 lines), and `tests/cpp/native_test.cpp` (750 lines) are near the 800-line limit.
+- **Split before next edit**: `src/machine/lgt_exec.cpp` (749 lines),
+  `tests/cpp/native_reg_test.cpp` (772 lines), and `tests/cpp/native_test.cpp` (750 lines).
 - **Unverified environments**: Clean Windows machine build, Japanese Windows console (`chcp 932`),
   aarch64 Linux, and NMake `--runtime-source` with non-ASCII paths.
 - **Performance watch**: Monitor CI sanitizer latency on `message_ops`.

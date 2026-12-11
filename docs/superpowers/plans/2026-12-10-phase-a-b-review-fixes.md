@@ -52,17 +52,24 @@
     - `void* alloc_counted(std::size_t size) noexcept`: `++g_news;` のあと `std::malloc(size == 0 ? 1 : size)` を呼び、非 `nullptr` のときのみ `++g_live;` して返す。
     - `void free_counted(void* block) noexcept`: `block == nullptr` なら即 return、そうでなければ `--g_live; std::free(block);`。
   - 大域 `operator new`/`delete` 10 オーバーロードを定義し、すべて `alloc_counted` / `free_counted` に委譲する：
-    - `void* operator new(std::size_t size)`（`nullptr` なら `throw std::bad_alloc{}`）
-    - `void* operator new(std::size_t size, const std::nothrow_t&) noexcept`
-    - `void* operator new[](std::size_t size)`（`nullptr` なら `throw std::bad_alloc{}`）
-    - `void* operator new[](std::size_t size, const std::nothrow_t&) noexcept`
-    - `void operator delete(void* block) noexcept`
-    - `void operator delete(void* block, std::size_t) noexcept`
-    - `void operator delete(void* block, const std::nothrow_t&) noexcept`
-    - `void operator delete[](void* block) noexcept`
-    - `void operator delete[](void* block, std::size_t) noexcept`
-    - `void operator delete[](void* block, const std::nothrow_t&) noexcept`
-  - Review Focus 2 の検証として `check_allocator_overloads()` を追加し、`operator new(16, std::nothrow)` / `operator delete(p, std::nothrow)`、`operator new[](32)` / `operator delete[](q, 32)`、`operator new[](32, std::nothrow)` / `operator delete[](r, std::nothrow)` の各ペアで `g_news` が 1 増え、解放後に `g_live` が元へ戻ることを `mosa_test::check` で確かめ、`main()` の先頭から呼ぶ。
+    ```cpp
+    void* operator new(std::size_t size);  // nullptr なら throw std::bad_alloc{}
+    void* operator new(std::size_t size, const std::nothrow_t&) noexcept;
+    void* operator new[](std::size_t size);  // nullptr なら throw std::bad_alloc{}
+    void* operator new[](std::size_t size, const std::nothrow_t&) noexcept;
+    void operator delete(void* block) noexcept;
+    void operator delete(void* block, std::size_t) noexcept;
+    void operator delete(void* block, const std::nothrow_t&) noexcept;
+    void operator delete[](void* block) noexcept;
+    void operator delete[](void* block, std::size_t) noexcept;
+    void operator delete[](void* block, const std::nothrow_t&) noexcept;
+    ```
+  - Review Focus 2 の検証として `check_allocator_overloads()` を追加し、以下の 3 ペアそれぞれで `g_news` が 1 増え、解放後に `g_live` が元へ戻ることを `mosa_test::check` で確かめ、`main()` の先頭から呼ぶ：
+    ```cpp
+    ::operator new(16, std::nothrow)     / ::operator delete(p, std::nothrow)
+    ::operator new[](32)                 / ::operator delete[](q, 32)
+    ::operator new[](32, std::nothrow)   / ::operator delete[](r, std::nothrow)
+    ```
 
 - [ ] **Step 2: `check_fallback_above_16_and_order()` の固定値 `news == 1` を動的キャリブレーションへ置き換える（Review Focus 1）**
   - ヘルパ `std::size_t measure_vector_allocs(std::size_t arity)` を無名名前空間に追加する：
