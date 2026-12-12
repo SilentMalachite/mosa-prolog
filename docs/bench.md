@@ -33,7 +33,7 @@ done
 ## Comparison with SWI-Prolog
 
 - **Environment:** Apple M1 Max, macOS 27.2.1 (arm64), Apple clang version 21.0.0 (clang-2100.4.1.1)
-- **Versions:** `mosa` (Phase B development build for 0.5.4) / `SWI-Prolog version 11.0.1 for arm64-darwin` (`swipl -q -O`)
+- **Versions:** `mosa` (Phase B development build for 0.5.5) / `SWI-Prolog version 11.0.1 for arm64-darwin` (`swipl -q -O`)
 - **Protocol:** Warmup 1 + median of 5 full-process runs (wall-clock ms). SWI-Prolog was run with its optimization flag (`-O`). `mosac` timings measure the pre-built Release binary and exclude compilation time.
 
 | Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |

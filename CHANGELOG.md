@@ -5,9 +5,11 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
-## 0.5.4 (2026-12-12)
+## 0.5.5 (2026-12-12)
 
 This release speeds up built-in predicates in `mosa` and reduces the cost of calls and tail recursion in programs compiled with `mosac`.
+
+The v0.5.4 tag was never published as a release because a test failed to compile on Windows. This release fixes that build and includes all changes since 0.5.3.
 
 ### Changed
 
