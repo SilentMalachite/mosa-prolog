@@ -6,6 +6,8 @@
 
 #include "internal.hpp"
 
+#include "../core/fnv.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -454,9 +456,10 @@ consteval bool valid_builtin_specs() {
     if (kBuiltinHandlers[s] == nullptr) return false;
   }
   std::array<bool, kBuiltinHandlers.size()> used{};
+  // 全組合せの文字列比較で定数評価の上限を超えないよう、衝突した組だけ名前とアリティを照合する。
+  std::array<const BuiltinSpec*, kBuiltinSpecs.size() * 2> seen{};
   std::size_t control_count = 0;
-  for (std::size_t i = 0; i < kBuiltinSpecs.size(); ++i) {
-    const BuiltinSpec& spec = kBuiltinSpecs[i];
+  for (const BuiltinSpec& spec : kBuiltinSpecs) {
     if (spec.arity >= kBuiltinArityCap) return false;
     const auto slot = static_cast<std::size_t>(spec.handler);
     if (slot >= kBuiltinHandlers.size()) return false;
@@ -467,9 +470,12 @@ consteval bool valid_builtin_specs() {
       if (spec.handler == kNone) return false;
     }
     used[slot] = true;
-    for (std::size_t j = i + 1; j < kBuiltinSpecs.size(); ++j) {
-      if (spec.name == kBuiltinSpecs[j].name && spec.arity == kBuiltinSpecs[j].arity) return false;
+    std::size_t pos = (fnv1a(spec.name) ^ spec.arity) % seen.size();
+    while (seen[pos] != nullptr) {
+      if (seen[pos]->arity == spec.arity && seen[pos]->name == spec.name) return false;
+      pos = (pos + 1) % seen.size();
     }
+    seen[pos] = &spec;
   }
   if (control_count != 6) return false;
   for (std::size_t s = 1; s < used.size(); ++s) {
