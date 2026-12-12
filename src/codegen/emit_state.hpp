@@ -144,20 +144,20 @@ struct PendingState {
 struct ClauseCtx {
   // 表が多いので、集成体の初期化で全部を並べずに済むよう、参照の 5 つだけを受ける（-Wmissing-field-initializers）。
   ClauseCtx(const Impl& machine_in, UnitTables& tables_in, const Predicate& predicate_in, ClauseName name_in,
-            ClauseCode& code_in, bool trace_in = false)
+            ClauseCode& code_in, bool allow_tail_loop_in)
       : machine(machine_in),
         tables(tables_in),
         predicate(predicate_in),
         name(std::move(name_in)),
         code(code_in),
-        trace(trace_in) {}
+        allow_tail_loop(allow_tail_loop_in) {}
 
   const Impl& machine;
   UnitTables& tables;
   const Predicate& predicate;
   ClauseName name;
   ClauseCode& code;
-  bool trace = false;
+  bool allow_tail_loop;
   std::uint32_t next_state = 1;
   // \+ と M:G の中のゴール。IR はデータの形で持つので、ゴールの形に直した項をここに置いて指す。
   std::deque<IrTerm> owned;
@@ -265,7 +265,7 @@ void emit_seq(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> goals, 
 // カットの後。外した後始末があれば rest を次の歩みへ回す文を出す（ADR 0016）。
 void yield_after_cut(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> rest, const BodyEnv& env);
 [[nodiscard]] ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate& predicate,
-                                     const ClauseName& name, bool trace = false);
+                                     const ClauseName& name, bool allow_tail_loop);
 
 // emit_control.cpp。どれも rest（構文のあとのゴール）まで出し切り、呼び手は戻るだけ。
 void emit_or(ClauseCtx& ctx, ClauseEmit& emit, const GoalRef& goal, std::span<const GoalRef> rest,

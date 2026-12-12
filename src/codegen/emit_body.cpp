@@ -79,9 +79,7 @@ void emit_state(ClauseCtx& ctx, const StateSpec& spec, std::uint32_t state, cons
 // 変数ゴールと、常に選択点を作って即 Spill する述語は対象外とする。
 bool is_self_tail_call(const ClauseCtx& ctx, const GoalRef& ref, std::span<const GoalRef> rest, const BodyEnv& env,
                        std::size_t arity) {
-  if (ctx.trace || !rest.empty() || !env.tail_cont) return false;
-  if (arity > rt::kMaxRegArgs || arity != ctx.predicate.arity) return false;
-  if (always_pushes_choice(ctx.predicate)) return false;
+  if (!ctx.allow_tail_loop || !rest.empty() || !env.tail_cont || arity != ctx.predicate.arity) return false;
   const IrTerm& goal = *ref.term;
   if (goal.tag == IrTag::Var || ref.module != ctx.predicate.module) return false;
   const std::string_view goal_name = goal.tag == IrTag::List ? std::string_view{"."} : ctx.machine.atoms.name(goal.atom);
@@ -257,10 +255,10 @@ void emit_seq(ClauseCtx& ctx, ClauseEmit& emit, std::span<const GoalRef> goals, 
 }
 
 ClauseCode emit_clause(const Impl& machine, UnitTables& tables, const Predicate& predicate, const ClauseName& name,
-                       bool trace) {
+                       bool allow_tail_loop) {
   ClauseCode code;
   const Clause& clause = predicate.clauses[name.clause - 1];
-  ClauseCtx ctx{machine, tables, predicate, name, code, trace};
+  ClauseCtx ctx{machine, tables, predicate, name, code, allow_tail_loop};
   const std::span<const GoalRef> goals = flat_list(ctx, *clause.body, predicate.module);
   const auto entry_state = rt::state_of(name.clause, 0);
   // 頭部の単一化は束縛を残さずに失敗するか、本体の fail で戻るだけなので、本体がすぐ失敗する節は頭部を見ない。

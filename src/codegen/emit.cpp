@@ -309,6 +309,8 @@ void emit_predicate(const Impl& machine, UnitTables& tables, ClauseText& writer,
   const std::string proc = "p" + mangle(machine.atoms.name(predicate.name)) + "_" + std::to_string(predicate.arity);
   const std::string entry = std::to_string(text.entry_count++);
   std::vector<std::pair<std::uint32_t, std::string>> cases;
+  // always_pushes_choice は全節を走査しうるため、末尾呼び出しごとに繰り返さない。
+  const bool allow_tail_loop = !trace && predicate.arity <= rt::kMaxRegArgs && !always_pushes_choice(predicate);
   bool has_tail_loop = false;
   text.helpers += comments;
   for (std::uint32_t index = 0; index < predicate.clauses.size(); ++index) {
@@ -317,7 +319,7 @@ void emit_predicate(const Impl& machine, UnitTables& tables, ClauseText& writer,
       cases.push_back(interpreted_case(clause, entry));
       continue;
     }
-    ClauseCode code = emit_clause(machine, tables, predicate, ClauseName{proc, clause}, trace);
+    ClauseCode code = emit_clause(machine, tables, predicate, ClauseName{proc, clause}, allow_tail_loop);
     // 再開点の番号が 16 ビットに入らない節と、継続枠の変数が kFrameCells を超えた節は、生成コードを捨てて IR のまま動かす。
     if (code.oversized) {
       native -= 1;
