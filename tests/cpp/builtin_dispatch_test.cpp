@@ -13,7 +13,6 @@
 #include <limits>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -60,7 +59,7 @@ void check_non_builtins_and_neck() {
     mosa_test::check(!mosa::run_builtin(impl, goal), ":-/" + std::to_string(arity) + " bypasses run_builtin");
   }
 
-  const std::array<std::pair<std::string_view, std::uint16_t>, 6> non_builtins = {{
+  const std::array<mosa::BuiltinPi, 6> non_builtins = {{
       {"call", 0},
       {"call", 9},
       {"halt", 2},
@@ -131,7 +130,7 @@ void check_suite_super_hook() {
 void check_internal_dollar_builtins() {
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
-  const std::array<std::pair<std::string_view, std::uint16_t>, 9> dollars = {{
+  const std::array<mosa::BuiltinPi, 9> dollars = {{
       {"$call_cleanup", 2},
       {"$format_float", 4},
       {"$stream_column", 2},
@@ -191,7 +190,7 @@ void check_direct_handlers() {
 
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
-  const std::array<std::pair<std::string_view, std::uint16_t>, 64> distinct = {{
+  const std::array<mosa::BuiltinPi, 64> distinct = {{
       {"is", 2},          {"=:=", 2},         {"=\\=", 2},       {"<", 2},           {"=<", 2},
       {">", 2},           {">=", 2},          {"var", 1},        {"nonvar", 1},      {"atom", 1},
       {"integer", 1},     {"float", 1},       {"atomic", 1},     {"compound", 1},    {"number", 1},
