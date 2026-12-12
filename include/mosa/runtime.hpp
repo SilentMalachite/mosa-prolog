@@ -183,7 +183,9 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
   return Cell{(static_cast<std::uint64_t>(value) << 3) | static_cast<std::uint64_t>(Tag::Int)};
 }
 
-[[nodiscard]] inline Cell arg(const Regs& regs, std::uint64_t frame, std::size_t index) {
+// mosac --debug の生成コードと Release 版 libmosa では NDEBUG の有無が異なる。
+// assert を含むアクセサは翻訳単位ごとに定義し、展開結果の違いによる単一定義規則違反を防ぐ。
+[[nodiscard]] static inline Cell arg(const Regs& regs, std::uint64_t frame, std::size_t index) {
   if (frame == kRegFrame) {
     assert(index < kMaxRegArgs);
     return regs.reg_args[index];
@@ -191,38 +193,38 @@ inline constexpr std::int64_t kSmallMax = (std::int64_t{1} << 60) - 1;
   assert(frame != ~std::uint64_t{0} && regs.words[frame] != 0 && index < goal_word_arity(regs.words[frame + 1]));
   return Cell{regs.words[frame + kFrameHead + index]};
 }
-inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
+static inline void set_reg_arg(const Regs& regs, std::size_t index, Cell value) {
   assert(index < kMaxRegArgs);
   regs.reg_args[index] = value;
 }
-[[nodiscard]] inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
+[[nodiscard]] static inline Cell var(const Regs& regs, std::uint64_t frame, std::size_t index) {
   assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0 &&
          (regs.words[frame + 1] & kNativeBit) != 0 &&
          index < static_cast<std::size_t>((regs.words[frame + 1] >> 32) & kNativeCountMask));
   return Cell{regs.words[frame + kNativeVars + index]};
 }
 // Ctrl::Native 再開枠（語 0 == 0 かつ語 1 に kNativeBit）に保存された述語自身のカット境界を読む。節入口（kCall）は regs.cut を使う。
-[[nodiscard]] inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
+[[nodiscard]] static inline std::uint64_t frame_cut(const Regs& regs, std::uint64_t frame) {
   assert(frame != kRegFrame && frame != ~std::uint64_t{0} && regs.words[frame] == 0 &&
          (regs.words[frame + 1] & kNativeBit) != 0);
   return regs.words[frame + 2];
 }
 // ヒープ上の枠（Ctrl::Native 再開枠など、kRegFrame になり得ない枠）の継続を分岐なしで読む。
-[[nodiscard]] inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) {
+[[nodiscard]] static inline std::uint64_t heap_cont(const Regs& regs, std::uint64_t frame) {
   assert(frame != kRegFrame && frame != ~std::uint64_t{0});
   return regs.words[frame + 3];
 }
-[[nodiscard]] inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
+[[nodiscard]] static inline std::uint64_t frame_cont(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_cont;
   assert(frame != ~std::uint64_t{0});
   return regs.words[frame + 3];
 }
-inline void set_reg_cont(const Regs& regs, std::uint64_t cont) {
+static inline void set_reg_cont(const Regs& regs, std::uint64_t cont) {
   assert(cont != kRegFrame);
   *regs.reg_cont = cont;
 }
 // 呼び手の文脈モジュール（ADR 0006・0031）。kRegFrame はレジスタから、ヒープ上のゴール枠は語 1 から読む。
-[[nodiscard]] inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
+[[nodiscard]] static inline std::uint32_t frame_module(const Regs& regs, std::uint64_t frame) {
   if (frame == kRegFrame) return *regs.reg_module;
   assert(frame != ~std::uint64_t{0} && regs.words[frame] != 0);
   return goal_word_module(regs.words[frame + 1]);

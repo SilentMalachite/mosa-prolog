@@ -2,24 +2,24 @@ English | [日本語](review-2026-12-12-phase-a-b-round6.ja.md)
 
 # Phase A and B review, 2026-12-12 (Round 6)
 
-**One important issue remains in Phase B.** No new findings in Phase A.
+**The one important Phase B issue is resolved.** No new findings in Phase A.
 Reviewed `6d3e0116..36a39e28` against [SPEC](SPEC.md) sections 5, 6 and 8 and
 [ADR 0031](adr/0031-native-registers-and-tail-loop.md), including the
 [Round 5 follow-ups](review-2026-12-12-phase-a-b-round5.md).
 
 ## AB7-I01 · Different definitions of inline functions in `mosac run --debug`
 
-The new assertions in [runtime.hpp](../include/mosa/runtime.hpp#L186-L229) depend on `NDEBUG`.
+The assertions in [runtime.hpp](../include/mosa/runtime.hpp#L186-L231) depend on `NDEBUG`.
 A Release build of `libmosa` defines it. Both the [direct compiler invocation](../src/codegen/build.cpp#L54-L62)
 and the [CMake path](../src/codegen/build.cpp#L83-L96) compile the generated code without it
 when the user requests `--debug`. Both link the same Release runtime.
 
-The program then contains different definitions of the same externally linked inline functions.
-This violates the [C++20 one-definition rule, draft N4861 §6.3 ¶13.8](https://timsong-cpp.github.io/cppwp/n4861/basic.def.odr#13.8).
+At `36a39e28`, the program contained different definitions of the same externally linked inline
+functions. This violated the [C++20 one-definition rule, draft N4861 §6.3 ¶13.8](https://timsong-cpp.github.io/cppwp/n4861/basic.def.odr#13.8).
 A successful link does not guarantee that the checks run. The configuration matching added in
 `59ecb2dd` covers `mosatest --diff` only.
 
-### Reproduction on macOS
+### Reproduction on macOS at `36a39e28`
 
 1. Build with the `macos-clang` preset. Run `build/mosac run --debug --verbose tests/mosac/hello.pl`
    in a fresh working directory using absolute paths. Repeat with `MOSA_NO_CMAKE=1`.
@@ -29,11 +29,13 @@ A successful link does not guarantee that the checks run. The configuration matc
    `__assert_rtn` on failure in the generated code. Both executions printed `こんにちは` and traced
    the clause. No incorrect Prolog result was observed.
 
-**Recommendation.** Give the eight assertion-bearing accessors internal linkage with `static inline`.
-With this change in a temporary header, Release `native.cpp` passed a syntax check and Debug
-`u0.cpp` compiled with warnings treated as errors. For `rt::frame_cont`, `nm -m` showed
-`non-external` in place of `weak external`. The tracked header is unchanged. After the fix,
-verify clause tracing on both build paths and keep the Debug sanitizer smoke test.
+### Resolution
+
+All eight accessors containing `assert` now use `static inline`. Each translation unit has its own
+definition and keeps its own assertion settings. Compiling a file that takes the addresses of
+all eight functions with and without `-DNDEBUG` showed `non-external` for all eight in `nm -m`.
+Both `mosac run --debug` paths preserved the output and clause trace. The generated-code
+smoke test passed under ASan/UBSan with and without `MOSA_GC_STRESS=1`.
 
 ## Other results
 

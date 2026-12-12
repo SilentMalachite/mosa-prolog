@@ -2,23 +2,23 @@
 
 # フェーズA・B 第6回レビュー（2026-12-12）
 
-**フェーズBに重要な指摘が1件あります。** フェーズAに新たな指摘はありません。
+**フェーズBの重要な指摘1件は修正済みです。** フェーズAに新たな指摘はありません。
 [第5回レビューの対応](review-2026-12-12-phase-a-b-round5.ja.md)を含む `6d3e0116..36a39e28` を、
 [仕様書](SPEC.ja.md)の第5・6・8節と [ADR 0031](adr/0031-native-registers-and-tail-loop.ja.md) に照らして確認しました。
 
 ## AB7-I01 · `mosac run --debug` でインライン関数の定義が一致しない
 
-[runtime.hpp](../include/mosa/runtime.hpp#L186-L229) に追加された `assert` は、`NDEBUG` の有無で展開結果が変わります。
+[runtime.hpp](../include/mosa/runtime.hpp#L186-L231) の `assert` は、`NDEBUG` の有無で展開結果が変わります。
 Release版の `libmosa` は `NDEBUG` を定義します。一方、`--debug` を指定すると、
 [コンパイラを直接呼ぶ場合](../src/codegen/build.cpp#L54-L62)も [CMakeを使う場合](../src/codegen/build.cpp#L83-L96)も、
 生成コードでは `NDEBUG` を定義せず、同じRelease版のランタイムをリンクします。
 
-この組み合わせでは、外部リンケージを持つ同じインライン関数に異なる定義が生じ、
-[C++20の単一定義規則（草案 N4861 第6.3節 第13.8項）](https://timsong-cpp.github.io/cppwp/n4861/basic.def.odr#13.8)に違反します。
+`36a39e28` の時点では、外部リンケージを持つ同じインライン関数に異なる定義が生じ、
+[C++20の単一定義規則（草案 N4861 第6.3節 第13.8項）](https://timsong-cpp.github.io/cppwp/n4861/basic.def.odr#13.8)に違反していました。
 リンクが成功しても、意図した検査が実行される保証はありません。
 `59ecb2dd` でビルド設定をそろえた対象は `mosatest --diff` です。
 
-### macOSでの再現手順
+### macOSでの再現手順（`36a39e28` 時点）
 
 1. `macos-clang` プリセットでビルドします。新しい作業ディレクトリでパスを絶対パスに置き換えて
    `build/mosac run --debug --verbose tests/mosac/hello.pl` を実行し、`MOSA_NO_CMAKE=1` でも実行します。
@@ -28,11 +28,13 @@ Release版の `libmosa` は `NDEBUG` を定義します。一方、`--debug` を
    `__assert_rtn` を呼ぶ式に展開されました。どちらの実行でも「こんにちは」と節のトレースが出力され、
    Prologの実行結果に誤りは確認されませんでした。
 
-**推奨する修正**は、`assert` を含む8つのアクセサを `static inline` にして内部リンケージにすることです。
-一時コピーで試したところ、警告をエラーとして扱う設定でRelease版の `native.cpp` の構文検査と
-Debug版の `u0.cpp` のコンパイルが通り、`nm -m` で `rt::frame_cont` が `weak external` から
-`non-external` に変わりました。リポジトリのヘッダーは変更していません。修正後は両経路の節トレースと、
-Debug版のサニタイザー付きスモークテストで確認します。
+### 修正結果
+
+`assert` を含む8つのアクセサを `static inline` にし、翻訳単位ごとに定義と検査の設定を独立させました。
+8関数のアドレスを取得するファイルを `-DNDEBUG` の有無を変えてコンパイルし、どちらも全8関数が
+`nm -m` で `non-external` と表示されることを確認しました。`mosac run --debug` は両経路で出力と節の
+トレースを維持しました。生成コードのスモークテストはASan/UBSan下で通常時と
+`MOSA_GC_STRESS=1` の両方で通過しました。
 
 ## その他の確認結果
 

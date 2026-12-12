@@ -51,12 +51,11 @@ All items below currently run on **default A**.
   O(1) unit resolution, and `kTailLoopBudget = 64` self-tail loops (ADR 0031); clauses with >2^20
   resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel jobs
   fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
-- **Native runtime assert coverage**: `mosatest --diff` matches `libmosa`'s build configuration
-  (`$<CONFIG>`, falling back to `#ifdef NDEBUG`) so `runtime.hpp` inline asserts and `libmosa`
-  non-inline asserts share one `NDEBUG` setting without ODR mismatch. In CI, `linux-asan` (Debug +
-  ASan/UBSan) evaluates both sets on hand-written `NativeProc` C++ tests and on `mosac`-generated
-  code via `diff_codegen_smoke`; `diff_tests_pl`, `diff_conformance`, and `mosac build` run in
-  Release in CI (`NDEBUG`) and evaluate both sets when run in a local Debug build.
+- **Native runtime assertions** in `runtime.hpp` use `static inline` accessors so generated code
+  and `libmosa` can use different `NDEBUG` settings. In particular, `mosac run --debug` enables
+  checks in generated code even with a Release runtime. `mosatest --diff` matches the runtime
+  configuration (`$<CONFIG>`, falling back to `NDEBUG`). In CI, `linux-asan` exercises both sets
+  of checks in Debug builds via the `NativeProc` tests and `diff_codegen_smoke`.
 
 ## Known limits
 
