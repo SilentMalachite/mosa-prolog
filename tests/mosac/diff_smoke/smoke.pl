@@ -29,25 +29,31 @@ sm_loop_after_call(N, Acc, Out) :-
     N1 is N - 1,
     sm_loop_after_call(N1, Acc1, Out).
 
-% prefers_heap と push_alternative（ヒープ上のゴール枠に対する arg・frame_cont）
+% prefers_heap と push_alternative（ヒープ上のゴール枠に対する arg・frame_cont・frame_module、および kRegFrame からの Spill）
 sm_choice(X, a(X)).
 sm_choice(X, b(X)).
 
-% 制御構文の非インライン境界（push_negation・push_catch・throw_term・soft_commit）
+sm_keyed(a, 1).
+sm_keyed(b, 2).
+
+% 制御構文の非インライン境界（push_negation・push_catch・throw_term・push_soft・soft_commit）
+% findall/3 に複合ゴールを直渡しするとデータ項になり生成 C++ の制御構文を通らないため、独立述語として翻訳させる（AB6-m01）。
 sm_neg(X) :- \+ (X = bad).
 sm_catch(X, R) :-
     catch((X == boom -> throw(sm_ball(X)) ; R = ok(X)), sm_ball(V), R = caught(V)).
-sm_soft(L) :-
-    findall(X, ((X = 1 ; X = 2) *-> true ; X = 3), L).
+sm_soft(Mode, X) :-
+    ((Mode == hit, (X = 1 ; X = 2)) *-> true ; X = 3).
 
 test(sm_tail_sum, sm_sum(70, 0, S), solutions([S = 2485])).
 test(sm_resume_tail, sm_loop_after_call(70, 0, S), solutions([S = 70])).
-test(sm_heap_choice, findall(R, sm_choice(7, R), L), solutions([L = [a(7), b(7)]])).
+test(sm_heap_choice, sm_choice(7, R), solutions([R = a(7), R = b(7)])).
+test(sm_reg_spill_choice, sm_keyed(K, V), solutions([(K = a, V = 1), (K = b, V = 2)])).
 test(sm_meta_reg, sm_meta(sm_ok, M), solutions([M = user:sm_ok])).
-test(sm_meta_heap, findall(R, sm_meta_choice(sm_ok, R), L),
-     solutions([L = [first(user:sm_ok), second(user:sm_ok)]])).
+test(sm_meta_heap, sm_meta_choice(sm_ok, R),
+     solutions([R = first(user:sm_ok), R = second(user:sm_ok)])).
 test(sm_neg_ok, sm_neg(good), true).
 test(sm_neg_fail, sm_neg(bad), fail).
 test(sm_catch_ok, sm_catch(go, R), solutions([R = ok(go)])).
 test(sm_catch_throw, sm_catch(boom, R), solutions([R = caught(boom)])).
-test(sm_soft_cut, sm_soft(L), solutions([L = [1, 2]])).
+test(sm_soft_hit, sm_soft(hit, X), solutions([X = 1, X = 2])).
+test(sm_soft_miss, sm_soft(miss, X), solutions([X = 3])).
