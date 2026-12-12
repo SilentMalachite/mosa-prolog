@@ -82,17 +82,34 @@ void check_icf_same_proc_detach_isolation() {
 }
 
 constexpr std::string_view kRbLibSrc =
-    ":- module(rb_ghost_mod, [rb_ghost/1]).\nrb_ghost(alive).\nuser:rb_user_ghost(alive).\n";
-constexpr std::string_view kRbCallerSrc = "rb_call_ghost(X) :- rb_user_ghost(X).\n";
+    ":- module(rb_ghost_mod, [rb_ghost/1]).\nrb_helper(X) :- user:rb_caller_ok(X).\n"
+    "rb_ghost(X) :- rb_helper(X).\nuser:rb_user_ghost(X) :- rb_ghost_mod:rb_helper(X).\n";
+constexpr std::string_view kRbCallerSrc = "rb_caller_ok(alive).\nrb_call_ghost(X) :- rb_user_ghost(X).\n";
 constinit rt::UnitTag kRbLibTag{}, kRbCallerTag{};
-constexpr std::array<std::string_view, 1> kRbLibAtoms{"alive"};
+constexpr std::array<std::string_view, 1> kRbCallerAtoms{"alive"};
+constexpr std::array<rt::NativeCallee, 2> kRbLibCalls{rt::NativeCallee{"rb_ghost_mod", "rb_helper", 1},
+                                                      rt::NativeCallee{"user", "rb_caller_ok", 1}};
 constexpr std::array<rt::NativeCallee, 2> kRbCallerCalls{rt::NativeCallee{"user", "rb_user_ghost", 1},
                                                          rt::NativeCallee{"rb_ghost_mod", "rb_ghost", 1}};
+std::size_t g_rb_helper_calls = 0;
 
-void rb_ghost_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+void rb_caller_ok_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
   if (state != rt::kCall) return rt::fail(m);
   if (!rt::unify(m, rt::arg(r, frame, 0), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
   rt::proceed(m, rt::frame_cont(r, frame));
+}
+
+void rb_helper_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  ++g_rb_helper_calls;
+  const std::array<Cell, 1> args{rt::arg(r, frame, 0)};
+  rt::call_goal(m, r, 1, args, rt::frame_cont(r, frame), r.cut);
+}
+
+void rb_ghost_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state != rt::kCall) return rt::fail(m);
+  const std::array<Cell, 1> args{rt::arg(r, frame, 0)};
+  rt::call_goal(m, r, 0, args, rt::frame_cont(r, frame), r.cut);
 }
 
 void rb_caller_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
@@ -101,59 +118,69 @@ void rb_caller_proc(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uin
   rt::call_goal(m, r, 0, args, rt::frame_cont(r, frame), r.cut);
 }
 
-// テスト 2: 同梱ライブラリの attach_bundled_library 後にインポート誤りや後続構文エラーで読み込みが失敗し
-// rollback_preds で新規作成述語が消去されたとき、他単位の NativeCall にダングリング proc/unit が残留せず
-// インタプリタと同じ existence_error になることを検証。
-void check_failed_bundled_load_detaches_erased_preds() {
+void register_rb_ghost_bundle() {
   auto scratch = Machine::create();
-  check(scratch->load_program(kRbLibSrc).ok, "scratch load rb_ghost_lib");
+  check(scratch->load_program(kRbCallerSrc).ok && scratch->load_program(kRbLibSrc).ok, "scratch load rb_ghost_lib");
   auto& s_impl = mosa::engine_impl(*scratch);
   const auto mod_id = s_impl.atoms.intern("rb_ghost_mod");
+  const auto* helper_pred = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern("rb_helper"), 1});
   const auto* ghost_pred = mosa::find_pred(s_impl, mosa::PredKey{mod_id, s_impl.atoms.intern("rb_ghost"), 1});
   const auto* user_ghost = mosa::find_pred(s_impl, mosa::PredKey{s_impl.user_module, s_impl.atoms.intern("rb_user_ghost"), 1});
-  check(ghost_pred != nullptr && user_ghost != nullptr, "rb_ghost/1 and user:rb_user_ghost/1 found in scratch");
-  static const std::array<rt::NativeEntry, 2> lib_entries{
+  check(helper_pred != nullptr && ghost_pred != nullptr && user_ghost != nullptr, "rb_ghost_lib preds found in scratch");
+  static const std::array<rt::NativeEntry, 3> lib_entries{
+      rt::NativeEntry{"rb_ghost_mod", "rb_helper", 1, mosa::clause_fingerprint(s_impl.atoms, *helper_pred), &rb_helper_proc},
       rt::NativeEntry{"rb_ghost_mod", "rb_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *ghost_pred), &rb_ghost_proc},
       rt::NativeEntry{"user", "rb_user_ghost", 1, mosa::clause_fingerprint(s_impl.atoms, *user_ghost), &rb_ghost_proc}};
-  rt::bundle_library("rb_ghost_lib", rt::NativeUnit{"library(rb_ghost_lib)", kRbLibSrc, &kRbLibTag, lib_entries, kRbLibAtoms, {}});
+  rt::bundle_library("rb_ghost_lib",
+                     rt::NativeUnit{"library(rb_ghost_lib)", kRbLibSrc, &kRbLibTag, lib_entries, {}, kRbLibCalls});
+}
 
-  const std::vector<rt::NativeEntry> caller_entries{entry_of(kRbCallerSrc, "rb_call_ghost", 1, &rb_caller_proc)};
+// テスト 2: 同梱ライブラリの attach_bundled_library 後にインポート誤りや後続構文エラーで読み込みが失敗し
+// rollback_preds で新規作成述語が消去されたとき、呼び出し元と同梱 UnitState 双方の NativeCall にダングリング proc/unit が
+// 残留せず、再試行時には再利用された同梱 UnitState の受信・送信 calls が再結合されることを検証（AB6-m02）。
+void check_failed_bundled_load_detaches_erased_preds() {
+  register_rb_ghost_bundle();
+  const std::vector<rt::NativeEntry> caller_entries{entry_of(kRbCallerSrc, "rb_caller_ok", 1, &rb_caller_ok_proc),
+                                                    entry_of(kRbCallerSrc, "rb_call_ghost", 1, &rb_caller_proc)};
   constexpr std::array<std::pair<std::string_view, bool>, 2> kBadLoads{{
       {":- use_module(library(rb_ghost_lib), [no_such/1]).\n", true},
       {":- use_module(library(rb_ghost_lib), []).\nbroken(.\n", false},
   }};
   for (const auto& [bad_load, import_fails] : kBadLoads) {
     auto native = Machine::create();
-    check(rt::install_unit(*native, rt::NativeUnit{"rb_caller", kRbCallerSrc, &kRbCallerTag, caller_entries, {}, kRbCallerCalls}),
+    check(rt::install_unit(*native,
+                           rt::NativeUnit{"rb_caller", kRbCallerSrc, &kRbCallerTag, caller_entries, kRbCallerAtoms, kRbCallerCalls}),
           "install rb_caller");
     auto interp = Machine::create();
     check(interp->load_program(kRbCallerSrc).ok, "interp load rb_caller");
-
     check(!native->load_program(bad_load).ok && !interp->load_program(bad_load).ok, "bundled load fails as expected");
     auto& impl = mosa::engine_impl(*native);
     if (import_fails) {
       check(impl.native_units.size() == 1, "import-list failure allocates no bundled UnitState slot");
     } else {
-      // 同じ原文を再試行するたびに、巻き戻した同梱単位の表を増やさない。
       const auto slots = impl.native_units.size();
       check(!native->load_program(bad_load).ok && impl.native_units.size() == slots,
             "retrying a failed parent load does not accumulate bundled UnitState slots");
+      check(impl.native_units[1].calls[0].proc == nullptr && impl.native_units[1].calls[0].unit == nullptr,
+            "rolled-back bundled UnitState clears its own internal outgoing NativeCall");
     }
     check(mosa::find_module(impl, impl.atoms.intern("rb_ghost_mod")) == nullptr, "rolled-back module removed");
     check(impl.native_units[0].calls[0].proc == nullptr && impl.native_units[0].calls[0].unit == nullptr &&
               impl.native_units[0].calls[1].proc == nullptr && impl.native_units[0].calls[1].unit == nullptr,
           "rolled-back bundled predicates detached from all caller NativeCalls");
-
     const auto n_stop = native->query("catch(rb_call_ghost(X), error(Formal, _), true).");
     const auto i_stop = interp->query("catch(rb_call_ghost(X), error(Formal, _), true).");
     check(n_stop.kind == mosa::StopKind::Success && i_stop.kind == mosa::StopKind::Success &&
               mosa::format_answer(*native, n_stop) == mosa::format_answer(*interp, i_stop),
           "calling rolled-back bundled predicate matches interpreter existence_error");
+    g_rb_helper_calls = 0;
     check(native->load_program(":- use_module(library(rb_ghost_lib)).\n").ok &&
-              native->query("rb_call_ghost(alive).").kind == mosa::StopKind::Success,
-          "subsequent valid use_module reattaches bundled library cleanly");
-    check(impl.native_units.size() == 2 && impl.native_units[0].calls[0].unit == &impl.native_units[1],
-          "successful retry attaches the single bundled unit to the original caller");
+              native->query("rb_call_ghost(alive).").kind == mosa::StopKind::Success && g_rb_helper_calls == 1,
+          "subsequent valid use_module reattaches bundled library and runs internal NativeCall natively");
+    check(impl.native_units.size() == 2 && impl.native_units[0].calls[0].unit == &impl.native_units[1] &&
+              impl.native_units[1].calls[0].proc == &rb_helper_proc && impl.native_units[1].calls[0].unit == &impl.native_units[1] &&
+              impl.native_units[1].calls[1].proc == &rb_caller_ok_proc && impl.native_units[1].calls[1].unit == &impl.native_units[0],
+          "successful retry rebinds both incoming and outgoing NativeCalls on reused bundled UnitState");
   }
 }
 
