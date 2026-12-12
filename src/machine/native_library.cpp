@@ -138,8 +138,18 @@ std::optional<std::string> locate_bundled_plain(Impl& machine, std::filesystem::
 void attach_bundled_library(Impl& machine, std::string_view name) {
   const BundledLibrary* library = find_bundled(name);
   if (library == nullptr || !library->unit) return;
-  const std::size_t slot = prepare_native_unit(machine, *library->unit);
-  attach_native_unit(machine, slot, *library->unit);
+  // 親の読み込みが失敗しても、同梱単位の原文と表は変わらない。再試行では既存の表に呼び先を結び直す。
+  // 同じ UnitTag で異なる表を渡せる install_unit とは、一覧の中の NativeUnit 自身の番地で区別する。
+  const rt::NativeUnit& unit = *library->unit;
+  for (const rt::UnitState& state : machine.native_units) {
+    if (state.bundled == &unit) {
+      attach_native_unit(machine, state.slot, unit);
+      return;
+    }
+  }
+  const std::size_t slot = prepare_native_unit(machine, unit);
+  machine.native_units[slot].bundled = &unit;
+  attach_native_unit(machine, slot, unit);
 }
 
 namespace rt {

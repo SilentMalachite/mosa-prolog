@@ -74,6 +74,7 @@ struct NativeDispatch {
 // packed_slot は resume_frame の語 1 にそのまま OR できるシフト済みスロット値（kNativeUnitUnknown 含む）。
 struct UnitState {
   const UnitTag* tag = nullptr;
+  const NativeUnit* bundled = nullptr;  // プロセス一覧が所有する不変の同梱単位だけを識別する。
   std::size_t slot = 0;
   std::uint64_t packed_slot = std::uint64_t{kNativeUnitUnknown} << kNativeUnitShift;
   std::vector<std::uint32_t> atoms;

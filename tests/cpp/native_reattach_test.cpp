@@ -133,6 +133,11 @@ void check_failed_bundled_load_detaches_erased_preds() {
     auto& impl = mosa::engine_impl(*native);
     if (import_fails) {
       check(impl.native_units.size() == 1, "import-list failure allocates no bundled UnitState slot");
+    } else {
+      // 同じ原文を再試行するたびに、巻き戻した同梱単位の表を増やさない。
+      const auto slots = impl.native_units.size();
+      check(!native->load_program(bad_load).ok && impl.native_units.size() == slots,
+            "retrying a failed parent load does not accumulate bundled UnitState slots");
     }
     check(mosa::find_module(impl, impl.atoms.intern("rb_ghost_mod")) == nullptr, "rolled-back module removed");
     check(impl.native_units[0].calls[0].proc == nullptr && impl.native_units[0].calls[0].unit == nullptr &&
@@ -147,6 +152,8 @@ void check_failed_bundled_load_detaches_erased_preds() {
     check(native->load_program(":- use_module(library(rb_ghost_lib)).\n").ok &&
               native->query("rb_call_ghost(alive).").kind == mosa::StopKind::Success,
           "subsequent valid use_module reattaches bundled library cleanly");
+    check(impl.native_units.size() == 2 && impl.native_units[0].calls[0].unit == &impl.native_units[1],
+          "successful retry attaches the single bundled unit to the original caller");
   }
 }
 
