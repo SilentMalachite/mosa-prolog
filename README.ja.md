@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml)
 [![ISO conformance](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FSilentMalachite%2Fmosa-prolog%2Fmain%2Fdocs%2Fconformance.json)](https://github.com/SilentMalachite/mosa-prolog/blob/main/docs/conformance.md)
-[![Version](https://img.shields.io/badge/version-0.5.3-blue)](CHANGELOG.ja.md)
+[![Version](https://img.shields.io/badge/version-0.5.4-blue)](CHANGELOG.ja.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 この文書は [英語版](README.md) の日本語訳です。食い違うときは英語版に従います。
@@ -17,13 +17,13 @@ Mosa Prolog は、C++20 で実装された ISO/IEC 13211-1 準拠の Prolog 処�
 
 ## インストール
 
-[Releases ページ](https://github.com/SilentMalachite/mosa-prolog/releases) から Mosa Prolog 0.5.3 のパッケージをダウンロードしてください。
+[Releases ページ](https://github.com/SilentMalachite/mosa-prolog/releases) から Mosa Prolog 0.5.4 のパッケージをダウンロードしてください。
 
 | OS | パッケージ | 動作環境 |
 | --- | --- | --- |
-| macOS（Apple Silicon） | `mosa-0.5.3-macos-arm64.tar.gz` | macOS 26 以降 |
-| Linux（x86_64） | `mosa-0.5.3-linux-x86_64.tar.gz` | Ubuntu 24.04 相当以降の glibc |
-| Windows（x64） | `mosa-0.5.3-windows-x86_64.zip` | Windows 10 22H2 以降 / Windows 11（Smart App Control 無効） |
+| macOS（Apple Silicon） | `mosa-0.5.4-macos-arm64.tar.gz` | macOS 26 以降 |
+| Linux（x86_64） | `mosa-0.5.4-linux-x86_64.tar.gz` | Ubuntu 24.04 相当以降の glibc |
+| Windows（x64） | `mosa-0.5.4-windows-x86_64.zip` | Windows 10 22H2 以降 / Windows 11（Smart App Control 無効） |
 
 アーカイブを展開し、中の `bin` フォルダを `PATH` に追加します。パッケージには署名がないため、展開・`PATH` 設定・macOS の隔離属性解除や Windows の SmartScreen への対処などの詳しい手順は [マニュアル第 2 章](docs/manual/ja/02-install.md) を参照してください。
 
@@ -75,7 +75,7 @@ OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` の
 
 ## パフォーマンス
 
-Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.3` と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
+Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa` 0.5.4 開発版（フェーズB）と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
 
 | ベンチマーク | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |

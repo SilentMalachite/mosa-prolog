@@ -5,13 +5,20 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
-## Unreleased
+## 0.5.4 (2026-12-12)
+
+This release speeds up built-in predicates in `mosa` and reduces the cost of calls and tail recursion in programs compiled with `mosac`.
 
 ### Changed
 
-- **Interpreter O(1) built-in dispatch and stack-allocated leaf goal arguments (`mosa`, Phase A)**: Replaced the linear built-in dispatch chain with a pre-interned `BuiltinTable` for `run_builtin` and `is_builtin_procedure`, 61 direct `builtin_*` handlers eliminating inner string comparisons, and stack-allocated 16-argument staging in `embody_leaf`; interpreter `nrev` improved from 3107 ms to 2257 ms (-27.4%), with -12.4% to -22.2% reductions across `crypt`, `tak`, `deriv`, `queens`, and `zebra`.
-- **Native argument registers, O(1) unit resolution, and bounded self-tail loops in `mosac`**: Native-to-native calls with `arity <= 16` that do not always push a choice point now pass arguments in 16 fixed machine registers with lazy spill at choice/IR/cleanup/park/load boundaries, O(1) unit lookup via direct `UnitState*` and 10-bit packed frame slots, and a bounded (`kTailLoopBudget = 64`) in-function self-tail-call loop ([ADR 0031](docs/adr/0031-native-registers-and-tail-loop.md)). Translated `nrev` improved from 135 ms to 113 ms (20.6× over `mosa`, 1.3× faster than `swipl -O`).
-- **`include/mosa/runtime.hpp` ABI update**: Updated `NativeProc`, `resume_frame`, and `push_alternative` signatures to pass `Regs&` directly and return the spilled frame handle (`.mosac-cache` keys include `runtime.hpp`, so cached builds rebuild cleanly).
+- `mosa` now looks up built-ins in a precomputed table, calls 61 frequently used handlers directly, and stages up to 16 leaf goal arguments on the stack. In the Phase A benchmarks, interpreter time for `nrev` fell from 3,107 ms to 2,257 ms (27.4%).
+- `mosac` now passes up to 16 arguments in registers for eligible native calls, resolves compilation units in constant time, and runs up to 64 self-tail calls in a loop before returning to the runtime. In the Phase B benchmarks, translated `nrev` fell from 135 ms to 113 ms. See [Benchmarks](docs/bench.md) and [ADR 0031](docs/adr/0031-native-registers-and-tail-loop.md).
+- The generated C++ interface in `runtime.hpp` changed for `NativeProc`, `resume_frame`, and `push_alternative`. If you keep C++ sources from `mosac emit`, regenerate them with this version before rebuilding. `mosac build` automatically invalidates old cache entries.
+
+### Fixed
+
+- A failed load of a bundled library now clears native calls to discarded predicates. Retrying the load reuses the compilation unit and reconnects the calls.
+- `mosac run --debug` keeps argument and continuation checks enabled in generated code when linked with a Release runtime, without conflicting inline function definitions.
 
 ## 0.5.3 (2026-12-08)
 

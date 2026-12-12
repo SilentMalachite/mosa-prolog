@@ -35,7 +35,7 @@ done
 ## SWI-Prolog との比較
 
 - **計測環境:** Apple M1 Max、macOS 27.2.1 (arm64)、Apple clang version 21.0.0 (clang-2100.4.1.1)
-- **使用バージョン:** `mosa 0.5.3` / `SWI-Prolog version 11.0.1 for arm64-darwin`（`swipl -q -O`）
+- **使用バージョン:** `mosa` 0.5.4 開発版（フェーズB） / `SWI-Prolog version 11.0.1 for arm64-darwin`（`swipl -q -O`）
 - **計測条件:** ウォームアップ 1 回＋本計測 5 回の壁時計時間（中央値、ms）。SWI-Prolog には最適化オプション `-O` を指定しています。`mosac` は事前に `mosac build` で作成した Release 実行ファイルの実行時間であり、コンパイル時間は含みません。
 
 | プログラム | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` ÷ `mosac` |
