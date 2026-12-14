@@ -262,12 +262,16 @@ elseif(CASE STREQUAL "module_names")
       ":- module(helper,[value/1]).\n:- initialization(write(loaded)).\nvalue(ok).\n")
     file(CREATE_LINK "helper.pl" "${WORK}/lib/alias.pl" SYMBOLIC)
     file(WRITE "${WORK}/real/helper.pl" ":- module(outer,[outside/1]).\noutside(out).\n")
-    # Windows では親をたどる相対リンクが読めない場合がある。探索の根の外の実体を絶対パスで指定する。
+    # 探索の根の外の実体を OS の絶対パスで指定する。
     set(external_target "${WORK}/real/helper.pl")
     cmake_path(NATIVE_PATH external_target native_target)
     file(CREATE_LINK "${native_target}" "${WORK}/lib/external.pl" SYMBOLIC)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${WORK}/lib/external.pl" "${WORK}/real/helper.pl"
-      COMMAND_ERROR_IS_FATAL ANY)
+    # Windows の compare_files はリンク自体のサイズを使うため、両方のパスから内容を読んで比べる。
+    file(SHA256 "${external_target}" target_hash)
+    file(SHA256 "${WORK}/lib/external.pl" linked_hash)
+    if(NOT linked_hash STREQUAL target_hash)
+      message(FATAL_ERROR "external.pl does not point to the expected library source: ${external_target}")
+    endif()
     file(WRITE "${WORK}/app/real/helper.pl" ":- module(inner,[inside/1]).\ninside(in).\n")
     file(WRITE "${WORK}/app/libraries.pl"
       ":- use_module('real/helper').\n:- initialization(main,main).\n"
