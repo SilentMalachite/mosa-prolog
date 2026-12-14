@@ -262,7 +262,12 @@ elseif(CASE STREQUAL "module_names")
       ":- module(helper,[value/1]).\n:- initialization(write(loaded)).\nvalue(ok).\n")
     file(CREATE_LINK "helper.pl" "${WORK}/lib/alias.pl" SYMBOLIC)
     file(WRITE "${WORK}/real/helper.pl" ":- module(outer,[outside/1]).\noutside(out).\n")
-    file(CREATE_LINK "../real/helper.pl" "${WORK}/lib/external.pl" SYMBOLIC)
+    # Windows でも相対リンクの中に OS の区切り文字を保存する。翻訳前にリンク先を読めることも確かめる。
+    set(external_target "../real/helper.pl")
+    cmake_path(NATIVE_PATH external_target native_target)
+    file(CREATE_LINK "${native_target}" "${WORK}/lib/external.pl" SYMBOLIC)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${WORK}/lib/external.pl" "${WORK}/real/helper.pl"
+      COMMAND_ERROR_IS_FATAL ANY)
     file(WRITE "${WORK}/app/real/helper.pl" ":- module(inner,[inside/1]).\ninside(in).\n")
     file(WRITE "${WORK}/app/libraries.pl"
       ":- use_module('real/helper').\n:- initialization(main,main).\n"
