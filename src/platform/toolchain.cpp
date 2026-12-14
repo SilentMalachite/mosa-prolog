@@ -257,12 +257,12 @@ std::optional<std::filesystem::path> scratch_file(std::string_view extension) {
 }
 
 // run_process は出力をファイルにしか向けられない。そこへ書かせて読み、消す。
-std::optional<Captured> capture(std::span<const std::string> argv) {
+std::optional<Captured> capture(std::span<const std::string> argv, const Environment& env = {}) {
   const auto scratch = scratch_file(".log");
   // 名前を先に自分のファイルとして取る。同じ名前のファイルか記号リンクが置かれていれば諦める（レビュー M-41）。
   if (!scratch || !create_private_file(*scratch)) return std::nullopt;
   const std::filesystem::path& log = *scratch;
-  const std::optional<int> code = run_process(argv, log);
+  const std::optional<int> code = run_process(argv, log, env);
   Captured captured;
   {
     std::ifstream in{log, std::ios::binary};
@@ -288,14 +288,14 @@ bool same_name(std::string_view left, std::string_view right) {
 }
 
 // gcc と clang は --version の 1 行目。cl は --version を知らず、引数なしで標準エラーに使い方と見出しを出して 0 以外で
-// 終わるので、終了コードを見ずに見出しの行（msvc_banner_line）を取る。起こせないか 0 以外で終わる gcc/clang は
+// 終わるので、異常終了だけを除き見出しの行（msvc_banner_line）を取る。起こせないか 0 以外で終わる gcc/clang は
 // 使えないものとして扱う（macOS の /usr/bin/clang++ は Command Line Tools が無いと案内を出して失敗するだけの殻）。
-std::optional<std::string> probe_version(const std::filesystem::path& cxx) {
+std::optional<std::string> probe_version(const std::filesystem::path& cxx, const Environment& env) {
   const bool msvc = is_msvc(cxx);
   std::vector<std::string> argv{utf8_from_path(cxx)};
   if (!msvc) argv.emplace_back("--version");
-  const auto captured = capture(argv);
-  if (!captured || (!msvc && captured->code != 0)) return std::nullopt;
+  const auto captured = capture(argv, env);
+  if (!captured || exited_abnormally(captured->code) || (!msvc && captured->code != 0)) return std::nullopt;
   std::string line = msvc ? msvc_banner_line(captured->text) : first_nonempty_line(captured->text);
   if (line.empty()) return std::nullopt;
   return line;
@@ -457,14 +457,14 @@ std::optional<Toolchain> find_toolchain(const ToolchainQuery& query) {
   }
   auto found = find_toolchain_in(search);
   if (!found) return std::nullopt;
-  auto version = probe_version(found->cxx);
+  auto version = probe_version(found->cxx, env);
   if (!version) return std::nullopt;
   found->cxx_version = std::move(*version);
   found->env = std::move(env);
   // mosac build が CMake の版で道を選ぶ（3.25 未満は直接の道、計画 Task 9）。
   if (found->cmake) {
     const std::vector<std::string> argv{utf8_from_path(*found->cmake), "--version"};
-    const auto captured = capture(argv);
+    const auto captured = capture(argv, found->env);
     if (captured && captured->code == 0) found->cmake_version = first_nonempty_line(captured->text);
   }
   return found;

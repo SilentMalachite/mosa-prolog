@@ -5,6 +5,7 @@
 #include "mosa/process.hpp"
 #include "mosa/toolchain.hpp"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -215,11 +216,16 @@ void private_file() {
   mosa_test::check(mosa::create_private_file(path), "a fresh name is taken");
   mosa_test::check(std::filesystem::is_regular_file(path) && std::filesystem::file_size(path) == 0, "the file is empty");
   mosa_test::check(!mosa::create_private_file(path), "an existing file is not taken again");
-  // 記号リンクを作れない環境（権限の無い Windows）では、この 2 つだけを見ない。
+  // 記号リンクを作れない環境（権限の無い Windows）では、リンクの検査だけを見ない。
   std::filesystem::create_symlink(target, link, error);
   if (!error) {
     mosa_test::check(!mosa::create_private_file(link), "a symbolic link is not taken");
     mosa_test::check(!std::filesystem::exists(target), "nothing is created through the link");
+    std::ofstream{target, std::ios::binary} << "keep";
+    const std::array<std::string, 4> args{"cmake", "-E", "echo", "output"};
+    const auto status = mosa::run_process(args, link);
+    mosa_test::check(!status || *status != 0, "a child process cannot log through a symbolic link");
+    mosa_test::check(std::filesystem::file_size(target) == 4, "log redirection leaves the target intact");
   }
 }
 

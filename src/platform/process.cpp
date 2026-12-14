@@ -131,11 +131,24 @@ std::vector<Entry> parent_environment() {
 }
 
 // 子に継がせる取っ手でファイルを開く。開けなければ INVALID_HANDLE_VALUE。
-HANDLE inheritable(const std::filesystem::path& path, DWORD access, DWORD disposition) {
+HANDLE inheritable(const std::filesystem::path& path, DWORD access) {
   SECURITY_ATTRIBUTES inherit{};
   inherit.nLength = static_cast<DWORD>(sizeof(inherit));
   inherit.bInheritHandle = TRUE;
-  return CreateFileW(path.c_str(), access, FILE_SHARE_READ, &inherit, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (access == GENERIC_READ) {
+    return CreateFileW(path.c_str(), access, FILE_SHARE_READ, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  }
+  // CREATE_ALWAYS には FILE_FLAG_OPEN_REPARSE_POINT を併用できない。切り詰める前に同じ取っ手で検査する。
+  const HANDLE log = CreateFileW(path.c_str(), access, FILE_SHARE_READ, &inherit, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (log == INVALID_HANDLE_VALUE) return log;
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(log, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+      !SetEndOfFile(log)) {
+    CloseHandle(log);
+    return INVALID_HANDLE_VALUE;
+  }
+  return log;
 }
 
 // 子に渡したファイルの取っ手。親の側はどの道で戻っても閉じる。
@@ -155,11 +168,11 @@ struct Handles {
 bool attach(STARTUPINFOW& info, Handles& handles, const std::filesystem::path& log, const std::filesystem::path& input) {
   if (log.empty() && input.empty()) return true;
   if (!log.empty()) {
-    handles.output = inheritable(log, GENERIC_WRITE, CREATE_ALWAYS);
+    handles.output = inheritable(log, GENERIC_WRITE);
     if (handles.output == INVALID_HANDLE_VALUE) return false;
   }
   if (!input.empty()) {
-    handles.input = inheritable(input, GENERIC_READ, OPEN_EXISTING);
+    handles.input = inheritable(input, GENERIC_READ);
     if (handles.input == INVALID_HANDLE_VALUE) return false;
   }
   info.dwFlags = STARTF_USESTDHANDLES;
