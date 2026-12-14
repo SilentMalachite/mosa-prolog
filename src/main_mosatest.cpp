@@ -2,6 +2,8 @@
 #include "mosa/command_line.hpp"
 #include "mosa/console.hpp"
 #include "mosa/diff.hpp"
+#include "mosa/heap.hpp"
+#include "mosa/heap_option.hpp"
 #include "mosa/manual.hpp"
 #include "mosa/messages.hpp"
 #include "mosa/path_text.hpp"
@@ -45,7 +47,7 @@ int roundtrip_file(std::string_view name) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   // 何かを読み書きする前に、Windows のコンソールを UTF-8 にし、標準の流れを binary にする。mosatest <file> も
   // Prolog の user_input と user_output を動かすので、mosa と同じにする（L8 の敵対的レビュー A3）。
   mosa::prepare_console();
@@ -91,4 +93,10 @@ int main(int argc, char** argv) {
   // 試験のファイルとディレクトリの名前は - で始まらない。前は一つきりの --suite や知らない旗をファイルの名前と取った。
   if (args.size() == 2 && !args[1].empty() && args[1].front() != '-') return mosa::run_suite(args[1]);
   return usage();
+} catch (...) {
+  if (!mosa::is_heap_exhaustion()) throw;
+  std::cerr << mosa::render_message_fresh(mosa::default_message_language(), mosa::heap_stop_key(),
+                                          std::array{mosa::heap_limit_mib_text(mosa::kDefaultHeapMax)})
+            << '\n';
+  return 1;
 }

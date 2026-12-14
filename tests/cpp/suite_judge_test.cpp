@@ -206,6 +206,8 @@ void check_forall_abort(const std::filesystem::path& root) {
 }
 
 void check_comparisons(const std::filesystem::path& root) {
+  check_passes(root, "cyclic_shape", "\ttest(cyclic_shape, true(X == Y)) :- X = f(X), Y = f(f(Y)).");
+  check_passes(root, "cyclic_subsumes", "\ttest(cyclic_subsumes, subsumes(X,Y)) :- X = [A|X], Y = [1|Y].");
   check_passes(root, "m51_variant_ok", "\ttest(m51_variant_ok, variant(f(_X, _Y), f(_A, _B))) :- true.");
   check_passes(root, "m51_subsumes_ok", "\ttest(m51_subsumes_ok, subsumes(f(_), f(a))) :- true.");
   check_passes(root, "m51_minus", "\ttest(m51_minus, error(type_error(integer, -1))) :- throw(error(type_error(integer, -1), _)).");

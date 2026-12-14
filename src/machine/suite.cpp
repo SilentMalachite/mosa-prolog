@@ -4,6 +4,7 @@
 #include "internal.hpp"
 #include "lgt_suite.hpp"
 #include "test_file.hpp"
+#include "mosa/heap_option.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/reader.hpp"
 #include "mosa/writer.hpp"
@@ -16,17 +17,14 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace mosa {
-namespace {
-
-}  // namespace
 
 bool is_test_fact(const Heap& heap, Cell term) {
   term = heap.deref(term);
@@ -61,11 +59,12 @@ std::optional<std::vector<Cell>> list_items(const Heap& heap, Cell list) {
 WriteOptions canonical_options() {
   WriteOptions options;
   options.ignore_ops = true;
+  options.fullwidth = true;
   options.underscore_once = true;
   return options;
 }
 
-Exam make_exam(const Machine& machine, Cell term, const std::vector<VarName>& names) {
+Exam make_exam(Machine& machine, Cell term, const std::vector<VarName>& names) {
   const Heap& heap = machine.heap();
   const Cell goal = heap.arg(term, 1);
   const Cell expect = heap.deref(heap.arg(term, 2));
@@ -77,14 +76,8 @@ Exam make_exam(const Machine& machine, Cell term, const std::vector<VarName>& na
   exam.goal = write_term(heap, machine.operators(), goal, display, names);
   exam.expect = write_term(heap, machine.operators(), expect, canonical_options(), names);
   exam.canonical = write_term(heap, machine.operators(), goal, canonical_options(), names);
-  // 期待だけに出る名前を除く。深い項を変数の数だけ再帰して調べず、term_variables/2 と同じ走査を使う。
-  if (!names.empty()) {
-    std::unordered_set<std::uint64_t> vars;
-    for (Cell var : term_variable_cells(engine_impl(machine), goal)) vars.insert(var.raw());
-    for (const VarName& name : names) {
-      if (vars.contains(heap.deref(name.cell).raw())) exam.names.push_back(name.name);
-    }
-  }
+  // 出現した変数の節点を写すと、期待だけの名前が混ざらず、問い合わせの前に字面を読み直す必要もない。
+  exam.saved = export_term(engine_impl(machine), goal, names, exam.names);
   if (expect.tag() == Tag::Str && heap.functor_arity(expect) == 1 &&
       heap.atoms().name(heap.functor_atom(expect)) == "solutions") {
     const auto items = list_items(heap, heap.arg(expect, 0));
@@ -165,21 +158,43 @@ Cell negate_number(Machine& machine, Cell cell) {
 }
 
 // 期待の `-1` は前置演算子で読まれる。エラーの項は整数なので、数の符号だけ畳む。
-Cell fold_minus(Machine& machine, Cell cell) {
+Cell fold_minus(Machine& machine, Cell root) {
   Heap& heap = machine.heap();
-  cell = heap.deref(cell);
-  if (cell.tag() == Tag::Lis) {
-    return heap.list(fold_minus(machine, heap.list_head(cell)), fold_minus(machine, heap.list_tail(cell)));
+  // 読んだばかりの期待項には巡回がない。後順で子を先に畳み、その結果を親の引数にする。
+  std::vector<std::pair<Cell, bool>> todo{{root, false}};
+  std::vector<Cell> values;
+  while (!todo.empty()) {
+    const auto [term, done] = todo.back();
+    todo.pop_back();
+    const Cell cell = heap.deref(term);
+    if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) {
+      values.push_back(cell);
+      continue;
+    }
+    const bool list = cell.tag() == Tag::Lis;
+    const std::size_t arity = list ? 2 : heap.functor_arity(cell);
+    if (!done) {
+      todo.emplace_back(cell, true);
+      if (list) {
+        todo.emplace_back(heap.list_tail(cell), false);
+        todo.emplace_back(heap.list_head(cell), false);
+      } else {
+        for (std::size_t i = arity; i > 0; --i) todo.emplace_back(heap.arg(cell, i - 1), false);
+      }
+      continue;
+    }
+    const auto args = std::span<const Cell>(values).last(arity);
+    Cell result;
+    if (list) result = heap.list(args[0], args[1]);
+    else if (arity == 1 && machine.atoms().name(heap.functor_atom(cell)) == "-" && numeric_cell(heap, args[0])) {
+      result = negate_number(machine, args[0]);
+    } else {
+      result = heap.structure(heap.functor_atom(cell), args);
+    }
+    values.resize(values.size() - arity);
+    values.push_back(result);
   }
-  if (cell.tag() != Tag::Str) return cell;
-  const auto arity = heap.functor_arity(cell);
-  std::vector<Cell> args;
-  args.reserve(arity);
-  for (std::uint16_t index = 0; index < arity; ++index) args.push_back(fold_minus(machine, heap.arg(cell, index)));
-  if (arity == 1 && machine.atoms().name(heap.functor_atom(cell)) == "-" && numeric_cell(heap, args[0])) {
-    return negate_number(machine, args[0]);
-  }
-  return heap.structure(heap.functor_atom(cell), args);
+  return values.back();
 }
 
 // 期待の Formal が、投げた error(F, _) の F を包摂するか。前は両向きの単一化で、変数や一部が変数の F も合い、
@@ -197,13 +212,18 @@ bool thrown_formal_matches(const Heap& heap, Cell ball, Cell expected) {
 // = でない項は書き損じとして偽を返す。前は黙って捨てたので、(X = 1, Y == 2) は X だけを比べて通った（レビュー M-53）。
 bool binding_pairs(const Heap& heap, Cell term, std::vector<std::pair<std::string, Cell>>& pairs,
                    const std::vector<VarName>& names) {
-  term = heap.deref(term);
-  if (term.tag() == Tag::Str && heap.functor_arity(term) == 2 &&
-      heap.atoms().name(heap.functor_atom(term)) == ",") {
-    return binding_pairs(heap, heap.arg(term, 0), pairs, names) && binding_pairs(heap, heap.arg(term, 1), pairs, names);
-  }
-  if (term.tag() == Tag::Str && heap.functor_arity(term) == 2 &&
-      heap.atoms().name(heap.functor_atom(term)) == "=") {
+  std::vector<Cell> todo{term};
+  while (!todo.empty()) {
+    term = heap.deref(todo.back());
+    todo.pop_back();
+    if (term.tag() != Tag::Str || heap.functor_arity(term) != 2) return false;
+    const auto functor = heap.atoms().name(heap.functor_atom(term));
+    if (functor == ",") {
+      todo.push_back(heap.arg(term, 1));
+      todo.push_back(heap.arg(term, 0));
+      continue;
+    }
+    if (functor != "=") return false;
     std::string name;
     const Cell left = heap.arg(term, 0);
     for (const VarName& var : names) {
@@ -211,9 +231,8 @@ bool binding_pairs(const Heap& heap, Cell term, std::vector<std::pair<std::strin
     }
     if (name.empty() && left.tag() == Tag::Ref) name = "V";
     pairs.emplace_back(name, heap.arg(term, 1));
-    return true;
   }
-  return false;
+  return true;
 }
 
 std::vector<VarName> stop_names(const Stop& stop) {
@@ -265,16 +284,12 @@ bool saved_matches(const Machine& machine, const Stop& stop,
   return true;
 }
 
-bool run_exam(Machine& machine, const Exam& exam, std::string& error) {
-  // ゴールは読み込んだ項を書いた字面なので、前のテストが char_conversion を有効にしたままでも変換なしで読む（レビュー L17）。
-  Stop stop = query_written(machine, exam.canonical + full_stop_after(exam.canonical));
+bool run_exam(Machine& machine, const Exam& exam) {
+  Stop stop = query_exported(machine, exam.saved, exam.names);
   const std::string expect_text = exam.expect + full_stop_after(exam.expect);
   Reader expect_reader(expect_text, machine.heap(), machine.operators());
   const ReadOutcome outcome = expect_reader.next();
-  if (!outcome.term) {
-    error = exam.goal;
-    return false;
-  }
+  if (!outcome.term) return false;
   const Cell expect = machine.heap().deref(outcome.term->term);
   if (atom_named(machine.heap(), expect, "true")) return stop.kind == StopKind::Success;
   if (atom_named(machine.heap(), expect, "fail")) return stop.kind == StopKind::Failure;
@@ -293,10 +308,7 @@ bool run_exam(Machine& machine, const Exam& exam, std::string& error) {
   if (expect.tag() == Tag::Str && machine.atoms().name(machine.heap().functor_atom(expect)) == "solutions" &&
       machine.heap().functor_arity(expect) == 1) {
     const auto wanted = list_items(machine.heap(), machine.heap().arg(expect, 0));
-    if (!wanted) {
-      error = exam.expect;
-      return false;
-    }
+    if (!wanted) return false;
     std::vector<std::vector<std::pair<std::string, std::string>>> rows;
     if (!freeze_answers(machine, *wanted, outcome.term->names, rows)) return false;
     Stop current = stop;
@@ -309,11 +321,10 @@ bool run_exam(Machine& machine, const Exam& exam, std::string& error) {
     const Stop rest = rows.empty() ? stop : machine.next();
     return rest.kind == StopKind::Failure;
   }
-  error = exam.expect;
   return false;
 }
 
-int run_one(const std::filesystem::path& path) {
+int run_one(const std::filesystem::path& path) try {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     std::cerr << render_message_fresh(default_message_language(), "cannot_open_file", std::array{utf8_from_path(path)})
@@ -338,12 +349,24 @@ int run_one(const std::filesystem::path& path) {
   }
   int failures = 0;
   for (const Exam& exam : exams) {
-    if (!run_exam(*machine, exam, error)) {
+    try {
+      if (run_exam(*machine, exam)) continue;
       std::cerr << utf8_from_path(path) << ": " << exam.goal << '\n';
-      ++failures;
+    } catch (...) {
+      if (!is_heap_exhaustion()) throw;
+      // 問い合わせ後の期待の照合中に上限に達した場合も、次の試験へ選択点を持ち越さない。
+      drop_run(engine_impl(*machine));
+      std::cerr << utf8_from_path(path) << ": " << exam.name << ": " << heap_limit_text(engine_impl(*machine)) << '\n';
     }
+    ++failures;
   }
   return failures == 0 ? 0 : 1;
+} catch (...) {
+  if (!is_heap_exhaustion()) throw;
+  std::cerr << utf8_from_path(path) << ": "
+            << render_message_fresh(default_message_language(), heap_stop_key(), std::array{heap_limit_mib_text(kDefaultHeapMax)})
+            << '\n';
+  return 1;
 }
 
 }  // namespace

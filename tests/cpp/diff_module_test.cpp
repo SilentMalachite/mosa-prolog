@@ -34,10 +34,40 @@ void check_catalogs() {
   }
 }
 
+void check_generated_goals() {
+  // 差分が 0 件でも両側とも未定義述語に化けていれば誤合格なので、足した節の実行結果そのものを見る。
+  const auto path = mosa::path_from_utf8(fixture("flags.pl",
+      "q(ok).\n:- set_prolog_flag(japanese_punctuation,true).\n"
+      ":- char_conversion(p,q).\n:- char_conversion(q,r).\n:- set_prolog_flag(char_conversion,on).\n"
+      "test(t,(p(ok),atom('（'),'current_prolog_flag'(char_conversion,on)),true).\n"));
+  const auto source = mosa::diff_source(path);
+  const auto lines = mosa::run_diff_file(path, path.parent_path(), source,
+      [&](mosa::Machine& machine, const std::filesystem::path&) { return machine.load_program(source.source).ok; });
+  mosa_test::check(source.error.empty() && lines.size() == 2 && lines.front().text == "true",
+                   "the generated goal calls q/1 and retains the conversion flag: " + source.error);
+}
+
+void check_many_variables() {
+  std::string vars = "X0";
+  for (int index = 1; index < 1024; ++index) vars += ",X" + std::to_string(index);
+  const auto path = mosa::path_from_utf8(fixture("many.pl", "test(t,nonvar([" + vars + "]),true).\n"));
+  const auto source = mosa::diff_source(path);
+  auto machine = mosa::Machine::create();
+  if (source.goals.size() != 1 || !machine->load_program(source.source).ok) {
+    mosa_test::check(false, "1024 variables in the generated clause: " + source.error);
+    return;
+  }
+  const auto stop = machine->query(source.goals.front().query + ".");
+  mosa_test::check(stop.kind == mosa::StopKind::Success && stop.bindings.size() == 1024,
+                   "all 1024 variables survive the generated query");
+}
+
 }  // namespace
 
 int main() {
   check_catalogs();
+  check_generated_goals();
+  check_many_variables();
   const mosa::DiffSource module =
       mosa::diff_source(mosa::path_from_utf8(fixture("modfile.pl", ":- module(modfile, []).\ntest(mf_ok, true, true).\n"
                                                                  "test(mf_bad, fail, true).\n")));

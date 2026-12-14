@@ -56,6 +56,10 @@ void check_exam(const Exam& item) {
 void check_syntax_in_directory() {
   const std::string dir = std::string(MOSA_SOURCE_DIR) + "/tests/tmp/suite_exam/directory";
   std::filesystem::create_directories(mosa::path_from_utf8(dir));
+  // 読み込み中と問い合わせ中でそれぞれ上限に達しても、後ろの試験とファイルの失敗を隠さない。
+  std::ofstream(mosa::path_from_utf8(dir + "/load_limit.pl")) << ":- _X is 1 << 40000000000.\n";
+  std::ofstream(mosa::path_from_utf8(dir + "/limit.pl"))
+      << "test(overflow, (_X is 1 << 40000000000), true).\ntest(later, atom(3), true).\n";
   std::ofstream(mosa::path_from_utf8(dir + "/ok.pl")) << "test(ok,true,true).\n";
   std::ofstream(mosa::path_from_utf8(dir + "/syntax.pl")) << "test(broken,fail,true).\n";
   std::ostringstream captured;
@@ -63,6 +67,9 @@ void check_syntax_in_directory() {
   const int code = mosa::run_suite(dir);
   std::cerr.rdbuf(saved);
   mosa_test::check(code == 1 && captured.str().find("syntax.pl") != std::string::npos, "syntax.pl in directory");
+  mosa_test::check(captured.str().find("load_limit.pl") != std::string::npos, "heap limit while loading");
+  mosa_test::check(captured.str().find("overflow") != std::string::npos && captured.str().find("atom(3)") != std::string::npos,
+                   "continue after heap limit in a test");
 }
 
 void check_deep_variable() {
@@ -75,10 +82,25 @@ void check_deep_variable() {
   check_exam({"deep_variable", line, true});
 }
 
+void check_deep_expectation() {
+  constexpr int depth = 200000;
+  std::string nested;
+  for (int index = 0; index < depth; ++index) nested += "f(";
+  nested += "1";
+  nested.append(depth, ')');
+  check_exam({"deep_ball", "test(deep,throw(" + nested + "),ball(" + nested + ")).", true});
+  std::string pairs = "X=1";
+  for (int index = 0; index < 20000; ++index) pairs += ",X=1";
+  check_exam({"deep_pairs", "test(deep,X=1,solutions([(" + pairs + ")])).", true});
+}
+
 }  // namespace
 
 int main() {
-  const std::array<Exam, 26> exams{{
+  const std::array<Exam, 29> exams{{
+      {"cyclic_ball", "test(t,(X=f(X),throw(g(X,X))),ball(g(Y,Y))).", true},
+      {"cyclic_mismatch", "test(t,(X=f(X,a),Y=f(Y,b),throw(g(X,Y))),ball(g(Z,Z))).", false},
+      {"punctuation", "test(t1,set_prolog_flag(japanese_punctuation,true),true).\ntest(t2,atom('（'),fail).", false},
       // 後続の op/3 でゴールと期待の結合方向が変わってはならない。
       {"op_goal", ":- op(600,yfx,foo).\ntest(t,(X = (a foo b foo c),X == foo(a,foo(b,c))),true).\n"
                   ":- op(600,xfy,foo).", false},
@@ -119,5 +141,6 @@ int main() {
   for (const Exam& item : exams) check_exam(item);
   check_syntax_in_directory();
   check_deep_variable();
+  check_deep_expectation();
   return mosa_test::failures();
 }

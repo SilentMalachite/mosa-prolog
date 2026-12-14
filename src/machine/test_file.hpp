@@ -3,9 +3,7 @@
 // mosatest の test/3 のファイル（tests/pl）。suite.cpp が読んで流し、diff.cpp（計画 Task 11）が同じ関数で差分の
 // 原文を組み立てる。テストランナーの外には出さない。
 
-#include "mosa/cell.hpp"
-#include "mosa/heap.hpp"
-#include "mosa/machine.hpp"
+#include "internal.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -20,8 +18,9 @@ struct Exam {
   std::string name;                // test の名前。差分の報告に使う
   std::string goal;                // 報告用に読み込み時の演算子で書いた字面
   std::string expect;
-  std::string canonical;           // 演算子に頼らない字面（ignore_ops）。問い合わせと差分の節の本体に使う
-  std::vector<std::string> names;  // ゴールに出る名前のある変数（出現順）。差分の節の頭部の引数の順
+  std::string canonical;           // 差分の節の本体に使う演算子に頼らない字面（ignore_ops）
+  ExportedTerm saved;              // 問い合わせは、後続の試験や指令が読み方を変えても、この項のまま実行する
+  std::vector<ExportedName> names; // ゴールに出る名前のある変数（出現順）。差分の節の頭部の引数の順
   std::size_t solutions = 1;       // 期待が solutions([...]) ならその長さ。差分が比べる解の数
   bool enumerate = false;          // 期待が solutions([...]) か。差分はその数の後にもう 1 つ解を求めて比べる
 };

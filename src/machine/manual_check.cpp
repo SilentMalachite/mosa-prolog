@@ -18,6 +18,7 @@
 #include "internal.hpp"
 
 #include "mosa/exe_path.hpp"
+#include "mosa/heap_option.hpp"
 #include "mosa/messages.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/process.hpp"
@@ -552,7 +553,7 @@ std::vector<PredicateIndicator> builtin_indicators() {
 
 // 公開リストはそのファイルの module/2 の宣言だけで決まる。ファイルの中の use_module(library(_)) はいつもの探し方
 // （$MOSA_LIB を含む）で読まれるが、それが変えうるのは読めるかどうかだけで、読めなければ誤りとして名指す。
-LibraryExports library_exports(std::string_view library, const std::filesystem::path& lib_dir) {
+LibraryExports library_exports(std::string_view library, const std::filesystem::path& lib_dir) try {
   LibraryExports result;
   const std::filesystem::path named = lib_dir / path_from_utf8(std::string{library} + ".pl");
   std::error_code error;
@@ -579,6 +580,11 @@ LibraryExports library_exports(std::string_view library, const std::filesystem::
     exports.push_back(PredicateIndicator{std::string{impl.atoms.name(key.name)}, key.arity});
   }
   result.exports = std::move(exports);
+  return result;
+} catch (...) {
+  if (!is_heap_exhaustion()) throw;
+  LibraryExports result;
+  result.error = message(heap_stop_key(), {heap_limit_mib_text(kDefaultHeapMax)});
   return result;
 }
 

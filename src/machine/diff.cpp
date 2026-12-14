@@ -37,10 +37,20 @@ std::optional<std::string> read_bytes(const std::filesystem::path& file) {
   return std::string{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
 }
 
-std::string head_text(std::size_t index, const std::vector<std::string>& names) {
+// 先頭の試験番号も 1 引数使う。max_arity に収まらないときは変数をリスト 1 つに束ねる。
+constexpr std::size_t kMaxArity = 1024;
+
+std::size_t head_arity(std::size_t names) { return names >= kMaxArity ? 2 : names + 1; }
+
+template <class Name>
+std::string head_text(std::size_t index, const std::vector<Name>& names) {
   std::string head = std::string{kGoal} + "(" + std::to_string(index);
-  for (const std::string& name : names) head += ", " + name;
-  return head + ")";
+  const bool list = names.size() >= kMaxArity;
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    head += list && i == 0 ? ", [" : ", ";
+    head += names[i].name;
+  }
+  return head + (list ? "])" : ")");
 }
 
 struct Clause {
@@ -49,11 +59,16 @@ struct Clause {
 };
 
 // 同じ述語の節は続けて置く。アリティごとの '$mosa_diff_goal' が交ざると、読み込み器が節の離れを誤りにする。
-std::string clause_text(std::vector<Clause> clauses) {
+std::string clause_text(std::vector<Clause> clauses, bool conversion) {
   std::stable_sort(clauses.begin(), clauses.end(),
                    [](const Clause& left, const Clause& right) { return left.arity < right.arity; });
   std::string text = "\n% mosatest --diff が足した節（計画 Task 11）。手で直さない。\n";
+  // 追記した節はすでに文字変換済み。指令名の p なども変換され得るので指令自体を引用する。
+  text += "':-'('set_prolog_flag'('char_conversion','off')).\n";
+  text += ":- set_prolog_flag(japanese_punctuation, false).\n";
   for (const Clause& clause : clauses) text += clause.text;
+  // char_conversion はファイルを越えて残るので、ゴールが見る値は元に戻す。
+  if (conversion) text += ":- set_prolog_flag(char_conversion, on).\n";
   return text;
 }
 
@@ -65,6 +80,7 @@ std::string with_newline(std::string text) {
 WriteOptions canonical_options() {
   WriteOptions options;
   options.ignore_ops = true;
+  options.fullwidth = true;
   options.underscore_once = true;
   return options;
 }
@@ -105,10 +121,10 @@ DiffSource pl_source(const std::filesystem::path& file, const std::string& bytes
     const Exam& exam = exams[index];
     DiffGoal goal{exam.name, exam.goal, head_text(index + 1, exam.names), {}, exam.solutions, exam.enumerate};
     clauses.push_back(
-        Clause{exam.names.size() + 1, goal.query + " :- " + exam.canonical + full_stop_after(exam.canonical) + "\n"});
+        Clause{head_arity(exam.names.size()), goal.query + " :- " + exam.canonical + full_stop_after(exam.canonical) + "\n"});
     out.goals.push_back(std::move(goal));
   }
-  out.source = with_newline(bytes) + clause_text(std::move(clauses));
+  out.source = with_newline(bytes) + clause_text(std::move(clauses), engine_impl(*scratch).char_conv.enabled);
   return out;
 }
 
@@ -119,11 +135,9 @@ std::optional<Clause> lgt_clause(Machine& machine, std::size_t index, const std:
   reader.set_fullwidth(impl.japanese_punct);
   const ReadOutcome outcome = reader.next();
   if (!outcome.term) return std::nullopt;
-  std::vector<std::string> names;
-  for (const VarName& name : outcome.term->names) names.push_back(name.name);
-  head = head_text(index, names);
+  head = head_text(index, outcome.term->names);
   const std::string body = write_term(impl.heap, impl.operators, outcome.term->term, canonical_options(), outcome.term->names);
-  return Clause{names.size() + 1, head + " :- " + body + full_stop_after(body) + "\n"};
+  return Clause{head_arity(outcome.term->names.size()), head + " :- " + body + full_stop_after(body) + "\n"};
 }
 
 void lgt_case(Machine& machine, LgtCase& item, std::size_t index, DiffSource& out, std::vector<Clause>& clauses) {
@@ -179,7 +193,7 @@ DiffSource lgt_source(const std::string& bytes) {
     out.error = "heap_limit";
     return out;
   }
-  out.source = with_newline(std::move(out.source)) + clause_text(std::move(clauses));
+  out.source = with_newline(std::move(out.source)) + clause_text(std::move(clauses), engine_impl(*scratch).char_conv.enabled);
   return out;
 }
 
@@ -205,6 +219,11 @@ std::string render(Machine& machine, const Stop& stop) {
     parts.push_back(binding.variable);
   }
   // 項はヒープの先に置くだけで、次の next() の巻き戻しが捨てる。
+  if (parts.size() > kMaxArity) {
+    Cell list = impl.heap.atom(impl.atoms.intern("[]"));
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) list = impl.heap.list(*it, list);
+    return "{" + names + "} = " + answer_text(impl.heap, impl.operators, list);
+  }
   const Cell answer = impl.heap.structure(impl.atoms.intern("$a"), parts);
   return "{" + names + "} = " + answer_text(impl.heap, impl.operators, answer);
 }

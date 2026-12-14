@@ -580,6 +580,9 @@ using GoalLeafOk = bool (*)(IrTag tag);
 [[nodiscard]] bool run_builtin(Impl& machine, const Goal& goal);
 void enter_user(Impl& machine, const Goal& goal);
 [[nodiscard]] ExportedTerm export_term(Impl& machine, Cell cell);
+// 項に出現する名前のある変数だけを、取り込み時に使う節点番号と組にして残す。
+[[nodiscard]] ExportedTerm export_term(Impl& machine, Cell cell, std::span<const VarName> names,
+                                       std::vector<ExportedName>& exported);
 [[nodiscard]] Cell import_term(Impl& machine, const ExportedTerm& term);
 // 取り込んだ names の節点のセルを、名前と組にして bindings の後ろに足す。
 [[nodiscard]] Cell import_term(Impl& machine, const ExportedTerm& term, std::span<const ExportedName> names,

@@ -95,7 +95,7 @@ manual. The others are tools for the developers of Mosa.
 | `mosatest --suite folder --report file` | Runs the conformance suite of the source tree and reports two columns: the ISO column, and the library column for the library predicates Mosa provides outside ISO. It writes the report to the file and the badge data of each column beside it: for the bundled suite, `docs/conformance.json` (the ISO column) and `docs/conformance-library.json` (the library column). A report file ending in `.json` is refused, because it would be the ISO column's badge. |
 | `mosatest --diff folder --report file` | Runs each test with `mosa` and with `mosac`, and compares the two. A report file ending in `.md` is refused, because the table is written beside it under that name. |
 | `mosatest --bench file --count n` | Times a program with `mosa` and with `mosac`. |
-| `mosatest --roundtrip file` | Writes each term of the file and reads it back. |
+| `mosatest --roundtrip file` | Writes each term and reads it back. An empty file or one containing only comments fails. In ordinary source files, the checker applies direct operator, reader flag and character conversion declarations without running goals or loading modules. |
 | `mosatest --manual folder` | Runs the examples of this manual. The folder holds `en` and `ja`, as `docs/manual` of the package does. `--work folder` names where the examples run, `--mosa path` the `mosa` to check, and `--all-tables` requires every table of predicates. |
 
 ## Environment variables

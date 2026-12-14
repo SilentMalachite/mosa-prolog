@@ -95,8 +95,7 @@ Cell export_child(Impl& machine, Cell cell, std::uint16_t index) {
 }
 
 // 深い項でも C++ のスタックを使わないよう、祖先を frames に手で積む（ADR 0011）。
-int export_walk(Impl& machine, Cell cell, ExportedTerm& out) {
-  std::unordered_map<std::uint64_t, int> seen;
+int export_walk(Impl& machine, Cell cell, ExportedTerm& out, std::unordered_map<std::uint64_t, int>& seen) {
   std::vector<ExportFrame> frames;
   const int root = export_one(machine, cell, out, seen, frames);
   while (!frames.empty()) {
@@ -204,8 +203,23 @@ class Importer {
 }  // namespace
 
 ExportedTerm export_term(Impl& machine, Cell cell) {
+  std::unordered_map<std::uint64_t, int> seen;
   ExportedTerm term;
-  term.root = export_walk(machine, cell, term);
+  term.root = export_walk(machine, cell, term, seen);
+  return term;
+}
+
+ExportedTerm export_term(Impl& machine, Cell cell, std::span<const VarName> names,
+                         std::vector<ExportedName>& exported) {
+  std::unordered_map<std::uint64_t, int> seen;
+  ExportedTerm term;
+  term.root = export_walk(machine, cell, term, seen);
+  for (const VarName& name : names) {
+    const Cell var = machine.heap.deref(name.cell);
+    if (!machine.heap.unbound(var)) continue;
+    const auto found = seen.find(var.raw());
+    if (found != seen.end()) exported.push_back({name.name, found->second});
+  }
   return term;
 }
 

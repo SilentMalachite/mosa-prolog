@@ -1,5 +1,7 @@
 #include "mosa/roundtrip.hpp"
 
+#include "../machine/internal.hpp"
+#include "mosa/heap_option.hpp"
 #include "mosa/reader.hpp"
 #include "mosa/writer.hpp"
 
@@ -95,17 +97,24 @@ int apply_directive(const Example& example, Heap& heap, OperatorTable& operators
   const Cell spec = heap.deref(heap.arg(directive, 1));
   const Cell name = heap.deref(heap.arg(directive, 2));
   if (priority.tag() != Tag::Int && priority.tag() != Tag::IntBox) return fail(example, "op priority");
-  if (spec.tag() != Tag::Atom || name.tag() != Tag::Atom) return fail(example, "op args");
+  if (spec.tag() != Tag::Atom) return fail(example, "op args");
   const auto parsed = specifier_of(heap.atoms().name(static_cast<std::uint32_t>(spec.raw() >> 3)));
   if (!parsed) return fail(example, "op specifier");
-  const auto atom = heap.atoms().name(static_cast<std::uint32_t>(name.raw() >> 3));
   // op/3 と同じく 0〜1200 の外は断る（8.14.3）。前は int に切り詰め、4294967496 を 200 と取った（レビュー N-08）。
   const std::int64_t value = heap.integer_value(priority);
   if (value < 0 || value > 1200) return fail(example, "op priority");
-  if (operators.define(static_cast<int>(value), *parsed, std::string{atom}) != OpResult::Ok) {
-    return fail(example, "op rejected");
+  const auto define = [&](Cell item) {
+    if (item.tag() != Tag::Atom) return false;
+    const auto atom = heap.atoms().name(static_cast<std::uint32_t>(item.raw() >> 3));
+    return operators.define(static_cast<int>(value), *parsed, std::string{atom}) == OpResult::Ok;
+  };
+  if (name.tag() == Tag::Atom) return define(name) ? 0 : fail(example, "op rejected");
+  Cell tail = name;
+  while (tail.tag() == Tag::Lis) {
+    if (!define(heap.deref(heap.list_head(tail)))) return fail(example, "op rejected");
+    tail = heap.deref(heap.list_tail(tail));
   }
-  return 0;
+  return tail.raw() == heap.atom(heap.atoms().intern("[]")).raw() ? 0 : fail(example, "op args");
 }
 
 int read_example(const Example& example, Heap& heap, OperatorTable& operators, ReadTerm& term) {
@@ -146,7 +155,7 @@ std::vector<VarName> original_names(const std::vector<VarName>& reread, const st
 }
 
 int reread(const Example& example, const Heap& heap, const ReadTerm& term, const OperatorTable& operators,
-           const std::string& text) {
+           const std::string& text, bool fullwidth = false) {
   if (example.has_expect && text != example.expect) {
     return fail(example, "expect <" + example.expect + "> got <" + text + ">");
   }
@@ -156,6 +165,7 @@ int reread(const Example& example, const Heap& heap, const ReadTerm& term, const
   // 字句解析は文字列を所有しない。一時オブジェクトだと、短い字面は壊れずに見え、長い字面だけ落ちる。
   const std::string source = text + full_stop_after(text);
   Reader reader(source, again, copy);
+  reader.set_fullwidth(fullwidth);
   const ReadOutcome outcome = reader.next();
   if (!outcome.term) return fail(example, "reread");
   const ReadOutcome tail = reader.next();
@@ -167,7 +177,7 @@ int reread(const Example& example, const Heap& heap, const ReadTerm& term, const
   return 0;
 }
 
-int check_example(const Example& example) {
+int check_example(const Example& example) try {
   AtomTable atoms;
   Heap heap(atoms);
   OperatorTable operators = OperatorTable::iso_core();
@@ -175,13 +185,58 @@ int check_example(const Example& example) {
   if (const int code = read_example(example, heap, operators, term)) return code;
   const std::string text = write_term(heap, operators, term.term, WriteOptions{}, term.names);
   return reread(example, heap, term, operators, text);
+} catch (...) {
+  if (!is_heap_exhaustion()) throw;
+  return fail(example, heap_stop_key());
+}
+
+// 普通のファイルでは指令も 1 項として検査する。以後の読み方に関わる宣言だけ反映し、ゴールは実行しない。
+int reader_directive(const Example& example, Impl& impl, Cell term) {
+  if (!functor_named(impl.heap, term, ":-", 1)) return 0;
+  const Cell body = impl.heap.deref(impl.heap.arg(term, 0));
+  if (functor_named(impl.heap, body, "op", 3)) return apply_directive(example, impl.heap, impl.operators, term);
+  if (functor_named(impl.heap, body, "set_prolog_flag", 2)) {
+    const Cell flag = impl.heap.deref(impl.heap.arg(body, 0));
+    if (flag.tag() != Tag::Atom) return 0;
+    const auto name = impl.atoms.name(static_cast<std::uint32_t>(flag.raw() >> 3));
+    if (name != "double_quotes" && name != "japanese_punctuation" && name != "char_conversion") return 0;
+    if (apply_flag_directive(impl, term) < 0) return fail(example, impl.diagnostic);
+  }
+  if (apply_char_conv_directive(impl, term) < 0) return fail(example, impl.diagnostic);
+  return 0;
+}
+
+int check_terms(std::string_view input) {
+  auto machine = Machine::create();
+  Impl& impl = engine_impl(*machine);
+  Reader reader(input, impl.heap, impl.operators, impl.quotes, &impl.char_conv);
+  Example example;
+  std::size_t count = 0;
+  while (true) {
+    example.id = "term " + std::to_string(count + 1);
+    reader.set_quotes(impl.quotes);
+    reader.set_fullwidth(impl.japanese_punct);
+    const auto outcome = reader.next();
+    if (outcome.failure) return fail(example, reason_name(outcome.failure->reason));
+    if (outcome.eof) return count == 0 ? fail(example, "missing term") : 0;
+    const ReadTerm& term = *outcome.term;
+    WriteOptions options;
+    options.fullwidth = impl.japanese_punct;
+    const std::string text = write_term(impl.heap, impl.operators, term.term, options, term.names);
+    if (reread(example, impl.heap, term, impl.operators, text, options.fullwidth)) return 1;
+    if (reader_directive(example, impl, term.term)) return 1;
+    impl.heap.truncate(0);
+    ++count;
+  }
 }
 
 }  // namespace
 
-int run_roundtrip(std::string_view text) {
+int run_roundtrip(std::string_view text) try {
   const std::vector<Example> examples = split_examples(text);
+  if (examples.empty()) return check_terms(text);
   std::vector<std::string> seen;
+  int result = 0;
   for (const Example& example : examples) {
     for (const std::string& id : seen) {
       if (id == example.id) {
@@ -190,9 +245,13 @@ int run_roundtrip(std::string_view text) {
       }
     }
     seen.push_back(example.id);
-    if (const int code = check_example(example)) return code;
+    if (check_example(example) != 0) result = 1;
   }
-  return 0;
+  return result;
+} catch (...) {
+  if (!is_heap_exhaustion()) throw;
+  std::cerr << "mosatest: " << heap_stop_key() << '\n';
+  return 1;
 }
 
 }
