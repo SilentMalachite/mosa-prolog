@@ -53,6 +53,8 @@ LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshot
   machine.declared = saved.declared;
   machine.prepared = saved.prepared;
   rollback_preds(machine, snapshots, saved.serial);
+  // スパイポイント自体は残す。別名の引き先だけ、戻した取り込みと定義に合わせ直す。
+  respell_spies(machine);
   machine.heap.truncate(heap_base);
   return LoadStatus{false, machine.diagnostic};
 }

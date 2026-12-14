@@ -469,8 +469,12 @@ bool spied_call(Impl& machine, std::uint32_t context, std::uint32_t name, std::u
 
 std::string spy_command(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity, bool on) {
   if (on) {
+    const SpyKey key = key_for(machine, context, name, arity);
+    if (!debug_has_ports(machine.atoms.name(key.name), arity)) {
+      return message_text(machine, "debug_spy_no_ports", {indicator_text(machine, key)}) + "\n";
+    }
     machine.debug_on = true;
-    return place_key(machine, key_for(machine, context, name, arity)) + "\n";
+    return place_key(machine, key) + "\n";
   }
   std::string text;
   for (const std::string& line : remove_keys(machine, SpyTarget{context, name, arity})) text += line + "\n";

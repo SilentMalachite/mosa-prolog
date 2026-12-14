@@ -431,6 +431,44 @@ void check_spy_twice_one_key() {
   mosa_test::check(impl.debug.spies.size() == 1, "spy_twice: one key, got " + std::to_string(impl.debug.spies.size()));
 }
 
+void check_control_alias_ports() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  Console console;
+  give_console(*machine, console);
+  mosa_test::check(machine->load_program(":- module(ctrl, [(!)/0, call/1]).").ok, "export controls");
+  const auto my_call = impl.atoms.intern("my_call");
+  mosa::ImportSpec spec;
+  spec.kind = mosa::ImportSpec::Kind::Only;
+  spec.only.push_back(mosa::Import{impl.atoms.intern("call"), 1, my_call});
+  spec.only.push_back(mosa::Import{impl.atoms.intern("!"), 0, impl.atoms.intern("my_cut")});
+  mosa_test::check(!mosa::apply_imports(impl, impl.atoms.intern("ctrl"), impl.user_module, spec), "alias controls");
+  const std::string notice = mosa::spy_command(impl, impl.user_module, my_call, 1, true);
+  mosa_test::check(!impl.debug_on && impl.debug.spies.empty() && notice.find("has no ports") != std::string::npos,
+                   "+ cannot place a spy point on call/1 through an alias");
+  const auto stop = machine->query("trace, my_call(true), (true ; fail), my_cut.");
+  mosa_test::check(stop.kind == mosa::StopKind::Success && !stop.more && console.text.empty(),
+                   "aliases of call and cut have no box, [" + console.text + "]");
+}
+
+void check_spy_alias_rollback() {
+  auto machine = make_machine();
+  Console console;
+  give_console(*machine, console);
+  const std::string header = ":- module(m_spy, []).\n";
+  mosa_test::check(machine->load_program(header).ok, "create spy context");
+  mosa_test::check(machine->query("spy(m_spy:my_p/2), debug.").kind == mosa::StopKind::Success, "spy before import");
+  const std::string use = header + ":- use_module(library(lists), [";
+  mosa_test::check(machine->load_program(use + "sum_list/2 as my_p]).\nrun(X) :- lists:sum_list([2,3],X).").ok,
+                   "import the first alias");
+  mosa_test::check(!machine->load_program(use + "max_list/2 as my_p]).\n:- fail.").ok, "reject the new alias");
+  console.text.clear();
+  const auto stop = machine->query("m_spy:run(5).");
+  mosa_test::check(stop.kind == mosa::StopKind::Success && console.text.find(" Call: (1) sum_list(") != std::string::npos,
+                   "leap stops at the original definition after rollback, [" + console.text + "]");
+}
+
 struct Traced {
   std::string ports;
   std::string answers;
@@ -508,6 +546,8 @@ int main() {
   check_skip_dropped();
   check_spy_before_load();
   check_spy_twice_one_key();
+  check_control_alias_ports();
+  check_spy_alias_rollback();
   check_library_qualified();
   check_library_qualified_redo();
   return mosa_test::failures() == 0 ? 0 : 1;

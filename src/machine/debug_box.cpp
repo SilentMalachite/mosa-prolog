@@ -180,13 +180,20 @@ bool in_library(Impl& machine, std::uint32_t module_name) {
   return module != nullptr && module->library;
 }
 
+// 別名も定義の名前で spy/1 と同じ判定を使う。特に ! 自身に箱を積むと、カットが自分の出口まで切る。
+bool has_ports(Impl& machine, const Goal& goal) {
+  const auto [predicate, builtin] = resolve_pred(machine, goal.module, goal.name, goal.arity);
+  const auto name = predicate != nullptr ? predicate->name : builtin.value_or(goal.name);
+  return debug_has_ports(machine.atoms.name(name), goal.arity);
+}
+
 // 進み方とゴールの名前で決まる分。skip 中は新しい箱を作らない。leap はスパイポイントの述語の呼び出しだけに作る
 // （問い 2 の決定 A）。名前が合えば述語を引き当てるので後に見る。
 bool mode_wants_box(Impl& machine, const Goal& goal) {
   const DebugMode mode = machine.debug.mode;
   if (mode == DebugMode::Skip) return false;
   if (mode == DebugMode::Leap && !spied_call(machine, goal.module, goal.name, goal.arity)) return false;
-  return !unboxed(machine.atoms.name(goal.name), goal.arity);
+  return has_ports(machine, goal);
 }
 
 }  // namespace
@@ -206,8 +213,7 @@ bool debug_wants_box(Impl& machine, const Goal& goal) {
   // 文脈が library なら、ライブラリの中の呼び出し。leap でも、user から呼んだスパイポイントの append/3 には箱を作り、
   // その中の呼び出しには作らない。利用者が Lib:G と書いた呼び出しは debug_box_qualified が先に箱を作る。
   if (in_library(machine, goal.module)) return false;
-  if (leap && !spied_call(machine, goal.module, goal.name, goal.arity)) return false;
-  return !unboxed(machine.atoms.name(goal.name), goal.arity);
+  return mode_wants_box(machine, goal);
 }
 
 // builtin_qualify が M:G の G を 1 つのゴール枠として ip に置いた直後。G の文脈はライブラリになるが、呼んだのはライブラリ
