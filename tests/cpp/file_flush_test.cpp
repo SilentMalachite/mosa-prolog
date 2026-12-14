@@ -58,6 +58,41 @@ mosa::SessionResult batch(const std::vector<std::string>& words, std::size_t lim
   return mosa::run_session(args, "", false, limit);
 }
 
+void check_nul_path() {
+  const auto path = tmp_path("r01_original.txt");
+  put_file(path, "original");
+  auto machine = mosa::Machine::create();
+  for (const std::string mode : {"write", "append", "read"}) {
+    const auto stop = machine->query("atom_codes(Z,[0]), atom_concat('" + path + "',Z,A), atom_concat(A,'.tmp',F), "
+                                     "catch(open(F," + mode + ",_),error(E,_),true), E == domain_error(source_sink,F).");
+    mosa_test::check(stop.kind == mosa::StopKind::Success && holds(path, "original"), "NUL path: " + mode);
+  }
+}
+
+void check_external_append() {
+  const auto path = tmp_path("r02_external.txt");
+  for (const std::string initial : {"original", ""}) {
+    put_file(path, initial);
+    auto machine = mosa::Machine::create();
+    const auto open = "open('" + path + "',append,_,[alias(out)]).";
+    const auto external = [&] { std::ofstream(mosa::path_from_utf8(path), std::ios::binary | std::ios::app)
+                                  << ",external"; };
+    mosa_test::check(machine->query(open).kind == mosa::StopKind::Success, "idle append opens");
+    external();
+    const auto idle = machine->query("flush_output(out), close(out).");
+    mosa_test::check(idle.kind == mosa::StopKind::Success && holds(path, initial + ",external"), "idle append");
+    put_file(path, initial);
+    mosa_test::check(machine->query(open).kind == mosa::StopKind::Success, "append opens");
+    external();
+    const auto flushed = machine->query("write(out,',mine'), flush_output(out).");
+    mosa_test::check(flushed.kind == mosa::StopKind::Success && holds(path, initial + ",external,mine"), "append flush");
+    external();
+    const auto closed = machine->query("write(out,',more'), close(out).");
+    mosa_test::check(closed.kind == mosa::StopKind::Success && holds(path, initial + ",external,mine,external,more"),
+                     "append after flush");
+  }
+}
+
 // レビューの再現そのもの。前の中身は write で消えてよいが、新しい中身は残る。
 void check_review_repro() {
   const auto path = tmp_path("m5_repro.txt");
@@ -393,6 +428,8 @@ void check_halt_settles_same_file() {
 }
 
 int main() {
+  check_nul_path();
+  check_external_append();
   check_review_repro();
   check_halt_code_and_modes();
   check_ends_without_halt();

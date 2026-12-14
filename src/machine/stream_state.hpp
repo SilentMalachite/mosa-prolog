@@ -37,9 +37,10 @@ struct Stream {
   // 書いてからまだファイルへ保存していない。halt と終わりはこれが立つ流れだけを書き出す。開いただけの流れや
   // 保存の後に書いていない流れが、後で書かれたファイルを古い写しで潰さないため（レビュー M5 の A1〜A3）。
   bool unsaved = false;
-  // bytes の先頭のうち、ファイルと同じだと分かっている長さ。保存はその続きだけを書き、append の元の中身を
-  // 切り詰めない（Grok のレビューの Medium）。0 ならファイル全体を書き直す。
+  // bytes の保存済みの長さ。外部の追記は数えないので、追記先のファイル位置とは限らない。
   std::size_t on_disk = 0;
+  // 位置を戻して保存済みの部分を書き換えたときと、同じ機械の別の流れが保存したときは末尾追記ではない。
+  bool overwrite = false;
   // 読みのファイルは開いた読み取り口から必要な分だけ bytes へ足す（全体レビュー推奨2）。pulled は読み取り口から
   // 読んだ累計で、bytes を書き換える splice の後でもファイルの位置を失わない（Claude のレビューの L3）。
   std::unique_ptr<std::ifstream> source;
@@ -67,7 +68,10 @@ inline void drop_consumed(Stream& stream) {
 // 書き込みの前、cursor を末尾までに収めた後に呼ぶ。cursor から後ろはファイルと違ってくる。
 inline void note_edit(Stream& stream) {
   stream.unsaved = true;
-  if (stream.cursor < stream.on_disk) stream.on_disk = stream.cursor;
+  if (stream.cursor < stream.on_disk) {
+    stream.overwrite = true;
+    stream.on_disk = stream.cursor;
+  }
 }
 
 }  // namespace mosa

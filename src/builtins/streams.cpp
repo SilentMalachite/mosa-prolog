@@ -439,7 +439,8 @@ void run_open(Impl& machine, const Goal& goal) {
   const OptionScan scan = scan_options(machine, goal, options);
   if (scan.raised || reject_mode_type(machine, goal, mode)) return;
   if (reject_list_type(machine, goal, options, scan.walked) || output_bound(machine, goal, stream)) return;
-  if (source.tag() != Tag::Atom) {
+  // OS のパスに渡すと NUL 以降が失われ、別のファイルを開いたり切り詰めたりする。
+  if (source.tag() != Tag::Atom || atom_text(machine, source).find('\0') != std::string_view::npos) {
     raise_domain(machine, goal, "source_sink", source);
     return;
   }

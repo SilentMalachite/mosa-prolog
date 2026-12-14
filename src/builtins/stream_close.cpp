@@ -70,8 +70,8 @@ Cell named_stream(Impl& machine, const Goal& goal, std::size_t index) {
                                 std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
 
-bool write_whole(const std::filesystem::path& path, std::string_view bytes) {
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+bool write_bytes(const std::filesystem::path& path, std::string_view bytes, std::ios::openmode mode) {
+  std::ofstream output(path, std::ios::binary | mode);
   if (!output) return false;
   if (!bytes.empty()) output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
   output.close();
@@ -82,7 +82,7 @@ bool write_whole(const std::filesystem::path& path, std::string_view bytes) {
 bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
   std::error_code code;
   const auto size = std::filesystem::file_size(path, code);
-  if (code || size < on_disk) return write_whole(path, bytes);
+  if (code || size < on_disk) return write_bytes(path, bytes, std::ios::trunc);
   std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
   if (!output) return false;
   output.seekp(static_cast<std::streamoff>(on_disk));
@@ -94,21 +94,17 @@ bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::
   return !code;
 }
 
-bool save_output(std::size_t index, Stream& stream) {
-  if (stream.mode == Stream::Mode::Read) return true;
-  if (stream.kind == Stream::Kind::Standard) {
-    if (index == 1) std::cout.flush();
-    else if (index == 2) std::cerr.flush();
-    return true;
-  }
-  if (stream.kind != Stream::Kind::File) return true;
+bool save_file(const Stream& stream) {
   const auto path = path_from_utf8(stream.path);
-  const bool saved =
-      stream.on_disk == 0 ? write_whole(path, stream.bytes) : write_rest(path, stream.bytes, stream.on_disk);
-  if (!saved) return false;
-  stream.on_disk = stream.bytes.size();
-  stream.unsaved = false;
-  return true;
+  if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
+    // 開いたときの長さで seek すると外部の追記を潰す。削除されたファイルだけは従来どおり全体を復元する。
+    std::error_code code;
+    const bool missing = !std::filesystem::exists(path, code) && !code;
+    const auto rest = std::string_view{stream.bytes}.substr(missing ? 0 : stream.on_disk);
+    return write_bytes(path, rest, std::ios::app);
+  }
+  if (stream.on_disk == 0) return write_bytes(path, stream.bytes, std::ios::trunc);
+  return write_rest(path, stream.bytes, stream.on_disk);
 }
 
 bool same_file(const Stream& left, const Stream& right) {
@@ -124,18 +120,37 @@ bool same_file(const Stream& left, const Stream& right) {
 // 読む流れは何も書かないので、同じファイルへ書いて放置した流れの中身を消してはいけない。
 // halt の保存（flush_open_files）はどれも同じ時に起きるので、書きかけは捨てずに on_disk だけを 0 にする（drop が偽）。
 // 後に保存する流れが全体を書き、続きだけを相手の文の上に足さない（レビュー R-M08）。
-void settle_same_file(Impl& machine, std::size_t index, bool drop = true) {
+void settle_same_file(Impl& machine, std::size_t index, bool drop) {
   const Stream& saved = machine.streams[index];
   if (saved.kind != Stream::Kind::File || saved.mode == Stream::Mode::Read) return;
   for (std::size_t other = 0; other < machine.streams.size(); ++other) {
     Stream& stream = machine.streams[other];
     if (other == index || stream.closed || stream.kind != Stream::Kind::File) continue;
     // 戻す物の無い流れは、ファイルを比べずに飛ばす（same_file はファイルシステムに尋ねる）。
-    if (stream.mode == Stream::Mode::Read || (!stream.unsaved && stream.on_disk == 0)) continue;
+    if (stream.mode == Stream::Mode::Read || (!stream.unsaved && stream.on_disk == 0 &&
+                                             stream.mode != Stream::Mode::Append)) continue;
     if (!same_file(saved, stream)) continue;
     if (drop) stream.unsaved = false;
     stream.on_disk = 0;
+    stream.overwrite = true;
   }
+}
+
+bool save_output(Impl& machine, std::size_t index, bool drop = true) {
+  Stream& stream = machine.streams[index];
+  if (stream.mode == Stream::Mode::Read) return true;
+  if (stream.kind == Stream::Kind::Standard) {
+    if (index == 1) std::cout.flush();
+    else if (index == 2) std::cerr.flush();
+    return true;
+  }
+  if (stream.kind != Stream::Kind::File || !stream.unsaved) return true;
+  if (!save_file(stream)) return false;
+  stream.on_disk = stream.bytes.size();
+  stream.overwrite = false;
+  stream.unsaved = false;
+  settle_same_file(machine, index, drop);
+  return true;
 }
 
 void mark_closed(Impl& machine, std::size_t index) {
@@ -197,11 +212,10 @@ void run_flush(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_permission(machine, "output", "stream", culprit), goal.name, goal.arity);
     return;
   }
-  if (!save_output(index, stream)) {
+  if (!save_output(machine, index)) {
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
   }
-  settle_same_file(machine, index);
   machine.ip = goal.cont;
 }
 
@@ -216,13 +230,9 @@ void run_close(Impl& machine, const Goal& goal) {
   if (resolve_stream(machine, goal, goal.arg(machine, 0), index)) return;
   const Cell culprit = goal.arg(machine, 0);
   if (reject_closed(machine, goal, index, culprit)) return;
-  if (!save_output(index, machine.streams[index])) {
-    if (!force) {
-      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
-      return;
-    }
-  } else {
-    settle_same_file(machine, index);
+  if (!save_output(machine, index) && !force) {
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return;
   }
   // 標準ストリームは吐き出すだけで閉じない（iso-notes 8.11.6.1 の A）。閉じると、戻り先の user_output まで
   // 書けなくなり、そのセッションの出力が二度と出ない（レビュー L13）。
@@ -239,7 +249,7 @@ void flush_open_files(Impl& machine) {
     if (stream.closed || stream.kind != Stream::Kind::File || !stream.unsaved) continue;
     // 書き出せなくても終わり方は変えない。close と違い、誤りを返す相手がいない。保存できたら、同じファイルの後の流れ
     // には全体を書き直させる。前は先に保存した流れの上に、flush 済みの流れが続きだけを足した（レビュー R-M08）。
-    if (streams::save_output(index, stream)) streams::settle_same_file(machine, index, false);
+    streams::save_output(machine, index, false);
   }
 }
 
