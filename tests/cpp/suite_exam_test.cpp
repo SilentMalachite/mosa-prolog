@@ -53,10 +53,37 @@ void check_exam(const Exam& item) {
   else mosa_test::check(code == 1, name + ": fails");
 }
 
+void check_syntax_in_directory() {
+  const std::string dir = std::string(MOSA_SOURCE_DIR) + "/tests/tmp/suite_exam/directory";
+  std::filesystem::create_directories(mosa::path_from_utf8(dir));
+  std::ofstream(mosa::path_from_utf8(dir + "/ok.pl")) << "test(ok,true,true).\n";
+  std::ofstream(mosa::path_from_utf8(dir + "/syntax.pl")) << "test(broken,fail,true).\n";
+  std::ostringstream captured;
+  auto* saved = std::cerr.rdbuf(captured.rdbuf());
+  const int code = mosa::run_suite(dir);
+  std::cerr.rdbuf(saved);
+  mosa_test::check(code == 1 && captured.str().find("syntax.pl") != std::string::npos, "syntax.pl in directory");
+}
+
+void check_deep_variable() {
+  constexpr int depth = 200000;
+  std::string line = "test(deep,nonvar(";
+  for (int index = 0; index < depth; ++index) line += "f(";
+  line += "X";
+  line.append(depth, ')');
+  line += "),true).";
+  check_exam({"deep_variable", line, true});
+}
+
 }  // namespace
 
 int main() {
-  const std::array<Exam, 24> exams{{
+  const std::array<Exam, 26> exams{{
+      // 後続の op/3 でゴールと期待の結合方向が変わってはならない。
+      {"op_goal", ":- op(600,yfx,foo).\ntest(t,(X = (a foo b foo c),X == foo(a,foo(b,c))),true).\n"
+                  ":- op(600,xfy,foo).", false},
+      {"op_expect", ":- op(600,yfx,foo).\ntest(t,X = foo(foo(a,b),c),solutions([X = (a foo b foo c)])).\n"
+                    ":- op(600,xfy,foo).", true},
       // 投げた Formal が変数か一部が変数なら、期待の Formal を満たしたことにならない。
       {"h41_var", "test(t, throw(error(_, _)), error(type_error(integer, a))).", false},
       {"h41_partial", "test(t, throw(error(type_error(_, _), _)), error(type_error(integer, a))).", false},
@@ -90,5 +117,7 @@ int main() {
       {"rm15_arity", "test(t, X = 1, solutions([X = 1], garbage)).", false},
   }};
   for (const Exam& item : exams) check_exam(item);
+  check_syntax_in_directory();
+  check_deep_variable();
   return mosa_test::failures();
 }

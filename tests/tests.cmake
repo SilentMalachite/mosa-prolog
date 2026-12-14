@@ -117,7 +117,7 @@ target_include_directories(answer_text_test PRIVATE tests/cpp src/machine)
 target_link_libraries(answer_text_test PRIVATE mosa_lib)
 add_test(NAME answer_text COMMAND $<TARGET_FILE:answer_text_test>)
 
-add_test(NAME roundtrip COMMAND $<TARGET_FILE:mosatest> --roundtrip ${CMAKE_SOURCE_DIR}/tests/pl/syntax.pl)
+add_test(NAME roundtrip COMMAND $<TARGET_FILE:mosatest> --roundtrip ${CMAKE_SOURCE_DIR}/tests/pl/fixtures/syntax.pl)
 # レビュー L-42。mosatest の入口（--version、--help、一つきりの副命令、--roundtrip のディレクトリ）。
 add_test(NAME mosatest_cli COMMAND ${CMAKE_COMMAND} -DMOSATEST=$<TARGET_FILE:mosatest>
   -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/mosatest_cli -P ${CMAKE_SOURCE_DIR}/tests/cpp/mosatest_cli_test.cmake)

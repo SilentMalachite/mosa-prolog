@@ -4,7 +4,7 @@ Prolog tests, one file per chapter. Each file lists `test(Name, Goal, Expected)`
 - `japanese.pl` tests Japanese text and scalar-value counting; it is also part of the phase 6 differential tests
 - `nrev.pl` and `queens.pl` are the programs in the phase 2 exit criteria
 - `bench_<name>.pl` include the programs in `bench/` and run their first-solution checks and a short `bench(N)`, so the differential test compares them too
-- `syntax.pl` holds round-trip examples and is not run as goals; `mosatest --roundtrip` uses it
+- `fixtures/syntax.pl` holds round-trip examples and is not run as goals; `mosatest --roundtrip` uses it
 - `*_dir.pl` check loading files that contain directives
 - `fixtures/` holds directive-only files that `control.pl` and `operators.pl` consult; they contain no tests
 - `modules/` holds the files that `modules.pl`, `japanese.pl`, `control.pl` and `include_goal_dir.pl` load; `mosatest tests/pl` does not run them as tests
@@ -15,7 +15,7 @@ Prolog tests, one file per chapter. Each file lists `test(Name, Goal, Expected)`
 - `japanese.pl` は日本語とスカラー値の数え方のテストで、フェーズ6の差分テストにも含める
 - `nrev.pl` と `queens.pl` はフェーズ2の完了条件のプログラムである
 - `bench_<名前>.pl` は `bench/` のプログラムを include し、最初の解の確かめと短い `bench(N)` を流す。差分テストもこれを比べる
-- `syntax.pl` は読み書き往復の例であり、ゴールとしては実行しない。`mosatest --roundtrip` が使う
+- `fixtures/syntax.pl` は読み書き往復の例であり、ゴールとしては実行しない。`mosatest --roundtrip` が使う
 - `*_dir.pl` はディレクティブを含むファイルの読み込みを確かめる
 - `fixtures/` は `control.pl` と `operators.pl` が consult する、ディレクティブだけの部品を置く。テストは含まない
 - `modules/` は `modules.pl`、`japanese.pl`、`control.pl`、`include_goal_dir.pl` が読むファイルを置く。`mosatest tests/pl` はこれをテストとしては実行しない

@@ -19,6 +19,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -55,20 +56,7 @@ std::optional<std::vector<Cell>> list_items(const Heap& heap, Cell list) {
   return items;
 }
 
-bool occurs(const Heap& heap, Cell term, Cell variable) {
-  term = heap.deref(term);
-  if (term.tag() == Tag::Ref) return term.raw() == heap.deref(variable).raw();
-  if (term.tag() == Tag::Lis) {
-    return occurs(heap, heap.list_head(term), variable) || occurs(heap, heap.list_tail(term), variable);
-  }
-  if (term.tag() != Tag::Str) return false;
-  for (std::uint16_t index = 0; index < heap.functor_arity(term); ++index) {
-    if (occurs(heap, heap.arg(term, index), variable)) return true;
-  }
-  return false;
-}
-
-// 差分の節の本体は演算子に頼らず書く。読む側の表が op/3 で変わっていても、同じ項に読み戻せる。
+// ゴールと期待は演算子に頼らず書く。読む側の表が op/3 で変わっていても、同じ項に読み戻せる。
 // 1 度だけ出る名前の無い変数は _ にする。_G1 と書くと節の中で 1 度しか出ない名前の付いた変数になる。
 WriteOptions canonical_options() {
   WriteOptions options;
@@ -83,15 +71,19 @@ Exam make_exam(const Machine& machine, Cell term, const std::vector<VarName>& na
   const Cell expect = heap.deref(heap.arg(term, 2));
   Exam exam;
   exam.name = written(heap, machine.operators(), heap.arg(term, 0), names);
-  // 問い合わせはこの字面を読み直す。_ を _G1 と書くと名前付きの変数になって答えの名前の表に入り、作る名前がそれを
-  // 飛ばすので（レビュー M9）、答えの中の新しい変数が期待の字面と違う番号になる。読んだ節の名前の無い変数は 1 度しか出ない。
-  WriteOptions source;
-  source.underscore_once = true;
-  exam.goal = write_term(heap, machine.operators(), goal, source, names);
-  exam.expect = written(heap, machine.operators(), expect, names);
+  // 報告にだけ元の演算子を使い、無名変数は問い合わせと同じく _ で示す。
+  WriteOptions display;
+  display.underscore_once = true;
+  exam.goal = write_term(heap, machine.operators(), goal, display, names);
+  exam.expect = write_term(heap, machine.operators(), expect, canonical_options(), names);
   exam.canonical = write_term(heap, machine.operators(), goal, canonical_options(), names);
-  for (const VarName& name : names) {
-    if (occurs(heap, goal, name.cell)) exam.names.push_back(name.name);
+  // 期待だけに出る名前を除く。深い項を変数の数だけ再帰して調べず、term_variables/2 と同じ走査を使う。
+  if (!names.empty()) {
+    std::unordered_set<std::uint64_t> vars;
+    for (Cell var : term_variable_cells(engine_impl(machine), goal)) vars.insert(var.raw());
+    for (const VarName& name : names) {
+      if (vars.contains(heap.deref(name.cell).raw())) exam.names.push_back(name.name);
+    }
   }
   if (expect.tag() == Tag::Str && heap.functor_arity(expect) == 1 &&
       heap.atoms().name(heap.functor_atom(expect)) == "solutions") {
@@ -143,9 +135,7 @@ std::optional<std::vector<std::filesystem::path>> test_files(const std::filesyst
     std::error_code kind;
     if (!at->is_regular_file(kind) || kind) continue;
     const std::filesystem::path& path = at->path();
-    // syntax.pl は --roundtrip の入力で試験を持たない。consult される部品は下位ディレクトリに置き、
-    // ここでは名前で外さない（利用者のディレクトリでも同じ名前を黙って外してしまう。Claude のレビューの L6）。
-    if (path.extension() != ".pl" || path.filename() == "syntax.pl") continue;
+    if (path.extension() != ".pl") continue;
     files.push_back(path);
   }
   if (error) return std::nullopt;
@@ -277,7 +267,7 @@ bool saved_matches(const Machine& machine, const Stop& stop,
 
 bool run_exam(Machine& machine, const Exam& exam, std::string& error) {
   // ゴールは読み込んだ項を書いた字面なので、前のテストが char_conversion を有効にしたままでも変換なしで読む（レビュー L17）。
-  Stop stop = query_written(machine, exam.goal + full_stop_after(exam.goal));
+  Stop stop = query_written(machine, exam.canonical + full_stop_after(exam.canonical));
   const std::string expect_text = exam.expect + full_stop_after(exam.expect);
   Reader expect_reader(expect_text, machine.heap(), machine.operators());
   const ReadOutcome outcome = expect_reader.next();

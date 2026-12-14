@@ -18,9 +18,9 @@ namespace mosa {
 
 struct Exam {
   std::string name;                // test の名前。差分の報告に使う
-  std::string goal;                // 読んだときの演算子で書いた字面。run_exam がそのまま問い合わせにする
+  std::string goal;                // 報告用に読み込み時の演算子で書いた字面
   std::string expect;
-  std::string canonical;           // 演算子に頼らない字面（ignore_ops）。差分の節の本体にする
+  std::string canonical;           // 演算子に頼らない字面（ignore_ops）。問い合わせと差分の節の本体に使う
   std::vector<std::string> names;  // ゴールに出る名前のある変数（出現順）。差分の節の頭部の引数の順
   std::size_t solutions = 1;       // 期待が solutions([...]) ならその長さ。差分が比べる解の数
   bool enumerate = false;          // 期待が solutions([...]) か。差分はその数の後にもう 1 つ解を求めて比べる
@@ -38,7 +38,7 @@ struct Exam {
 // ので、試験のファイルを読む側（read_test_file と diff.cpp の .lgt）はこれで止まった理由を補う。
 [[nodiscard]] std::string halt_reason(Machine& machine);
 
-// run_suite が流すファイル。syntax.pl（往復の例）を除く *.pl を名前の順に並べる。一覧を取れなければ nullopt。
+// run_suite が流すファイル。直下の *.pl を名前の順に並べる。一覧を取れなければ nullopt。
 [[nodiscard]] std::optional<std::vector<std::filesystem::path>> test_files(const std::filesystem::path& dir);
 
 }  // namespace mosa
