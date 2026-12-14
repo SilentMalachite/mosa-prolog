@@ -114,7 +114,7 @@ std::optional<std::filesystem::path> locate_bundled_library(Impl& machine, std::
   const BundledLibrary* library = find_bundled(name);
   if (library == nullptr) return std::nullopt;
   const std::filesystem::path file = bundled_library_path(name);
-  const std::string key = utf8_from_path(canonical_key(file));
+  const std::string key = utf8_from_path(embedded_key(file));
   const bool embedded = std::any_of(machine.embedded.begin(), machine.embedded.end(),
                                     [&](const EmbeddedSource& source) { return source.key == key; });
   if (!embedded) machine.embedded.push_back(EmbeddedSource{key, library->source});
@@ -126,7 +126,7 @@ std::optional<std::filesystem::path> locate_bundled_library(Impl& machine, std::
 std::optional<std::string> locate_bundled_plain(Impl& machine, std::filesystem::path& file) {
   std::filesystem::path with_pl = file;
   if (with_pl.extension().empty()) with_pl.replace_extension(".pl");
-  std::filesystem::path relative = canonical_key(with_pl).lexically_relative(canonical_key(path_from_utf8("library")));
+  std::filesystem::path relative = embedded_key(with_pl).lexically_relative(embedded_key(path_from_utf8("library")));
   if (relative.empty() || *relative.begin() == std::filesystem::path{".."}) return std::nullopt;
   relative.replace_extension();
   const std::string name = utf8_from_path(relative);

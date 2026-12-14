@@ -66,6 +66,15 @@ std::string embed_lines(const TranslationLog& log, const ProjectPlan& plan) {
   std::string out;
   for (std::size_t index = 0; index < log.files.size(); ++index) {
     out += "  mosa::rt::embed(*machine, " + string_literal(plan.keys[index]) + ", file" + std::to_string(index) + ");\n";
+    // 記号リンクや絶対パスでも、起動先のディスクで引き直さず翻訳時と同じ同梱ファイルを開く（R04）。
+    for (const SourceLink& link : log.files[index].links) {
+      const auto target = log_file(log, link.key);
+      if (!target) continue;
+      const auto kind = link.kind == rt::SourceKind::File ? "File" :
+                        link.kind == rt::SourceKind::Library ? "Library" : "Consult";
+      out += "  mosa::rt::embed_link(*machine, " + string_literal(plan.keys[index]) + ", mosa::rt::SourceKind::" +
+             kind + ", " + string_literal(link.name) + ", " + string_literal(plan.keys[*target]) + ");\n";
+    }
   }
   return out;
 }

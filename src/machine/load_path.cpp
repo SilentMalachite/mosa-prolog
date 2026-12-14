@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,11 @@ std::filesystem::path canonical_key(const std::filesystem::path& file) {
   std::error_code error;
   const auto canonical = std::filesystem::weakly_canonical(file, error);
   if (!error) return canonical;
+  return embedded_key(file);
+}
+
+std::filesystem::path embedded_key(const std::filesystem::path& file) {
+  std::error_code error;
   const auto absolute = std::filesystem::absolute(file, error);
   if (!error) return absolute.lexically_normal();
   return file.lexically_normal();
@@ -51,7 +57,7 @@ namespace {
 
 const EmbeddedSource* embedded_of(const Impl& machine, const std::filesystem::path& file) {
   if (machine.embedded.empty()) return nullptr;
-  const auto key = utf8_from_path(canonical_key(file));
+  const auto key = utf8_from_path(embedded_key(file));
   for (const EmbeddedSource& source : machine.embedded) {
     if (source.key == key) return &source;
   }
@@ -59,6 +65,45 @@ const EmbeddedSource* embedded_of(const Impl& machine, const std::filesystem::pa
 }
 
 }  // namespace
+
+std::string source_key(const Impl& machine, const std::filesystem::path& file) {
+  if (const auto* source = embedded_of(machine, file)) return source->key;
+  return utf8_from_path(canonical_key(file));
+}
+
+// 兄弟のファイルに同じ use_module(alias) があっても、開いた先はファイルごとに違いうる。
+std::optional<std::filesystem::path> linked_source(const Impl& machine, std::span<const std::string> opening,
+                                                  rt::SourceKind kind, std::string_view name) {
+  if (opening.empty()) return std::nullopt;
+  for (const auto& source : machine.embedded) {
+    if (source.key != opening.back()) continue;
+    for (const SourceLink& link : source.links) {
+      if (link.kind == kind && link.name == name) return path_from_utf8(link.key);
+    }
+    break;
+  }
+  return std::nullopt;
+}
+
+// 既読なら開き直さないので、読み込みに入る前に別名も記録する。実際に読めなかった先は生成時に除く。
+void note_source_link(Impl& machine, rt::SourceKind kind, std::string_view name, const std::filesystem::path& file) {
+  TranslationLog* log = machine.translation;
+  if (log == nullptr || log->current >= log->files.size()) return;
+  auto& links = log->files[log->current].links;
+  for (const SourceLink& link : links) {
+    if (link.kind == kind && link.name == name) return;
+  }
+  links.push_back(SourceLink{kind, std::string{name}, utf8_from_path(canonical_key(file))});
+}
+
+std::filesystem::path directive_path(Impl& machine, std::span<const std::string> opening,
+                                     std::string_view directory, std::string_view name, rt::SourceKind kind) {
+  if (const auto linked = linked_source(machine, opening, kind, name)) return *linked;
+  auto file = resolve_include(directory, name);
+  if (kind == rt::SourceKind::File) file = source_path(machine, file);
+  if (!opening.empty()) note_source_link(machine, kind, name, file);
+  return file;
+}
 
 // 実行ファイルは埋め込んだ原文を先に引く（計画 Task 5）。埋め込みが無ければファイルを読む。
 // consult の原文は通常ファイルだけ（全体レビュー推奨2、持ち主の選択 B）。装置や名前付きパイプは終わりが

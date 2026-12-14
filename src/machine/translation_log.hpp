@@ -12,6 +12,13 @@
 
 namespace mosa {
 
+// 指令の引数と、翻訳時に選んだ原文。key は翻訳中は正規化したパスで、生成時に埋め込みの鍵へ写す。
+struct SourceLink {
+  rt::SourceKind kind;
+  std::string name;
+  std::string key;
+};
+
 // mosac の翻訳の読み込み（計画 Task 5）。Impl::translation が在る間、読み込み器は宣言だけを実行し
 // （一般の指示のゴールと initialization/1 は呼ばない）、開いたファイルの原文と節の位置を書き留める。
 struct TranslationLog {
@@ -33,6 +40,7 @@ struct TranslationLog {
     // このファイルが module/2 で宣言したモジュール（読んだ機械の原子）。別のファイルが後で同じ名前を宣言して奪っても
     // 残る（Module::file は奪った側に替わる）。同梱ライブラリの単位の名前空間はこれから作る（H-28 の敵対的レビュー A1）。
     std::optional<std::uint32_t> module{};
+    std::vector<SourceLink> links{};
   };
   // library(Name) で開いたファイルと、その探索の根。FileNote が開いたファイルを library と印を付けるのに使う。
   struct LibraryOpen {
@@ -64,6 +72,7 @@ struct TranslationLog {
 struct EmbeddedSource {
   std::string key;
   std::string text;
+  std::vector<SourceLink> links{};
 };
 
 }  // namespace mosa

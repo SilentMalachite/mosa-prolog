@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,6 +67,15 @@ void load_goal_libraries(Impl& machine);
 [[nodiscard]] bool run_load_goal(Impl& machine, const Goal& goal);
 // 定義は load_path.cpp。読み込みのファイルの鍵（Module::file、prepared、埋め込み）にする正規化したパス。
 [[nodiscard]] std::filesystem::path canonical_key(const std::filesystem::path& file);
+// 同梱ファイルの識別は起動先の記号リンクに左右されない。ディスクのファイルだけ実体を辿る。
+[[nodiscard]] std::filesystem::path embedded_key(const std::filesystem::path& file);
+[[nodiscard]] std::string source_key(const Impl& machine, const std::filesystem::path& file);
+// 指令の引数と同梱した原文との対応。ゴールは opening を渡さず、作業ディレクトリで解決する。
+[[nodiscard]] std::optional<std::filesystem::path> linked_source(const Impl& machine,
+    std::span<const std::string> opening, rt::SourceKind kind, std::string_view name);
+void note_source_link(Impl& machine, rt::SourceKind kind, std::string_view name, const std::filesystem::path& file);
+[[nodiscard]] std::filesystem::path directive_path(Impl& machine, std::span<const std::string> opening,
+    std::string_view directory, std::string_view name, rt::SourceKind kind);
 // 埋め込みの原文を先に引き、無ければファイルを読む。開けなければ nullopt。
 [[nodiscard]] std::optional<std::string> read_source(const Impl& machine, const std::filesystem::path& file);
 // 拡張子の無い名前に .pl を足すかを、埋め込みの原文も見て決める。

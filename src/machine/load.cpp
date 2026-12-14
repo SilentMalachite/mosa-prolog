@@ -112,7 +112,7 @@ bool note_syntax(Impl& machine, std::string_view origin, bool nested, const Synt
 // 開き済みのファイルをもう一度開くと、読み込みが終わらない。
 bool enter_file(Impl& machine, std::string_view origin, LoadScan& scan, CycleGuard& guard) {
   if (origin.empty()) return true;
-  const auto key = utf8_from_path(canonical_key(path_from_utf8(origin)));
+  const auto key = source_key(machine, path_from_utf8(origin));
   if (std::find(scan.opening.begin(), scan.opening.end(), key) != scan.opening.end()) {
     fail_load(machine, message_text(machine, "file_cycle", {origin}));
     return false;

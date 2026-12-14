@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -35,7 +36,7 @@ bool file_argument(Impl& machine, Cell directive, std::string_view functor, Cell
 }
 
 bool file_ready(const Impl& machine, const LoadScan& scan, const std::filesystem::path& file) {
-  const auto key = utf8_from_path(canonical_key(file));
+  const auto key = source_key(machine, file);
   if (std::find(scan.opening.begin(), scan.opening.end(), key) != scan.opening.end()) return true;
   return std::find(machine.prepared.begin(), machine.prepared.end(), key) != machine.prepared.end();
 }
@@ -89,7 +90,7 @@ std::optional<Cell> use_body(Impl& machine, Cell term) {
 
 // Module::file は正規化したパスである（declare_module に渡す前に正規化する）。
 const Module* module_of_file(const Impl& machine, const std::filesystem::path& file) {
-  const auto key = utf8_from_path(canonical_key(file));
+  const auto key = source_key(machine, file);
   for (const Module& module : machine.modules) {
     if (module.file == key) return &module;
   }
@@ -122,11 +123,16 @@ bool names_library(const Impl& machine, Cell arg) {
 // （bundled に名前が入る。計画 Task 10）を先に引き、無ければ library_path の探索（SPEC 第5節）。同梱ライブラリの中の
 // 素のパスは擬似ディレクトリ library/ に解決するので、それも同じ一覧で引く。
 std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directory, std::filesystem::path& file,
-                               std::optional<std::string>& bundled) {
+                               std::optional<std::string>& bundled, std::span<const std::string> opening = {}) {
   if (const auto formal = check_use_spec(machine, arg)) return formal;
   if (names_library(machine, arg)) {
     const Cell name = machine.heap.deref(machine.heap.arg(arg, 0));
     const std::string_view text = machine.atoms.name(static_cast<std::uint32_t>(name.raw() >> 3));
+    if (const auto linked = linked_source(machine, opening, rt::SourceKind::Library, text)) {
+      file = *linked;
+      bundled = locate_bundled_plain(machine, file);
+      return std::nullopt;
+    }
     if (const auto embedded = locate_bundled_library(machine, text)) {
       file = *embedded;
       bundled = std::string{text};
@@ -136,13 +142,14 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
     if (!found) return formal_existence(machine, "source_sink", arg);
     file = *found;
     if (machine.translation != nullptr) {
+      if (!opening.empty()) note_source_link(machine, rt::SourceKind::Library, text, file);
       machine.translation->library_opens.push_back(
           TranslationLog::LibraryOpen{utf8_from_path(canonical_key(file)), utf8_from_path(library_root(file, text))});
     }
     return std::nullopt;
   }
   const auto name = machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3));
-  file = source_path(machine, resolve_include(directory, name));
+  file = directive_path(machine, opening, directory, name, rt::SourceKind::File);
   bundled = locate_bundled_plain(machine, file);
   return std::nullopt;
 }
@@ -208,7 +215,9 @@ int apply_use(Impl& machine, Cell term, std::string_view directory, LoadScan& sc
   const RootScope roots(machine, [&arg](GcVisitor& visitor) { visitor.cell(arg); });
   std::filesystem::path file;
   std::optional<std::string> bundled;
-  if (const auto formal = locate_use(machine, arg, directory, file, bundled)) return fail_formal(machine, *formal);
+  if (const auto formal = locate_use(machine, arg, directory, file, bundled, scan.opening)) {
+    return fail_formal(machine, *formal);
+  }
   ImportSpec spec;
   if (machine.heap.functor_arity(*body) == 2) {
     if (const auto formal = parse_imports(machine, machine.heap.arg(*body, 1), spec)) {
@@ -238,7 +247,7 @@ int apply_file(Impl& machine, Cell term, std::string_view directory, LoadScan& s
     return -1;
   }
   const auto name = machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3));
-  const auto file = source_path(machine, resolve_include(directory, name));
+  const auto file = directive_path(machine, scan.opening, directory, name, rt::SourceKind::File);
   // include は毎回足す。ensure_loaded は、準備済みのパスを節も初期化も足さない。
   if (once) return ensure_file(machine, file, scan, true);
   return open_prolog_file(machine, file, scan, TextRole{true, true, false});

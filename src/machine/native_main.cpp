@@ -47,7 +47,17 @@ void start(Machine& machine, int argc, char** argv) {
 
 void embed(Machine& machine, std::string_view path, std::string_view source) {
   Impl& impl = engine_impl(machine);
-  impl.embedded.push_back(EmbeddedSource{utf8_from_path(canonical_key(path_from_utf8(path))), std::string{source}});
+  impl.embedded.push_back(EmbeddedSource{utf8_from_path(embedded_key(path_from_utf8(path))), std::string{source}});
+}
+
+void embed_link(Machine& machine, std::string_view parent, SourceKind kind, std::string_view name,
+                std::string_view target) {
+  const auto key = utf8_from_path(embedded_key(path_from_utf8(parent)));
+  for (EmbeddedSource& source : engine_impl(machine).embedded) {
+    if (source.key != key) continue;
+    source.links.push_back(SourceLink{kind, std::string{name}, std::string{target}});
+    return;
+  }
 }
 
 namespace {

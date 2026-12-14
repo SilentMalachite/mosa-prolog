@@ -201,7 +201,7 @@ bool is_embedded(const Impl& machine, std::string_view key) {
 // use_module/1 が先に読んでいれば読み直さず、付けるだけにする。埋め込みの無い単位は今までどおり文字だけで読む。
 // 差分テスト（計画 Task 11）のインタプリタ側は空の単位でこれを呼び、翻訳側と同じ読み方で付ける物の無い読み込みをする。
 bool load_unit(Impl& machine, const rt::NativeUnit& unit) {
-  const auto key = utf8_from_path(canonical_key(path_from_utf8(unit.name)));
+  const auto key = utf8_from_path(embedded_key(path_from_utf8(unit.name)));
   if (!is_embedded(machine, key)) return load_source(machine, unit.source).ok;
   if (std::find(machine.prepared.begin(), machine.prepared.end(), key) != machine.prepared.end()) return true;
   try {
@@ -430,7 +430,7 @@ bool install_unit(Machine& machine, const NativeUnit& unit) {
 // どの道で読んだファイルも入り、失敗した読み込みの分は reject_load が戻している。表も作らない（付ける述語が無い）。
 bool install_loaded_unit(Machine& machine, const NativeUnit& unit) {
   const Impl& impl = engine_impl(machine);
-  const auto key = utf8_from_path(canonical_key(path_from_utf8(unit.name)));
+  const auto key = utf8_from_path(embedded_key(path_from_utf8(unit.name)));
   const bool read = std::find(impl.prepared.begin(), impl.prepared.end(), key) != impl.prepared.end();
   if (is_embedded(impl, key) && !read) return true;
   return install_unit(machine, unit);

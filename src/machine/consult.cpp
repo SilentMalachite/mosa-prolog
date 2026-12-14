@@ -59,13 +59,6 @@ LoadStatus load_consulted(Impl& machine, std::string_view path, std::string_view
   return load_source(machine, source, utf8_from_path(file.parent_path()), utf8_from_path(file));
 }
 
-// 相対パスは、今読んでいるファイルのディレクトリから開く。文字だけの load は、渡されたパスのまま。
-std::filesystem::path resolve_file(std::string_view directory, std::string_view atom) {
-  const std::filesystem::path file = path_from_utf8(atom);
-  if (file.is_absolute() || directory.empty()) return file;
-  return path_from_utf8(directory) / file;
-}
-
 // 印は述語の名前（モジュール・名前・項数）で持つ。印は「親のテキストがこの名前に節を与えたか」で、子のテキストが
 // 述語を消して作り直しても親の印は残る。添字で持つと、子の読み込みが abolish で述語を表から消したとき、後ろの述語に
 // 隣の印が付く（M19 で見つけた不具合）。Predicate::serial で持つと、子が消して作り直した述語に親の印が付かず、親の
@@ -287,7 +280,7 @@ int apply_file_list(Impl& machine, Cell term, std::string_view directory, std::v
   // 名前で戻し、ゴールが abolish した枠に生きた節を戻していた（M24 の敵対的レビュー A1）。
   for (const Cell item : items) {
     const auto text = machine.atoms.name(static_cast<std::uint32_t>(item.raw() >> 3));
-    const auto file = resolve_file(directory, text);
+    const auto file = directive_path(machine, opening, directory, text, rt::SourceKind::Consult);
     if (consult_one(machine, file, opening) < 0) return -1;
   }
   return 1;

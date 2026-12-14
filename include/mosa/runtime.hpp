@@ -330,6 +330,10 @@ enum class Compare : std::uint8_t { Eq, Ne, Lt, Le, Gt, Ge };
 // install_unit で読み、残りは install_loaded_unit で、根の読み込みが読んだファイルの単位だけを付ける。
 void start(Machine& machine, int argc, char** argv);  // コンソールを UTF-8 にし、argv[1] 以降を旗 argv にする
 void embed(Machine& machine, std::string_view path, std::string_view source);  // include/1 などがファイルより先に引く
+// 同じ綴りでも library(N)、.pl を補う指令、補わない consult(N) は別の原文を選びうる（R04）。
+enum class SourceKind { File, Library, Consult };
+void embed_link(Machine& machine, std::string_view parent, SourceKind kind, std::string_view name,
+                std::string_view target);
 // 同梱ライブラリ（計画 Task 10）。use_module(library(Name)) は SPEC 第5節の探索（$MOSA_LIB、実行ファイルの横の lib/）
 // より先にこの一覧を引く。一覧はプロセスで 1 つで、文面のために作る新しいマシンも同じカタログを読む。
 // unit は mosac が lib/Name.pl から出した単位で、原文とメタデータ表（name/entries/atoms/calls/dispatches と全文字列）は

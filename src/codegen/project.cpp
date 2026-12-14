@@ -142,7 +142,7 @@ namespace {
 // 両方のファイルを挙げて断る。鍵は正規化して比べる。同梱ライブラリの名前は鍵から作るので、名前の重なりも同じ比べ方で分かる。
 std::optional<std::string> duplicate_diagnostic(const Impl& machine, const ProjectPlan& plan, const DisplayNames& names) {
   std::vector<std::string> canonical;
-  for (const std::string& key : plan.keys) canonical.push_back(utf8_from_path(canonical_key(path_from_utf8(key))));
+  for (const std::string& key : plan.keys) canonical.push_back(utf8_from_path(embedded_key(path_from_utf8(key))));
   for (std::size_t first = 0; first < canonical.size(); ++first) {
     for (std::size_t second = first + 1; second < canonical.size(); ++second) {
       if (canonical[first] != canonical[second]) continue;
