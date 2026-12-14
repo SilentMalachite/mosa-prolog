@@ -1,7 +1,6 @@
 // 計画 Task 4、ADR 0009。節の変数のセル、頭部の単一化、項の組み立てを C++ の文にする。
 // 頭部は引数ごとに deref してタグで分け、未束縛なら組み立てて bind、同じ形なら中へ進む。
-// 単一化の向きは enter_clause と同じく節の側が左（do_unify の左が節の項）。変数どうしでは節の変数が
-// 呼び手の変数を指すので、標準順序の代表が変わらない（native.pl の native_var_head）。
+// 単一化の向きは enter_clause と同じく節の側が左。変数どうしは古いセルを代表にして標準順序を保つ。
 
 #include "emit_state.hpp"
 
@@ -163,15 +162,13 @@ void match(ClauseEmit& emit, const IrTerm& term, const std::string& expr, int de
 void match_var(ClauseEmit& emit, std::uint32_t slot, const std::string& expr) {
   SlotState& state = emit.slots[slot];
   state.left -= 1;
-  if (state.seen) {
+  // 同じ引数を先の照合で組み立てていると、その中の変数より初出スロットの方が古い（CR-05）。
+  if (state.seen || state.allocated) {
     emit.line("if (!rt::unify(m, " + var_name(slot) + ", " + expr + ")) return rt::fail(m);");
-    return;
+  } else if (state.left > 0) {
+    emit.line("const Cell " + var_name(slot) + " = " + expr + ";");
   }
   state.seen = true;
-  if (state.left <= 0) return;
-  // 節の入口で作ったセルは捨て、呼び手の項を値にする。enter_clause が新しい変数を束ねるのと同じ。
-  if (state.allocated) emit.line(var_name(slot) + " = " + expr + ";");
-  else emit.line("const Cell " + var_name(slot) + " = " + expr + ";");
 }
 
 void match_atomic(ClauseEmit& emit, const std::string& value, const std::string& expr) {
@@ -276,7 +273,7 @@ void emit_slot_cells(ClauseEmit& emit) {
   std::size_t offset = 0;
   for (std::size_t slot = 0; slot < emit.slots.size(); ++slot) {
     if (!emit.slots[slot].allocated) continue;
-    emit.line("Cell " + var_name(static_cast<std::uint32_t>(slot)) + " = rt::put_ref(" + at("cells", offset) + ");");
+    emit.line("const Cell " + var_name(static_cast<std::uint32_t>(slot)) + " = rt::put_ref(" + at("cells", offset) + ");");
     offset += 1;
   }
 }
