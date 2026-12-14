@@ -262,8 +262,8 @@ elseif(CASE STREQUAL "module_names")
       ":- module(helper,[value/1]).\n:- initialization(write(loaded)).\nvalue(ok).\n")
     file(CREATE_LINK "helper.pl" "${WORK}/lib/alias.pl" SYMBOLIC)
     file(WRITE "${WORK}/real/helper.pl" ":- module(outer,[outside/1]).\noutside(out).\n")
-    # Windows でも相対リンクの中に OS の区切り文字を保存する。翻訳前にリンク先を読めることも確かめる。
-    set(external_target "../real/helper.pl")
+    # Windows では親をたどる相対リンクが読めない場合がある。探索の根の外の実体を絶対パスで指定する。
+    set(external_target "${WORK}/real/helper.pl")
     cmake_path(NATIVE_PATH external_target native_target)
     file(CREATE_LINK "${native_target}" "${WORK}/lib/external.pl" SYMBOLIC)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${WORK}/lib/external.pl" "${WORK}/real/helper.pl"
