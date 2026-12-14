@@ -393,6 +393,8 @@ struct Compiled {
 
 [[nodiscard]] Impl& engine_impl(Machine& machine);
 [[nodiscard]] const Impl& engine_impl(const Machine& machine);
+// -g が補う改行と終止符には char_conversion を適用しない。境界は元の入力のバイト数。
+[[nodiscard]] Stop query_text(Machine& machine, std::string_view goal_text, std::size_t conversion_end);
 // Machine::query と同じだが、字面を char_conversion なしで読む。Mosa が書いたゴールの字面を読み直すときに使う
 // （レビュー L17）。利用者が打った字面は Machine::query で読む。
 [[nodiscard]] Stop query_written(Machine& machine, std::string_view goal_text);

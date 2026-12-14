@@ -26,6 +26,7 @@ namespace mosa {
 namespace {
 
 struct Cursor {
+  Impl& machine;
   std::string_view data;
   std::size_t at = 0;
   bool from_cin = false;
@@ -34,7 +35,13 @@ struct Cursor {
     if (from_cin) {
       // read/1 と同じ読み取り口を通す。Windows のコンソールは UTF-16 で読む（SPEC 第4節）。
       out.clear();
-      for (int ch = standard_input_get(); ch != EOF; ch = standard_input_get()) {
+      // peek_char/1 などが既に読んだ字は user_input にだけある。読むたびに流れの表を引き直す。
+      Stream& input = machine.streams.front();
+      drop_consumed(input);
+      while (true) {
+        const int ch = input.cursor < input.bytes.size() ? static_cast<unsigned char>(input.bytes[input.cursor++])
+                                                         : standard_input_get();
+        if (ch == EOF) break;
         out.push_back(static_cast<char>(ch));
         if (ch == '\n') return true;
       }
@@ -216,12 +223,12 @@ int close_answer(Machine& machine, bool interactive, Echo& echo, bool& halted) {
   return 0;
 }
 
-// written は goal が Mosa の書いた字面であること。char_conversion なしで読み直す（レビュー L17）。
-int play_goal(Machine& machine, std::string goal, bool written, bool interactive, Cursor& cursor, Echo& echo,
-              bool& halted) {
+// -g の利用者が書いた部分にだけ char_conversion をかける。読み直す REPL の字面は全て Mosa が書いたもの。
+int play_goal(Machine& machine, std::string_view goal, std::size_t conversion_end, bool interactive,
+              Cursor& cursor, Echo& echo, bool& halted) {
   halted = false;
   try {
-    Stop stop = written ? query_written(machine, goal) : machine.query(goal);
+    Stop stop = query_text(machine, goal, conversion_end);
     while (true) {
       if (stop.kind == StopKind::Halt) {
         halted = true;
@@ -279,10 +286,11 @@ int play_main(Machine& machine, const ExportedTerm& goal, Echo& echo) {
   return code;
 }
 
-ReadOutcome read_goal_text(Machine& machine, std::string_view text) {
+ReadOutcome read_goal_text(Machine& machine, std::string_view text, std::size_t conversion_end) {
   Reader reader(text, machine.heap(), machine.operators(), current_double_quotes(engine_impl(machine)),
                 &engine_impl(machine).char_conv);
   reader.set_fullwidth(engine_impl(machine).japanese_punct);
+  reader.set_conversion_end(conversion_end);
   return reader.next();
 }
 
@@ -291,11 +299,11 @@ ReadOutcome read_goal_text(Machine& machine, std::string_view text) {
 // 読めないゴールは構文エラーを出して nullopt。query は読めない文を false にするので、先に読んで見分ける。
 std::optional<std::string> command_goal(Machine& machine, const std::string& goal, Echo& echo) {
   try {
-    const ReadOutcome outcome = read_goal_text(machine, goal);
+    const ReadOutcome outcome = read_goal_text(machine, goal, goal.size());
     if (!outcome.failure) return goal;
     // 足した . でも読めなければ、利用者の書いた文の位置で知らせる。足した 2 行目を見せない。
     if (outcome.failure->reason == SyntaxReason::IncompleteTerm &&
-        !read_goal_text(machine, goal + "\n.").failure) {
+        !read_goal_text(machine, goal + "\n.", goal.size()).failure) {
       return goal + "\n.";
     }
     warn_syntax(machine, *outcome.failure, echo);
@@ -448,7 +456,7 @@ bool run_entry(Machine& machine, Entry entry, const std::string& text, const std
   }
   if (entry == Entry::Directive) return prompt_directive(machine, text, echo);
   bool halted = false;
-  const int code = play_goal(machine, goal, true, true, cursor, echo, halted);
+  const int code = play_goal(machine, goal, 0, true, cursor, echo, halted);
   if (halted) echo.result->code = code;
   return halted;
 }
@@ -546,15 +554,13 @@ namespace {
 
 void run_with_machine(const Options& options, std::string_view input, bool tty, std::size_t limit, Echo& echo,
                       SessionResult& result) {
-  Cursor cursor;
-  cursor.data = input;
-  cursor.from_cin = tty && input.empty();
   auto machine = Machine::create(limit);
+  Cursor cursor{engine_impl(*machine), input, 0, tty && input.empty()};
   engine_impl(*machine).program_argv = options.program_args;
   // ファイルの指令や main のゴールの consult/1 も書くので、読み込みより前に向ける。機械は echo より先に消える。
   engine_impl(*machine).load_report = [&echo](std::string_view text) { echo.warn(text); };
   // デバッガの口（ADR 0028）。ポートの行は警告と同じ所に書く。コマンドは ; の問いと同じ Cursor から、端末のときだけ
-  // 読む。端末でない標準入力は user_input の物なので、先に読まない。機械は cursor と echo より先に消える。
+  // 読む。端末でない標準入力は user_input の物なので、先に読まない。
   DebugConsole console;
   console.write = [&echo](std::string_view text) { echo.warn(text); };
   // read/1 が終止符を確かめて返した字（foo. の後の改行）はコマンドではないので、; の促しと同じく先に捨てる
@@ -583,7 +589,7 @@ void run_with_machine(const Options& options, std::string_view input, bool tty, 
     bool halted = false;
     const auto goal = command_goal(*machine, text, echo);
     const int code =
-        goal ? play_goal(*machine, *goal, false, interactive, cursor, echo, halted) : (interactive ? 0 : 2);
+        goal ? play_goal(*machine, *goal, text.size(), interactive, cursor, echo, halted) : (interactive ? 0 : 2);
     if (halted || (!interactive && code != 0)) {
       result.code = code;
       return;
@@ -617,8 +623,7 @@ SessionResult run_prepared_session(Machine& machine, std::ostream* live_out, std
   echo.out = live_out;
   echo.err = live_err;
   const LoadReportScope report(engine_impl(machine), echo);
-  Cursor cursor;
-  cursor.from_cin = true;
+  Cursor cursor{engine_impl(machine), {}, 0, true};
   prompt_loop(machine, cursor, echo);
   return result;
 }

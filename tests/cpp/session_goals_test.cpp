@@ -491,6 +491,13 @@ void check_goal_without_period() {
   mosa_test::check(ended.code == 0 && ended.out.find("X = abc.") != std::string::npos, "goal with period still runs");
   const auto comment = run_goal_arg("X = abc % 注");
   mosa_test::check(comment.code == 0 && comment.out.find("X = abc.") != std::string::npos, "goal ending in a comment");
+  // 変換するのは利用者の字面だけ。補った改行が名前にくっついたり、終止符が消えたりしない。
+  const std::vector<std::string_view> converted{
+      "mosa", "-g", "char_conversion('\\n',b),char_conversion('.',c),char_conversion(a,x),set_prolog_flag(char_conversion,on)",
+      "-g", "X=a", "-t", "halt"};
+  const auto conversion = mosa::run_session(converted, "", false);
+  mosa_test::check(conversion.code == 0 && conversion.out.find("X = x.") != std::string::npos,
+                   "only user text is converted: " + conversion.err + conversion.out);
   const auto broken = run_goal_arg("foo(");
   mosa_test::check(broken.code == 2, "broken goal exit");
   mosa_test::check(broken.out.find("false.") == std::string::npos, "broken goal is not false");

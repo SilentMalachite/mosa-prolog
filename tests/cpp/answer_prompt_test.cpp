@@ -107,6 +107,16 @@ void check_goals_in_a_row() {
   check_lacks(goals, "Y = a.", "goals in a row");
 }
 
+void check_after_peek() {
+  const auto goal = talk_stdin({}, "peek_char(C).\ntrue.\nget_char(X).\nz\nhalt.\n");
+  check_has(goal, "C = t.", "peek before prompt");
+  check_has(goal, "true.", "whole goal after peek");
+  check_has(goal, "X = z.", "prompt consumed the peeked byte");
+  mosa_test::check(goal.err.empty(), "goal after peek: " + goal.err);
+  const auto answer = talk_stdin({}, "peek_char(_), (X = 1; X = 2).\n;\nhalt.\n");
+  check_has(answer, "X = 2.", "peek before answer prompt");
+}
+
 // レビューの再現。read/1 は foo. の後の改行を残す。促しはその行の残りを捨て、次の行を答えにする。
 void check_after_read() {
   const auto read = talk_stdin({}, "read(X), (Y = 1 ; Y = 2).\nfoo.\n;\n");
@@ -152,6 +162,7 @@ int main() {
   check_semicolon_enter();
   check_goals_in_a_row();
   check_after_read();
+  check_after_peek();
   check_prepared_session();
   return mosa_test::failures();
 }
