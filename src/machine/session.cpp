@@ -31,22 +31,27 @@ struct Cursor {
   std::size_t at = 0;
   bool from_cin = false;
 
+  // 既に取り込んだ字を先に読む。返された字だけを捨てるときは Ctrl+D の後の次の入力を待たない。
+  void stdin_line(std::string& out, bool returned_only) {
+    Stream& input = machine.streams.front();
+    drop_consumed(input);
+    out.clear();
+    while (true) {
+      const bool buffered = input.cursor < input.bytes.size();
+      if (returned_only && (buffered ? input.cursor >= input.returned_end : !standard_input_has_returned())) break;
+      const int ch = buffered ? static_cast<unsigned char>(input.bytes[input.cursor++]) : standard_input_get();
+      if (ch == EOF) break;
+      out.push_back(static_cast<char>(ch));
+      if (ch == '\n') break;
+    }
+    if (!out.empty()) note_input(input, out);
+  }
+
   bool line(std::string& out) {
     if (from_cin) {
-      // read/1 と同じ読み取り口を通す。Windows のコンソールは UTF-16 で読む（SPEC 第4節）。
-      out.clear();
-      // peek_char/1 などが既に読んだ字は user_input にだけある。読むたびに流れの表を引き直す。
-      Stream& input = machine.streams.front();
-      drop_consumed(input);
-      while (true) {
-        const int ch = input.cursor < input.bytes.size() ? static_cast<unsigned char>(input.bytes[input.cursor++])
-                                                         : standard_input_get();
-        if (ch == EOF) break;
-        out.push_back(static_cast<char>(ch));
-        if (ch == '\n') return true;
-      }
+      stdin_line(out, false);
       if (out.empty()) return false;
-      out.push_back('\n');
+      if (out.back() != '\n') out.push_back('\n');
       return true;
     }
     if (at >= data.size()) return false;
@@ -64,10 +69,18 @@ struct Cursor {
   // 答えの後の ; の促しの答え。1 行で読み、最初の空白でない字を返す。空の行は '\n'、入力の終わりは EOF。
   // 1 バイトずつ読むと、; の後の Enter が次の促しの答えになる（レビュー L15）。read/1 が終止符を確かめて返した字
   // （foo. の後の改行）は答えではないので先に捨てる。
+  bool reply(std::string& text) {
+    if (!from_cin) return line(text);
+    stdin_line(text, true);
+    // 管の CRLF では終止符を確かめた CR だけが返る。直後の LF は同じ改行に含める。
+    const bool carriage = text.ends_with('\r');
+    if (!line(text)) return false;
+    return !carriage || text != "\n" || line(text);
+  }
+
   int answer() {
-    if (from_cin) standard_input_drop_returned_line();
     std::string text;
-    if (!line(text)) return EOF;
+    if (!reply(text)) return EOF;
     for (const char ch : text) {
       if (ch != ' ' && ch != '\t' && ch != '\r') return static_cast<unsigned char>(ch);
     }
@@ -286,12 +299,15 @@ int play_main(Machine& machine, const ExportedTerm& goal, Echo& echo) {
   return code;
 }
 
-ReadOutcome read_goal_text(Machine& machine, std::string_view text, std::size_t conversion_end) {
+std::optional<SyntaxFailure> check_goal_text(Machine& machine, std::string_view text, std::size_t conversion_end) {
+  const auto mark = machine.heap().size();
   Reader reader(text, machine.heap(), machine.operators(), current_double_quotes(engine_impl(machine)),
                 &engine_impl(machine).char_conv);
   reader.set_fullwidth(engine_impl(machine).japanese_punct);
   reader.set_conversion_end(conversion_end);
-  return reader.next();
+  const auto failure = reader.single().failure;
+  machine.heap().truncate(mark);
+  return failure;
 }
 
 // -g のゴールは末尾の . を省いてよい（SWI-Prolog と同じ）。終わりが無ければ改行と . を足す。
@@ -299,14 +315,13 @@ ReadOutcome read_goal_text(Machine& machine, std::string_view text, std::size_t 
 // 読めないゴールは構文エラーを出して nullopt。query は読めない文を false にするので、先に読んで見分ける。
 std::optional<std::string> command_goal(Machine& machine, const std::string& goal, Echo& echo) {
   try {
-    const ReadOutcome outcome = read_goal_text(machine, goal, goal.size());
-    if (!outcome.failure) return goal;
+    const auto failure = check_goal_text(machine, goal, goal.size());
+    if (!failure) return goal;
     // 足した . でも読めなければ、利用者の書いた文の位置で知らせる。足した 2 行目を見せない。
-    if (outcome.failure->reason == SyntaxReason::IncompleteTerm &&
-        !read_goal_text(machine, goal + "\n.", goal.size()).failure) {
+    if (failure->reason == SyntaxReason::IncompleteTerm && !check_goal_text(machine, goal + "\n.", goal.size())) {
       return goal + "\n.";
     }
-    warn_syntax(machine, *outcome.failure, echo);
+    warn_syntax(machine, *failure, echo);
     return std::nullopt;
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
@@ -567,10 +582,7 @@ void run_with_machine(const Options& options, std::string_view input, bool tty, 
   // （レビュー L15）。捨てないと read/1 の次の止まるポートがその改行を creep と読み、止まらなかった（敵対的レビュー、
   // 2026-11-19）。get_char/1 などが読み残した行の残りは返された字ではないので、; の促しと同じくコマンドとして読む。
   if (tty) {
-    console.read_line = [&cursor](std::string& line) {
-      if (cursor.from_cin) standard_input_drop_returned_line();
-      return cursor.line(line);
-    };
+    console.read_line = [&cursor](std::string& line) { return cursor.reply(line); };
   }
   engine_impl(*machine).debug.console = std::move(console);
   if (const auto code = consult_files(*machine, options.files, echo)) {

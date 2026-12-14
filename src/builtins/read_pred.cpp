@@ -199,12 +199,8 @@ Spot walk_slice(const Stream& stream, std::string_view slice) {
 }
 
 void advance_slice(Stream& stream, std::string_view slice) {
-  const Spot spot = walk_slice(stream, slice);
+  note_input(stream, slice);
   stream.cursor += slice.size();
-  stream.line = spot.line;
-  stream.line_pos = spot.line_pos;
-  stream.char_no = spot.char_no;
-  stream.past_end = false;
 }
 
 // ファイルは開くときに BOM を処理済みなので、bom(false) 明示時や二重 BOM の 2 個目を飛ばさないよう
@@ -568,6 +564,14 @@ void run_one(Impl& machine, const Goal& goal, bool term_pred) {
 }
 
 }  // namespace
+
+void note_input(Stream& stream, std::string_view slice) {
+  const Spot spot = walk_slice(stream, slice);
+  stream.line = spot.line;
+  stream.line_pos = spot.line_pos;
+  stream.char_no = spot.char_no;
+  stream.past_end = false;
+}
 
 bool run_read(Impl& machine, const Goal& goal) {
   const auto name = machine.atoms.name(goal.name);

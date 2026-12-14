@@ -17,6 +17,16 @@
 #include <string_view>
 #include <vector>
 
+void check_single_goal() {
+  for (const auto goal : {"", " % comment", "true. )))", "true. throw(boom)", "halt(7). true."}) {
+    const std::vector<std::string_view> args{"mosa", "-g", goal, "-t", "halt"};
+    const auto result = mosa::run_session(args, "", false);
+    mosa_test::check(result.code == 2 && !result.err.empty() && result.out.empty(), std::string{"reject -g "} + goal);
+  }
+  const std::vector<std::string_view> args{"mosa", "-g", "true. % comment", "-g", "true % comment"};
+  mosa_test::check(mosa::run_session(args, "", false).code == 0, "trailing comments with and without a full stop");
+}
+
 void check_batch_without_tty() {
   const std::string path = std::string(MOSA_SOURCE_DIR) + "/tests/tmp/session_p.pl";
   std::ofstream file(path, std::ios::binary);
@@ -622,6 +632,7 @@ int main(int argc, char** argv) {
     return mosa_test::failures();
   }
   check_batch_without_tty();
+  check_single_goal();
   check_tty_next_then_prompt();
   check_errors();
   check_consult_keeps_query();

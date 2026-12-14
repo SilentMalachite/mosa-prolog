@@ -25,6 +25,8 @@ void prepare_console();
 void set_standard_input_echo(bool on);
 // standard_input_get で読んだ字を返す。次の standard_input_get が返した順の逆に返す（レビュー M12）。
 void standard_input_unget(char byte);
+// 返された字だけを待たずに読むために、次の 1 バイトの出所を調べる。
+[[nodiscard]] bool standard_input_has_returned();
 // 入力の終わりの印を下ろす。eof_action(reset) と、端末で Ctrl+D の後に読み続けるため。
 void standard_input_clear();
 // standard_input_unget で返された字を、最初の改行まで（無ければ全部）捨てる。read/1 が終止符を確かめるために読んだ

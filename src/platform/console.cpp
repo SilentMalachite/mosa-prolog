@@ -181,6 +181,8 @@ void set_standard_input_echo(bool on) { echo_input = on; }
 
 void standard_input_unget(char byte) { returned.push_back(byte); }
 
+bool standard_input_has_returned() { return !returned.empty(); }
+
 void standard_input_drop_returned_line() {
   while (!returned.empty()) {
     const char byte = returned.back();

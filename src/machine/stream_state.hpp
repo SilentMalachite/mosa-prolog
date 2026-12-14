@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace mosa {
 
@@ -23,6 +24,8 @@ struct Stream {
   EofAction eof_action = EofAction::EofCode;
   std::string bytes;
   std::size_t cursor = 0;
+  // read/1 が返し、peek_char/1 などが取り込んだ先読みの末尾。通常の先読みは促しへの返事になり得る。
+  std::size_t returned_end = 0;
   std::size_t char_no = 0;
   std::size_t line = 1;
   std::size_t line_pos = 1;
@@ -61,9 +64,13 @@ inline bool keeps_written(const Stream& stream) { return stream.kind != Stream::
 // U+FFFD の置き換え（read_pred.cpp の deliver）の持つ位置がずれる。peek で取り込んだ字は cursor の後ろなので残る。
 inline void drop_consumed(Stream& stream) {
   if (stream.kind != Stream::Kind::Standard || stream.cursor == 0) return;
+  stream.returned_end -= std::min(stream.returned_end, stream.cursor);
   stream.bytes.erase(0, std::min(stream.cursor, stream.bytes.size()));
   stream.cursor = 0;
 }
+
+// REPL が標準入力から直接読んだ行も read/1 と同じ文字単位で数える。
+void note_input(Stream& stream, std::string_view slice);
 
 // 書き込みの前、cursor を末尾までに収めた後に呼ぶ。cursor から後ろはファイルと違ってくる。
 inline void note_edit(Stream& stream) {

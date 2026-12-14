@@ -511,9 +511,11 @@ bool pull_stream(const Impl& machine, Stream& stream) {
   if (used > total) throw ResourceLimit("heap_limit");
   const std::size_t remaining = total - used;
   if (stream.kind == Stream::Kind::Standard) {
+    const bool returned = standard_input_has_returned();
     const int byte = standard_input_get();
     if (byte == std::char_traits<char>::eof()) return false;
     stream.bytes.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
+    if (returned) stream.returned_end = stream.bytes.size();
     if (remaining == 0) throw ResourceLimit("heap_limit");
     return true;
   }

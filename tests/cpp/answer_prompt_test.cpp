@@ -138,6 +138,14 @@ void check_after_read() {
   // 端末の -g も同じ促しを使う。
   const auto goal = talk_stdin({"-g", "read(X), (Y = 1 ; Y = 2)"}, "foo.\n;\n");
   check_has(goal, "X = foo, Y = 2.", "-g after read/1");
+  const auto peeked = talk_stdin({"-g", "read(X), peek_char(_), (Y = 1 ; Y = 2)"}, "foo.\n;\nhalt.\n");
+  check_has(peeked, "X = foo, Y = 2.", "peek preserves the origin of the returned newline");
+  mosa_test::check(peeked.err.empty(), "peek after read: " + peeked.err);
+  const auto crlf = talk_stdin({"-g", "read(X), peek_char(_), (Y = 1 ; Y = 2)"}, "foo.\r\n;\r\nhalt.\r\n");
+  check_has(crlf, "X = foo, Y = 2.", "CR and LF belong to one returned line ending");
+  const auto enter = talk_stdin({"-g", "peek_char(_), (Y = 1 ; Y = 2)"}, "\nZ = 3.\nhalt.\n");
+  check_has(enter, "Y = 1.", "an ordinary peeked newline still stops");
+  check_has(enter, "Z = 3.", "query after a peeked Enter");
 }
 
 // mosac build --interactive の実行ファイルは run_prepared_session で同じ促しを使う。

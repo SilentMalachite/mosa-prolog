@@ -256,6 +256,12 @@ void check_arith() {
 
 void check_control() {
   auto machine = mosa::Machine::create();
+  mosa_test::check(machine->query("halt(5). true.").kind == mosa::StopKind::Failure, "reject extra goal before running");
+  mosa_test::check(machine->query("(X = 1 ; X = 2).").more, "open choice before halt");
+  machine->halt(17);
+  const auto pending = machine->next();
+  mosa_test::check(pending.kind == mosa::StopKind::Halt && pending.halt_code == 17, "next observes embedding halt");
+  mosa_test::check(machine->next().kind == mosa::StopKind::Halt, "next stays halted");
   mosa_test::check(machine->query("(call(!), fail ; true).").kind == mosa::StopKind::Success,
                    "cut stays inside call");
   mosa_test::check(machine->query("(\\+ fail).").kind == mosa::StopKind::Success, "not fail");

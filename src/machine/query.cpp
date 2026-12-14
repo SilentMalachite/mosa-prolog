@@ -52,7 +52,7 @@ Stop start_query(Impl& machine, std::string_view goal_text, std::size_t conversi
   Reader reader(goal_text, machine.heap, machine.operators, current_double_quotes(machine), &machine.char_conv);
   reader.set_conversion_end(conversion_end);
   reader.set_fullwidth(machine.japanese_punct);
-  const ReadOutcome outcome = reader.next();
+  const ReadOutcome outcome = reader.single();
   if (!outcome.term) return Stop{StopKind::Failure, 0, {}, {}, false};
   for (const VarName& name : outcome.term->names) {
     machine.bindings.push_back(Binding{name.name, name.cell});
@@ -60,13 +60,17 @@ Stop start_query(Impl& machine, std::string_view goal_text, std::size_t conversi
   return start_goal(machine, outcome.term->term);
 }
 
+// 埋め込み側の halt も halt/1 と同じく、停止後の next で選択点へ戻らないようにする。
+Stop take_halt(Impl& machine) {
+  machine.halt_pending = false;
+  machine.halt_now = true;
+  return Stop{StopKind::Halt, machine.halt_code, {}, {}, false};
+}
+
 // start は前の問い合わせを片付けた後で呼ぶ。片付けはヒープを切り詰めるので、ゴールの項はその後で作る。
 template <class Start>
 Stop open_query(Impl& machine, Start start) {
-  if (machine.halt_pending) {
-    machine.halt_pending = false;
-    return Stop{StopKind::Halt, machine.halt_code, {}, {}, false};
-  }
+  if (machine.halt_pending) return take_halt(machine);
   // halt で止まった問い合わせの後始末は、次の問い合わせが閉じるときも動かさない（ADR 0016、敵対的レビュー A5）。
   // abort で止まった問い合わせの後始末は、止まる前に run_loop が動かし終えている（ADR 0028）。abort_now は下の drop_run が消す。
   const bool halted = machine.halt_now || machine.abort_now;
@@ -131,7 +135,7 @@ Stop query_exported(Machine& machine, const ExportedTerm& goal, std::span<const 
 
 Stop Machine::next() {
   Impl& machine = *impl_;
-  if (machine.halt_now) return Stop{StopKind::Halt, machine.halt_code, {}, {}, false};
+  if (machine.halt_pending || machine.halt_now) return take_halt(machine);
   // バックトラックに進むと、abort で残った番兵が失敗のポートを書き、コマンドを読んでしまう。
   if (machine.abort_now) return Stop{StopKind::Abort, 0, {}, {}, false};
   return drop_on_throw(machine, [&machine] {
