@@ -47,6 +47,10 @@ test(soft_redo_cond, findall(X, (p(X) *-> true ; X = 0), [1, 2]), true).
 op_kept(Op, K) :- ( current_op(_, _, Op) -> K = kept ; K = undone ).
 test(op_exit_same, ((consult('tests/pl/modules/op_exit.pl'), fail ; true), op_kept('=once=>', A), op_kept('=catch=>', B), op_kept('=soft=>', C), op_kept('=ite=>', D), op(0, xfx, ['=once=>', '=catch=>', '=soft=>', '=ite=>']), [A, B, C, D] == [kept, kept, kept, kept]), true).
 test(soft_exit_consult, (consult('tests/pl/modules/redef_a.pl'), (true *-> true ; true), consult('tests/pl/modules/redef_b.pl'), findall(X, redef(X), L), L == [2]), true).
+test(capture_once_consult,
+     (consult('tests/pl/modules/redef_a.pl'),
+      with_output_to(atom(S), once(consult('tests/pl/modules/redef_b.pl'))),
+      S == '', redef(2)), true).
 % 指令の実行は選択点スタックを退避して空から積む。その中で抜けた catch の記録が、外の同じ位置の抜けた
 % catch を、外の選択点へ戻ったときに有効に戻してはいけない（ADR 0011 の改訂 3）。
 test(catch_parked_rearm,
