@@ -221,12 +221,12 @@ void judge_collection(Impl& machine, bool at_cap) {
   throw ResourceLimit("heap_limit");
 }
 
-// GC の後もヒープと持った語と状態の語の和が上限を超えるなら、回収できない生きた状態が上限を超えている
-// （ADR 0010 の改訂 3）。ヒープの確保が上限に当たったときと同じ停止にする。
-void stop_past_limit(const Impl& machine) {
-  const std::size_t limit = machine.heap.limit();
-  const std::size_t outside = machine.heap.held() + machine.heap.state();
-  if (outside > limit || machine.heap.size() > limit - outside) throw ResourceLimit("heap_limit");
+// 大域変数を上書きした後で上限超過にならないよう、更新前にも安全点と同じ合計で確かめる。
+void check_limit(const Heap& heap, std::size_t held) {
+  const std::size_t limit = heap.limit();
+  if (held > limit || heap.state() > limit - held || heap.size() > limit - held - heap.state()) {
+    throw ResourceLimit("heap_limit");
+  }
 }
 
 }  // namespace
@@ -251,29 +251,20 @@ void gc_safe_point(Impl& machine) {
   // 閾値が天井より下なのは、持った語を足しても C が天井に着いていないときだけ。持った語が無ければ改訂前と同じ判定。
   const bool at_cap = machine.gc_threshold >= capacity_cap(machine.heap.limit());
   collect_garbage(machine);
-  stop_past_limit(machine);
+  check_limit(machine.heap, machine.heap.held());
   judge_collection(machine, at_cap);
 }
 
-namespace {
-
-// 持った語が held のとき、ヒープの語との和が上限を超えるか。
-bool held_past_limit(const Heap& heap, std::size_t held) {
-  const std::size_t limit = heap.limit();
-  return held > limit || heap.size() > limit - held;
-}
-
-}  // namespace
-
-// 答えを足したあと。ヒープの語と持った語の和が上限を超えれば、ヒープの確保と同じ停止にする。
 void hold_answer_words(Impl& machine, std::size_t words) {
+  count_vectors(machine);
   machine.heap.hold(words);
   retune(machine);
-  if (held_past_limit(machine.heap, machine.heap.held())) throw ResourceLimit("heap_limit");
+  check_limit(machine.heap, machine.heap.held());
 }
 
-void check_held_swap(const Impl& machine, std::size_t drop, std::size_t add) {
-  if (held_past_limit(machine.heap, machine.heap.held() - drop + add)) throw ResourceLimit("heap_limit");
+void check_held_swap(Impl& machine, std::size_t drop, std::size_t add) {
+  count_vectors(machine);
+  check_limit(machine.heap, machine.heap.held() - drop + add);
 }
 
 // 前の問い合わせや読み込みの GC の空きを、次の判定に持ち越さない。

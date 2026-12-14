@@ -127,9 +127,7 @@ struct LgtIo;
 // cleanup の ^^ はクエリの中で走る。Skip のときは利用者手続きのままにする。
 enum class SuiteSuper { Skip, Ok, No };
 
-// Impl::stack・extras・scan_log が今の確保（伸びたときと容量を返したとき）の後に持った要素の数の最高と、それを
-// 数えた語（ADR 0010 の改訂 3）。容量のうち触っていない分のページは OS が割り当てないので、倍に伸びた直後に
-// 容量で数えると、使っていない半分で上限に着く（敵対的レビュー A2）。縮んでも触ったページは残るので下げない。
+// 直前に数えた要素数。容量は倍々に伸びるため、未使用分を含めると上限に達する位置が大きくずれる。
 struct CountedVectors {
   std::size_t stack = 0;
   std::size_t extras = 0;
@@ -341,19 +339,16 @@ struct Machine::Impl {
 
 using Impl = Machine::Impl;
 
-// ADR 0010 の改訂 3。stack・extras・scan_log の要素の数の最高で Heap::state を数え直す。count_vectors は最高を
-// 超えたときだけ数え直すので、積んだ後に呼ぶ。
+// ADR 0010 の改訂 5。長さが変わらなければ、保持語数の検査でも数え直す必要はない。
 void recount_vectors(Impl& machine);
 inline void count_vectors(Impl& machine) {
   const CountedVectors& counted = machine.counted_vectors;
-  if (machine.stack.size() > counted.stack || machine.extras.size() > counted.extras ||
-      machine.scan_log.size() > counted.scan_log) {
+  if (machine.stack.size() != counted.stack || machine.extras.size() != counted.extras ||
+      machine.scan_log.size() != counted.scan_log) {
     recount_vectors(machine);
   }
 }
-// stack と scan_log を別のベクタと入れ替えた後（consult の指示の脇置きと戻し）。最高をその値にして数え直す。
-void mark_parked_vectors(Impl& machine, std::size_t stack, std::size_t scan_log);
-// GC の後。大きさの 4 倍を超えた容量を返し、返したベクタの最高を今の大きさにする。
+// GC の後。大きさの 4 倍を超えた容量を返し、容量を保持するベクタも今の長さで数える。
 void give_back_vectors(Impl& machine);
 // extras に積み、それを指す 4 語の制御枠をヒープに作って返す。
 [[nodiscard]] std::uint64_t push_extra(Impl& machine, Extra extra);

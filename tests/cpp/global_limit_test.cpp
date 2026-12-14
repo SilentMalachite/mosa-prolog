@@ -62,6 +62,17 @@ void check_filled() {
   mosa_test::check(machine->heap().held() < held, "fill: a small value gives the words back");
 }
 
+// 実行状態の分だけが上限を超える。安全点で初めて検出すると、値の上書きを取り消せない。
+void check_state_before_swap() {
+  auto machine = mosa::Machine::create(k_limit);
+  check_runs(*machine, "nb_setval(k, old).");
+  const std::size_t outside = k_limit - 260000;
+  machine->heap().add_state(outside);
+  check_stops(*machine, "length(L, 20000), nb_setval(k, L).");
+  machine->heap().drop_state(outside);
+  check_runs(*machine, "nb_getval(k, old).");
+}
+
 }  // namespace
 
 int main() {
@@ -81,5 +92,6 @@ int main() {
   check_runs(*machine, "nb_setval(h03_k, small).");
   mosa_test::check(machine->heap().held() == held, "a small value gives the words back");
   check_filled();
+  check_state_before_swap();
   return mosa_test::failures();
 }

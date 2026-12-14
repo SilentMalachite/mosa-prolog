@@ -464,6 +464,7 @@ void drop_run(Impl& machine) {
   machine.trail.slots.clear();
   machine.trail.mark = nullptr;
   machine.extras.clear();
+  count_vectors(machine);
   machine.heap.truncate(0);
   machine.failed = false;
   machine.exception = false;

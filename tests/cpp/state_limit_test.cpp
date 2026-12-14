@@ -122,9 +122,7 @@ void check_runaway(std::string_view label, std::string_view goal) {
   check_after_stop(*machine, label);
 }
 
-// 容量が 64 要素以下のベクタは容量を返さないので、触った要素の数の最大が残る。いつ GC が走ったかで、
-// 数十から数百語ずれる（GC ストレスの下で 36 語と 324 語）。env を放すときに引き忘れれば、spin(100000) は
-// 10 万語を超えて残す。
+// env を放すときに引き忘れれば、spin(100000) は 10 万語を超えて残す。
 constexpr std::size_t k_small_vectors = 4096;
 
 // 数えても、失敗で回るループと深くない再帰は前と同じに終わる。env を放すときに引かなければ、spin が止まる。
@@ -171,6 +169,11 @@ void check_bucket_holds_no_list() {
 // 列が入れ子の中でだけ上限に着く。
 void check_nested_give_back() {
   auto top = loaded("give back");
+  mosa_test::check(run(*top, "true.").kind == mosa::StopKind::Success, "give back: baseline");
+  const auto baseline = top->heap().state();
+  mosa_test::check(run(*top, "once(mk(50)).").kind == mosa::StopKind::Success, "give back: small stack");
+  mosa_test::check(run(*top, "true.").kind == mosa::StopKind::Success && top->heap().state() == baseline,
+                   "give back: unused capacity is not charged to the next query");
   const Outcome plain = run(*top, "ph(30000, 400000).");
   mosa_test::check(!plain.limited && plain.kind == mosa::StopKind::Success, "give back: fits at the top level");
   auto nested = loaded("give back nested");
