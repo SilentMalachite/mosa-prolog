@@ -115,7 +115,7 @@ struct CacheKey {
 [[nodiscard]] bool cache_root_usable();
 // entry/current の指す作業用のディレクトリ。current も指す先も記号リンクでなく、中身が w-<16 進 8 桁> のときだけ。
 [[nodiscard]] std::optional<std::filesystem::path> current_dir(const std::filesystem::path& entry);
-// dir/key.txt が key.text と同じで、dir/exe_name があれば真。
+// dir/key.txt が key.text と同じで、dir/bin/exe_name があれば真。
 [[nodiscard]] bool build_finished(const std::filesystem::path& dir, const CacheKey& key,
                                   const std::filesystem::path& exe_name);
 // entry/current の指す物が build_finished なら、そのディレクトリ。

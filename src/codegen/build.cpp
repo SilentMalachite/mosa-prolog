@@ -211,7 +211,7 @@ std::optional<std::filesystem::path> build_cmake(const Job& job) {
 }
 
 bool fill(const std::filesystem::path& dir, const CacheKey& key, std::span<const ProjectFile> files) {
-  for (const char* sub : {"src", "logs", "obj", "build"}) {
+  for (const char* sub : {"src", "logs", "obj", "build", "bin"}) {
     std::error_code error;
     std::filesystem::create_directories(dir / sub, error);
     if (error) {
@@ -261,9 +261,10 @@ std::optional<std::filesystem::path> settle(const Job& job, const std::filesyste
   return placed;
 }
 
+// build.pl などから来る実行ファイル名が作業用ディレクトリとぶつからないよう bin の下に置く（R11）。
 // できあがりは .part に写してから名前を替える。途中で止まった写しを当たりと取り違えない。
 bool publish(const Job& job, const std::filesystem::path& built) {
-  const std::filesystem::path final_exe = job.dir / job.exe_name;
+  const std::filesystem::path final_exe = job.dir / "bin" / job.exe_name;
   std::filesystem::path part = final_exe;
   part += ".part";
   std::error_code error;
@@ -329,7 +330,7 @@ Built build_translated(const BuildRequest& request, const Project& project, cons
   if (const auto hit = cache_hit(entry, *key, exe_name)) {
     sweep_stale(entry);
     if (request.verbose) std::cerr << mosac_message("mosac_cache_hit", {utf8_from_path(*hit)}) << '\n';
-    return Built{0, *hit / exe_name};
+    return Built{0, *hit / "bin" / exe_name};
   }
   const auto work = stage(entry, *key, project.files);
   if (!work) return {};
@@ -340,7 +341,7 @@ Built build_translated(const BuildRequest& request, const Project& project, cons
     mark_failed(job.dir);
     return {};
   }
-  return Built{0, *placed / exe_name};
+  return Built{0, *placed / "bin" / exe_name};
 }
 
 std::string_view install_hint(HostOs os) {

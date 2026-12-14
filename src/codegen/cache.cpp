@@ -212,7 +212,8 @@ std::optional<std::filesystem::path> current_dir(const std::filesystem::path& en
 
 bool build_finished(const std::filesystem::path& dir, const CacheKey& key, const std::filesystem::path& exe_name) {
   using Type = std::filesystem::file_type;
-  if (!plain(dir / exe_name, Type::regular) || !plain(dir / "key.txt", Type::regular)) return false;
+  if (!plain(dir / "bin", Type::directory) || !plain(dir / "bin" / exe_name, Type::regular)) return false;
+  if (!plain(dir / "key.txt", Type::regular)) return false;
   return read_text(dir / "key.txt") == key.text;
 }
 
