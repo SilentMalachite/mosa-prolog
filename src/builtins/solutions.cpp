@@ -12,6 +12,7 @@
 #include "../machine/internal.hpp"
 #include "solutions_internal.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -66,7 +67,7 @@ struct VarIds {
   std::vector<std::pair<std::size_t, int>> local;
   std::vector<std::uint64_t> ext_raw;
   std::vector<Home> homes;
-  // 解の後に証人が指す未束縛セルを、そこを指す証人のうち並びで最後のものの番号へ写す（note_alias）。
+  // 解の後に証人が指す未束縛セルを、そこを指す最古の証人の番号へ写す（note_alias）。
   std::vector<std::pair<std::uint64_t, int>> alias;
 
   void reset_local() {
@@ -122,18 +123,17 @@ void note_homes(const Impl& machine, const std::vector<Cell>& witnesses, VarIds&
     }
     ids.homes.push_back(home);
   }
+  // 証人同士を答えで単一化すると最古のセルが残る（ADR 0019 改訂 1）。この順は GC でも変わらない。
+  std::ranges::sort(ids.homes, {}, &Home::index);
 }
 
 // 呼び手のセルのまま返すのは、呼ぶ前から未束縛だった証人だけ。8.10.2.1 は反復するゴールを findall/3 で写すので、
 // 呼ぶ前からあった Template の変数も ^ の変数も、解ごとに新しい（レビュー C-02）。証人が指す未束縛セルは、
-// 結び付いた先が証人のセルでも、そこを指す証人の番号で数える。(=)/2 が結ぶ向きは 2 つの変数の古さで決まる
-// （ADR 0019 の改訂 1、レビュー L-06）ので、同じ形の解でも、どちらのセルを指すかは変数の作られ方で変わる。指す先の
-// セルで数えると、変種の w(V, V) が 2 つの組に分かれた（レビュー C-03）。証人の並びで決めれば、束縛の向きに依らず
-// 組み分けは同じになる。選んだ証人のセルが答えでその組を表し、並びで最後の証人にする（C-03 のときに、今あった
-// テストの答えを変えない方を選んだ）。
+// 実際の結び付けの向きによらず、同じ最古の証人で表す。これで変種の組が分かれず（C-03）、setof の
+// 並べ替えの時点と証人の束縛後で変数の標準順序が一致する（R05）。
 void note_alias(const Impl& machine, VarIds& ids) {
   ids.alias.clear();
-  for (int index = static_cast<int>(ids.homes.size()) - 1; index >= 0; --index) {
+  for (int index = 0; index < static_cast<int>(ids.homes.size()); ++index) {
     const Home& home = ids.homes[static_cast<std::size_t>(index)];
     if (!home.live) continue;
     const Cell value = machine.heap.deref(Cell{home.raw});
