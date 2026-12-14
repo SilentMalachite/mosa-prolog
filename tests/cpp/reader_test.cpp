@@ -241,9 +241,10 @@ void check_errors_and_operator() {
 }
 
 // 1 つの Reader で、誤り、ok、終わりの順に読めること。どの呼び出しも進むか終わりを返す。
-void check_resumes(std::string_view source, const char* label) {
+void check_resumes(std::string_view source, const char* label, bool fullwidth = false) {
   Fix fix;
   mosa::Reader reader(source, fix.heap, fix.ops);
+  reader.set_fullwidth(fullwidth);
   const auto bad = reader.next();
   const auto after_bad = reader.consumed();
   const auto good = reader.next();
@@ -262,6 +263,9 @@ void check_after_full_stop() {
   check_resumes(". ok.", "bare full stop");
   check_resumes("f(a) :- . ok.", "empty body");
   check_resumes("f(a b). ok.", "error before the full stop");
+  check_resumes("X = 'a\\zb''c. d'. ok.", "bad escape before a doubled quote");
+  check_resumes("\"a\tb\". ok.", "tab in a string");
+  check_resumes("「a\xff」. ok.", "invalid UTF-8 in a quoted atom", true);
   Fix fix;
   mosa::Reader reader("f(a.", fix.heap, fix.ops);
   const auto bad = reader.next();
@@ -276,6 +280,21 @@ void check_after_full_stop() {
                    "no full stop: eof next");
 }
 
+void check_solo_operators() {
+  Fix fix;
+  mosa_test::check(fix.ops.define(500, mosa::Specifier::Xf, ")") == mosa::OpResult::Ok, "define solo operator");
+  mosa_test::check(fix.ops.define(500, mosa::Specifier::Xfx, "(") == mosa::OpResult::Ok, "define solo operator");
+  const auto call = fix.read("f(a).");
+  mosa_test::check(call.term && functor(fix, call.term->term, "f", 1), "bare closing parenthesis ends the call");
+  mosa_test::check(fix.read("1 ( 2.").failure.has_value(), "bare opening parenthesis is not an infix");
+  const auto quoted = fix.read("(a,b)')'.");
+  mosa_test::check(quoted.term && functor(fix, quoted.term->term, ")", 1), "quoted parenthesis is a postfix");
+  mosa_test::check(fix.ops.define(1000, mosa::Specifier::Fx, ";") == mosa::OpResult::Ok, "define solo operator");
+  const auto disj = fix.read("\\+ ; b.");
+  mosa_test::check(disj.term && functor(fix, disj.term->term, ";", 2) && named(fix, arg(fix, disj.term->term, 0), "\\+"),
+                   "a loose prefix cannot start the operand");
+}
+
 }  // namespace
 
 int main() {
@@ -285,5 +304,6 @@ int main() {
   check_quotes_and_eof();
   check_errors_and_operator();
   check_after_full_stop();
+  check_solo_operators();
   return mosa_test::failures();
 }

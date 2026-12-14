@@ -156,7 +156,7 @@ Cell Reader::make_string(std::string_view text) {
   return list;
 }
 
-bool Reader::can_start(const Token& token) const {
+bool Reader::can_start(const Token& token, int max_priority) const {
   switch (token.kind) {
     case TokenKind::Integer:
     case TokenKind::Float:
@@ -168,7 +168,7 @@ bool Reader::can_start(const Token& token) const {
       if (token.text == "(" || token.text == "[" || token.text == "{") return true;
       // カットはアトム（6.3.1.3）。始められないと前置が引数を取らず、\+ ! が項にならない。
       if (token.text == "!") return true;
-      return find_prefix(token.text, 1200).has_value();
+      return token.text == ";" && find_prefix(token.text, max_priority).has_value();
     default:
       return false;
   }
@@ -207,13 +207,6 @@ Reader::Parsed Reader::parse_literal() {
   return parsed;
 }
 
-Reader::Parsed Reader::apply_prefix(const OpDef& op, int outer_max) {
-  // 被演算子を再帰で読むと、前置の入れ子 1 段が C++ の 1 フレームになり 1 MiB で溢れる。枠に待たせ、項は reduce が作る。
-  const int arg_max = op.specifier == Specifier::Fy ? op.priority : op.priority - 1;
-  frames_.push_back(Frame{FrameKind::Prefix, outer_max, arg_max, op, Cell{}, {}, {}});
-  return pushed_mark();
-}
-
 Reader::Parsed Reader::parse_name(int max_priority) {
   const Token token = consume().token;
   const Scan next = peek();
@@ -239,7 +232,11 @@ Reader::Parsed Reader::parse_name(int max_priority) {
     return parsed;
   }
   if (const std::optional<OpDef> prefix = find_prefix(token.text, max_priority)) {
-    if (can_start(next.token) || semicolon_call(next.token)) return apply_prefix(*prefix, max_priority);
+    const int arg_max = prefix->specifier == Specifier::Fy ? prefix->priority : prefix->priority - 1;
+    if (can_start(next.token, arg_max) || semicolon_call(next.token)) {
+      frames_.push_back(Frame{FrameKind::Prefix, max_priority, arg_max, *prefix, Cell{}, {}, {}});
+      return pushed_mark();
+    }
   }
   return atom_named(token.text);
 }
@@ -290,6 +287,10 @@ Reader::Parsed Reader::follow(Parsed have, int current_max) {
     const Scan scan = peek();
     if (scan.failure) return failure_of(scan);
     if (scan.token.kind != TokenKind::Name && scan.token.kind != TokenKind::Solo) return have;
+    // 括弧と同じ綴りの演算子は引用した名前の字句にだけ適用する（6.4.2）。
+    if (scan.token.kind == TokenKind::Solo && std::string_view{"()[]{}"}.find(scan.token.text) != std::string_view::npos) {
+      return have;
+    }
     const std::optional<OpDef> op = find_follower(scan.token.text, have.priority, current_max);
     if (!op) return have;
     consume();
@@ -326,6 +327,18 @@ void Reader::absorb_full_stop(const Scan& offending) {
     if (scan.token.kind == TokenKind::End || scan.token.kind == TokenKind::EndFullStop) return;
     if (lexer_.offset() == before) return;
   }
+}
+
+ReadOutcome Reader::single() {
+  ReadOutcome outcome = next();
+  if (outcome.failure) return outcome;
+  // 2 項目が深くても、最初の字句だけで余分な入力と判定できる。空入力では End が残っている。
+  const Scan tail = peek();
+  if (tail.failure) return ReadOutcome{std::nullopt, false, tail.failure};
+  if (outcome.eof || tail.token.kind != TokenKind::End) {
+    return ReadOutcome{std::nullopt, false, bad_token(tail.token).failure};
+  }
+  return outcome;
 }
 
 ReadOutcome Reader::next() {

@@ -207,8 +207,8 @@ Scan Lexer::scan_radix(int base, SourceChar zero, SourceChar mark, Place start) 
 Scan Lexer::scan_char_code(SourceChar zero, SourceChar mark, Place start) {
   advance(zero.code, zero.bytes);
   advance(mark.code, mark.bytes);
-  // 0'（ は（の符号位置。引用の一種なので全角記号モードでも半角にしない。
-  const FlagScope literal(fullwidth_, false);
+  // 引用の中と同じく本体とエスケープには文字変換も全角記号の置き換えもかけない。
+  const FlagScope raw(raw_, true);
   if (index_ >= source_.size()) return fail_at(SyntaxReason::UnexpectedToken, "0'", start);
   const SourceChar ch = peek_char();
   if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
@@ -388,11 +388,18 @@ Scan Lexer::scan_quoted() {
 Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_text) {
   const FlagScope raw(raw_, true);
   std::string text;
+  // 閉じ引用符を次の引用の始まりと誤認すると、読み飛ばしが後続の項や入力待ちにまで及ぶ。
+  // 最初の誤りを覚え、二重の引用符とエスケープは正常時と同じ規則で通る。
+  std::optional<Scan> first_error;
   unit_ = index_;
   while (index_ < source_.size()) {
     unit_ = index_;
     const SourceChar ch = peek_char();
-    if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
+    if (!ch.valid) {
+      if (!first_error) first_error = fail_at(SyntaxReason::InvalidUtf8, {}, here());
+      static_cast<void>(skip_one());
+      continue;
+    }
     if (ch.code == quote) {
       const SourceChar doubled = peek_char_at(index_ + ch.bytes);
       if (doubled.valid && doubled.code == quote) {
@@ -402,20 +409,27 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
         continue;
       }
       advance(ch.code, ch.bytes);
+      if (first_error) break;
       const TokenKind kind = quote == U'\'' || quote == U'」' ? TokenKind::Name : TokenKind::String;
       return token_at(kind, start, std::move(text));
     }
     if (ch.code == U'\\') {
-      if (const std::optional<Scan> error = append_escape(&text, nullptr)) return *error;
+      const auto error = append_escape(&text, nullptr);
+      if (error && !first_error) first_error = error;
       continue;
     }
     // 行継続はバックスラッシュ側で消す。ここはバックスラッシュのない改行とタブだけ。
     if (raw_quote_break(ch.code)) {
       // トークンはその字そのもの。名前を付けるのは表示の側（messages_*.pl）。
-      return fail_at(SyntaxReason::IllegalCharacter, ch.code == U'\t' ? "\t" : "\n", here());
+      if (!first_error) first_error = fail_at(SyntaxReason::IllegalCharacter, ch.code == U'\t' ? "\t" : "\n", here());
+      if (ch.code != U'\t') break;
     }
-    append_code(text, ch.code);
+    if (!first_error) append_code(text, ch.code);
     advance(ch.code, ch.bytes);
+  }
+  if (first_error) {
+    failure_ = first_error;
+    return *first_error;
   }
   cut_ = Inside::Quote;
   cut_quote_ = quote;

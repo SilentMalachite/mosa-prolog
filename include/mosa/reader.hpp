@@ -47,6 +47,8 @@ class Reader {
          DoubleQuotes quotes = DoubleQuotes::Codes, const CharConv* conv = nullptr);
 
   [[nodiscard]] ReadOutcome next();
+  // 単一の問い合わせでは空入力と、終止符の後の別の項を許さない。
+  [[nodiscard]] ReadOutcome single();
   [[nodiscard]] std::size_t consumed() const { return lexer_.offset(); }
   void set_quotes(DoubleQuotes quotes) { quotes_ = quotes; }
   void set_fullwidth(bool on) { lexer_.set_fullwidth(on); }
@@ -91,7 +93,6 @@ class Reader {
   [[nodiscard]] static Parsed pushed_mark();
   [[nodiscard]] Parsed parse_literal();
   [[nodiscard]] Parsed parse_name(int max_priority);
-  [[nodiscard]] Parsed apply_prefix(const OpDef& op, int outer_max);
   // 括弧は開きを消費して枠を積み、pushed を返す。閉じと区切りは中の項が読めてから reduce_* が見る。
   [[nodiscard]] Parsed parse_paren(int outer_max);
   [[nodiscard]] Parsed parse_list(int outer_max);
@@ -114,7 +115,7 @@ class Reader {
   [[nodiscard]] Parsed atom_named(std::string_view name);
   [[nodiscard]] Cell intern_variable(std::string name);
   [[nodiscard]] Cell make_string(std::string_view text);
-  [[nodiscard]] bool can_start(const Token& token) const;
+  [[nodiscard]] bool can_start(const Token& token, int max_priority) const;
   [[nodiscard]] bool semicolon_call(const Token& token);
   [[nodiscard]] std::optional<OpDef> find_prefix(std::string_view name, int max_priority) const;
   [[nodiscard]] std::optional<OpDef> find_follower(std::string_view name, int left_priority,

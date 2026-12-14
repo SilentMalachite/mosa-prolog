@@ -31,6 +31,17 @@ std::vector<mosa::Token> scan_all(std::string_view source, bool fullwidth = fals
   }
 }
 
+void test_raw_char_code() {
+  mosa::CharConv conv;
+  conv.enabled = true;
+  conv.map.emplace_back(U'a', U'b');
+  conv.map.emplace_back(U'n', U'x');
+  mosa::Lexer lexer("0'a 0'\\n a.", &conv);
+  mosa_test::check(lexer.next().token.integer == 97, "raw character code");
+  mosa_test::check(lexer.next().token.integer == 10, "raw character code escape");
+  mosa_test::check(lexer.next().token.text == "b", "conversion resumes after character code");
+}
+
 void test_names_and_columns() {
   auto atoms = scan_all("foo.");
   mosa_test::check(atoms.size() == 2 && atoms[0].kind == mosa::TokenKind::Name &&
@@ -465,6 +476,7 @@ void test_scout() {
 }  // namespace
 
 int main() {
+  test_raw_char_code();
   test_names_and_columns();
   test_invalid_utf8();
   test_numbers();

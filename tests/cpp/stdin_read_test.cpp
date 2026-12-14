@@ -238,6 +238,8 @@ void check_scouted_ends() {
   check_pulled("!a. b'.\n", "set_prolog_flag(char_conversion, on), char_conversion('!', ''''), read(T), T == 'a. b'.",
                "a char converted to a quote");
   check_pulled("f(a b).\n", "catch(read(_), error(syntax_error(_), _), true).", "syntax error");
+  check_pulled("'a\\zb'.\n", "catch(read(_), error(syntax_error(bad_escape), _), true).", "bad escape in quotes");
+  check_pulled("'a\xff'.\n", "set_prolog_flag(invalid_utf8, replace), read('a\uFFFD').", "replace inside quotes");
   check_pulled("f('a\nb. ", "catch(read(_), error(syntax_error(_), _), true).", "newline inside quotes");
 }
 
