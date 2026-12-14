@@ -209,14 +209,28 @@ std::uint32_t file_number(Impl& machine, const std::string& key) {
   return static_cast<std::uint32_t>(found - machine.source_files.begin()) + 1;
 }
 
-// テキストを読み終えるまで、定義した述語をこのファイルのものとして書き留める（ADR 0020）。
-struct OwnerScope {
+// 述語の持ち主（ADR 0020）と字句の旗（SPEC 第5節）は、同じ走査でもファイルごとに戻す。
+// include は親のテキストの一部で、ファイル名のない断片も次の項に旗を引き継ぐ。
+struct FileScope {
   Impl& machine;
   std::uint32_t outer;
-  OwnerScope(Impl& owner, std::uint32_t file) : machine(owner), outer(owner.load_owner) { owner.load_owner = file; }
-  OwnerScope(const OwnerScope&) = delete;
-  OwnerScope& operator=(const OwnerScope&) = delete;
-  ~OwnerScope() { machine.load_owner = outer; }
+  DoubleQuotes quotes;
+  bool japanese_punct;
+  bool restore;
+  FileScope(Impl& owner, std::uint32_t file, bool independent)
+      : machine(owner), outer(owner.load_owner), quotes(owner.quotes), japanese_punct(owner.japanese_punct),
+        restore(independent) {
+    owner.load_owner = file;
+  }
+  FileScope(const FileScope&) = delete;
+  FileScope& operator=(const FileScope&) = delete;
+  ~FileScope() {
+    machine.load_owner = outer;
+    // initialization のゴールより先に戻す（iso-notes 7.4.2.8 の決定 B）。
+    if (!restore) return;
+    machine.quotes = quotes;
+    machine.japanese_punct = japanese_punct;
+  }
 };
 
 }  // namespace
@@ -226,7 +240,7 @@ bool read_terms(Impl& machine, std::string_view source, std::string_view directo
   CycleGuard guard;
   if (!enter_file(machine, origin, scan, guard)) return false;
   const std::uint32_t file = !role.owns ? machine.load_owner : origin.empty() ? 0 : file_number(machine, guard.key);
-  const OwnerScope owner{machine, file};
+  const FileScope owner{machine, file, role.owns && !origin.empty()};
   FileNote note{machine, origin, source};
   ModuleScope scope{machine};
   // if と endif の対はテキストごとに閉じる（ADR 0027）。include したテキストも自分の積みを持つ。
@@ -362,9 +376,8 @@ LoadStatus finish_and_hand_over(Impl& machine, const std::size_t& heap_base, con
 }
 
 // 読み込み 1 回の退避と巻き戻し（ADR 0017）。read がこの読み込みのテキストを scan へ読み、偽なら読み込みは失敗する。
-// file_text は、読んだテキストがファイルであること。ファイルの字句の旗だけを、読み終えたら戻す（SPEC 第5節）。
 template <typename Read>
-LoadStatus load_once(Impl& machine, bool file_text, std::vector<std::string>* shared_opening, const Read& read) {
+LoadStatus load_once(Impl& machine, std::vector<std::string>* shared_opening, const Read& read) {
   // 予約中のレジスタ呼び出し枠は heap_base より下に退避し、truncate(heap_base) での消失や再定義後の旧 native_next 残留を防ぐ。
   if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
   clear_native_call(machine);
@@ -405,7 +418,6 @@ LoadStatus load_once(Impl& machine, bool file_text, std::vector<std::string>* sh
   LoadScan scan{snapshots, apart, inits, last, opening, 0};
   if (!read_or_reject(machine, saved, snapshots, heap_base, read, scan)) {
     if (machine.load_kept) {
-      if (file_text) restore_file_flags(machine, saved.flags);
       machine.heap.truncate(heap_base);
       // 初期化の例外で残した節も、成功した読み込みの節と同じく持ち主を付け、古い述語を消す（L11 の敵対的レビュー A3）。
       keep_notes(machine, shot_scope.parent(), snapshots, started_at);
@@ -413,8 +425,6 @@ LoadStatus load_once(Impl& machine, bool file_text, std::vector<std::string>* sh
     }
     return reject_load(machine, saved, snapshots, heap_base);
   }
-  // initialization のゴールより先に戻す（iso-notes 7.4.2.8 の決定 B）。
-  if (file_text) restore_file_flags(machine, saved.flags);
   // 古い述語を消すのは一番外の読み込みだけで、初期化のゴールより先（ADR 0020）。入れ子の読み込みが消すと、後で外の
   // 読み込みが失敗したとき戻せない。初期化のゴールが consult したファイルの分は、ゴールの後でもう一度使う。
   if (shot_scope.parent() == nullptr) apply_file_notes(machine, snapshots.notes(), started_at);
@@ -427,10 +437,10 @@ LoadStatus load_once(Impl& machine, bool file_text, std::vector<std::string>* sh
 // で抜ける読み込みも同じく空にする。理由は例外が持ち、残っているのは指示が吸った失敗の字面だけである（2 度目の Muse
 // レビュー）。
 template <typename Read>
-LoadStatus run_load(Impl& machine, bool file_text, std::vector<std::string>* shared_opening, const Read& read) {
+LoadStatus run_load(Impl& machine, std::vector<std::string>* shared_opening, const Read& read) {
   LoadStatus status;
   try {
-    status = load_once(machine, file_text, shared_opening, read);
+    status = load_once(machine, shared_opening, read);
   } catch (...) {
     machine.diagnostic.clear();
     machine.syntax_diag = false;
@@ -448,8 +458,7 @@ LoadStatus run_load(Impl& machine, bool file_text, std::vector<std::string>* sha
 
 LoadStatus load_source(Impl& machine, std::string_view source, std::string_view directory,
                        std::string_view origin, std::vector<std::string>* shared_opening) {
-  // 文字だけの読み込み（mosatest の指令の断片など）はファイルではないので、旗を戻さない。
-  return run_load(machine, !origin.empty(), shared_opening, [&](LoadScan& scan) {
+  return run_load(machine, shared_opening, [&](LoadScan& scan) {
     return read_terms(machine, source, directory, origin, scan, TextRole{false, true, true});
   });
 }
@@ -460,8 +469,7 @@ LoadStatus load_goal_term(Impl& machine, Cell directive) {
   const RootScope roots(machine, [&body](GcVisitor& visitor) { visitor.cell(body); });
   const bool ensure = machine.atoms.name(machine.heap.functor_atom(body)) == "ensure_loaded";
   GoalLoad load{body, {}, true};
-  // 読んだファイルの字句の旗は、ファイルの consult と同じく戻す（file_text）。
-  const LoadStatus status = run_load(machine, true, nullptr, [&machine, &load, ensure](LoadScan& scan) {
+  const LoadStatus status = run_load(machine, nullptr, [&machine, &load, ensure](LoadScan& scan) {
     return ensure ? goal_ensure(machine, load, scan) : goal_use(machine, load, scan);
   });
   // 入れ子の深さの上限は、ファイルを探す前に読み込みを止める。パスが無いので付けない（前は「: 」が残った）。

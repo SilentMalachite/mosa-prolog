@@ -406,3 +406,13 @@ test(l15_meta_atom,
      (h12_load(l15_meta, ':- meta_predicate l15_foo.\nl15_foo.\n'), l15_foo,
       \+ predicate_property(l15_foo, meta_predicate(_))),
      true).
+
+% R08。lists が再公開する組み込みの別名も、呼び出しと節操作の両方で取り込み元を引く。
+test(alias_builtin_call, (use_module(library(lists), [length/2 as len]), len([a,b], N)), solutions([N = 2])).
+test(alias_builtin_property, (predicate_property(len(_, _), built_in), predicate_property(len(_, _), imported_from(lists))), true).
+test(alias_builtin_redo, once((len(L, N), N == 2, L = [a,b])), solutions([(L = [a,b], N = 2)])).
+test(alias_builtin_assert, assertz(len(foo,bar)), error(permission_error(modify, static_procedure, length/2))).
+test(alias_builtin_retract, retract(len(_, _)), error(permission_error(modify, static_procedure, length/2))).
+test(alias_builtin_retractall, retractall(len(_, _)), error(permission_error(modify, static_procedure, length/2))).
+test(alias_builtin_abolish, abolish(len/2), error(permission_error(modify, static_procedure, length/2))).
+test(alias_builtin_clause, clause(len(_, _), _), error(permission_error(access, private_procedure, length/2))).

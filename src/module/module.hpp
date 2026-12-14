@@ -87,8 +87,16 @@ Predicate& add_predicate(Machine::Impl& machine, Predicate made);
 void begin_definition(Machine::Impl& machine, Predicate& predicate, bool by_goal);
 // serial の述語。消した述語なら nullptr。
 [[nodiscard]] const Predicate* pred_by_serial(const Machine::Impl& machine, std::size_t serial);
-[[nodiscard]] Predicate* resolve_pred(Machine::Impl& machine, std::uint32_t context, std::uint32_t name,
-                                      std::uint16_t arity);
+// 組み込みには述語表の枠が無い。別名で取り込んだ場合も、未定義と区別して本来の名前を返す。
+struct ResolvedPred {
+  Predicate* predicate = nullptr;
+  std::optional<std::uint32_t> builtin;
+};
+[[nodiscard]] ResolvedPred resolve_pred(Machine::Impl& machine, std::uint32_t context, std::uint32_t name,
+                                        std::uint16_t arity);
+// 実行時は run_builtin が system を先に引いたので、自分の述語と取り込みから調べる。
+[[nodiscard]] ResolvedPred resolve_user(Machine::Impl& machine, std::uint32_t context, std::uint32_t name,
+                                        std::uint16_t arity);
 
 // 読み込みの指令 module/2 と export/1。nullopt は成功で、値は読み込みの診断にする Formal である。
 // first が偽なら、引数が正しくても permission_error(create, module, M) にする。

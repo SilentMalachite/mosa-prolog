@@ -131,8 +131,8 @@ std::string dynamic_indicator(Impl& machine, const PredKey& key) {
 
 // 組込、モジュールと取り込みの連鎖で引ける述語、宣言だけの手続き（iso-notes 7.4.2）を定義とみなす。
 bool defined(Impl& machine, const PredKey& key) {
-  if (is_builtin_procedure(machine, key.name, key.arity)) return true;
-  if (resolve_pred(machine, key.module, key.name, key.arity) != nullptr) return true;
+  const auto resolved = resolve_pred(machine, key.module, key.name, key.arity);
+  if (resolved.builtin || resolved.predicate != nullptr) return true;
   return declared_only(machine, key.module, key.name, key.arity);
 }
 

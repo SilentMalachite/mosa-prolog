@@ -187,8 +187,8 @@ namespace write_internal {
 // existence_error になった（レビュー 2026-11-20 の H-24）。
 bool portray_ready(Impl& machine, std::uint32_t& name) {
   const std::uint32_t portray = machine.atoms.intern("portray");
-  const Predicate* predicate = resolve_pred(machine, machine.user_module, portray, 1);
-  if (predicate == nullptr || predicate->abolished || live_count(*predicate) == 0) return false;
+  const auto [predicate, builtin] = resolve_pred(machine, machine.user_module, portray, 1);
+  if (!builtin && (predicate == nullptr || predicate->abolished || live_count(*predicate) == 0)) return false;
   name = portray;
   return true;
 }

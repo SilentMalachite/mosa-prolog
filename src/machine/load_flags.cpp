@@ -48,12 +48,4 @@ void restore_flags(Impl& machine, const SavedFlags& saved) {
   machine.main_goal = saved.main_goal;
 }
 
-// SPEC 第5節。この 2 つは字句の旗なので、ファイルの書き手の選択を読み手のファイルへ持ち出さない。
-// 他の旗は実行の旗なので、成功した読み込みの後も残す。
-void restore_file_flags(Impl& machine, const SavedFlags& saved) {
-  machine.quotes = saved.quotes;
-  machine.japanese_punct = saved.japanese_punct;
-}
-
-
 }  // namespace mosa

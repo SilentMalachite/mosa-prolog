@@ -61,8 +61,8 @@ void say(Impl& machine, std::string_view key, std::initializer_list<std::string_
 // 組込は system、定義がある述語は定義したモジュールとそこでの名前、無ければ文脈のモジュールに置く。as の別名で
 // 取り込んだ述語も定義の名前で持つ（レビュー H-14）。前は別名の名前で持ち、定義したモジュールの同じ名前の別の述語を指した。
 SpyKey key_for(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
-  if (is_builtin_procedure(machine, name, arity)) return SpyKey{machine.system_module, name, arity, std::nullopt};
-  const Predicate* found = resolve_pred(machine, context, name, arity);
+  const auto [found, builtin] = resolve_pred(machine, context, name, arity);
+  if (builtin) return SpyKey{machine.system_module, *builtin, arity, std::nullopt};
   if (found != nullptr && !found->abolished) return SpyKey{found->module, found->name, arity, std::nullopt};
   return SpyKey{context, name, arity, std::nullopt};
 }
@@ -167,8 +167,7 @@ std::vector<SpyKey> visible_keys(Impl& machine, const SpyTarget& target) {
   }
   std::vector<SpyKey> keys;
   for (const std::uint16_t arity : arities) {
-    const bool builtin = is_builtin_procedure(machine, target.name, arity);
-    const Predicate* found = resolve_pred(machine, target.module, target.name, arity);
+    const auto [found, builtin] = resolve_pred(machine, target.module, target.name, arity);
     if (builtin || (found != nullptr && !found->abolished)) keys.push_back(key_for(machine, target.module, target.name, arity));
   }
   return keys;

@@ -76,20 +76,26 @@ const Predicate* pred_by_serial(const Impl& machine, std::size_t serial) {
   return &*found;
 }
 
-Predicate* resolve_pred(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
+ResolvedPred resolve_pred(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
+  if (is_builtin_procedure(machine, name, arity)) return {nullptr, name};
+  return resolve_user(machine, context, name, arity);
+}
+
+ResolvedPred resolve_user(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
   // 既定の取り込み元をたどる。表の大きさで打ち切り、取り込み元の循環で止まらなくならないようにする。
   std::uint32_t current = context;
   for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
-    if (Predicate* own = find_pred(machine, PredKey{current, name, arity})) return own;
+    if (Predicate* own = find_pred(machine, PredKey{current, name, arity})) return {own, std::nullopt};
     const Module* module = find_module(machine, current);
-    if (module == nullptr) return nullptr;
+    if (module == nullptr) return {};
     if (const Import* imported = find_import(*module, name, arity)) {
-      return find_pred(machine, PredKey{imported->from, imported->name, arity});
+      if (is_builtin_procedure(machine, imported->name, arity)) return {nullptr, imported->name};
+      return {find_pred(machine, PredKey{imported->from, imported->name, arity}), std::nullopt};
     }
-    if (module->default_import == current) return nullptr;
+    if (module->default_import == current) return {};
     current = module->default_import;
   }
-  return nullptr;
+  return {};
 }
 
 }

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,26 @@ void call_scan(Impl& machine, const Predicate& predicate, const IndexKey& key, s
     push_frame(machine, std::move(entry));
   }
   enter_clause(machine, predicate, position, goal, boundary);
+}
+
+// 別名の枠をそのまま渡すと、やり直しで枠を読み直す組み込みが元の名前を失う。呼び手の文脈は保つ。
+void enter_builtin_alias(Impl& machine, Goal goal, std::uint32_t name) {
+  std::array<Cell, kBuiltinArityCap> cells{};
+  for (std::size_t i = 0; i < goal.arity; ++i) cells[i] = goal.arg(machine, i);
+  const auto args = std::span<const Cell>{cells}.first(goal.arity);
+  goal.name = name;
+  goal.at = write_goal_frame(machine, name, goal.module, goal.cut, goal.cont, args);
+  machine.ip = goal.at;
+  if (run_builtin(machine, goal)) return;
+  // catch/3 や throw/1 などは組み込みの表にあっても、制御構造として訳してから動かす。
+  const Cell term = machine.heap.structure(name, args);
+  const Compiled compiled = compile_goal(machine.heap, term);
+  if (!body_callable(*compiled.term)) {
+    raise_formal(machine, formal_type(machine, "callable", term), name, goal.arity);
+    return;
+  }
+  if (raise_cyclic_goal(machine, compiled, name, goal.arity)) return;
+  launch(machine, compiled.term, goal.cont, goal.cut, compiled.env, goal.module);
 }
 
 bool exhausted(const Entry& entry) { return entry.cursor == kNoClause; }
@@ -189,7 +210,11 @@ void enter_clause(Impl& machine, const Predicate& predicate, std::size_t which, 
 }
 
 void enter_user(Impl& machine, const Goal& goal) {
-  Predicate* predicate = resolve_pred(machine, goal.module, goal.name, goal.arity);
+  auto [predicate, builtin] = resolve_user(machine, goal.module, goal.name, goal.arity);
+  if (builtin) {
+    enter_builtin_alias(machine, goal, *builtin);
+    return;
+  }
   if (predicate != nullptr && predicate->abolished) predicate = nullptr;
   if (predicate == nullptr) {
     // 旗 unknown=fail は、無い述語を失敗にする。error のときは従来の存在エラー。

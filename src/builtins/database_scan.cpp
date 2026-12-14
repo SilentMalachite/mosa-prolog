@@ -53,9 +53,7 @@ bool clause_head_ok(Impl& machine, const Goal& goal, HeadName& indicator, std::u
     return false;
   }
   indicator = head_indicator(machine, head);
-  if (!is_builtin_procedure(machine, indicator.name, indicator.arity)) return true;
-  raise_private(machine, goal, indicator.name, indicator.arity);
-  return false;
+  return true;
 }
 
 // floor は節を組む前の水位。それより前の変数（呼び出しの変数）の束縛は全部トレイルに残す。do_unify は上の選択点
@@ -127,6 +125,10 @@ void run_clause(Impl& machine, const Goal& goal) {
   std::uint32_t module = 0;
   if (!clause_head_ok(machine, goal, indicator, module)) return;
   const Predicate* predicate = owned_pred(machine, module, indicator.name, indicator.arity);
+  if (is_builtin_procedure(machine, indicator.name, indicator.arity)) {
+    raise_private(machine, goal, indicator.name, indicator.arity);
+    return;
+  }
   if (predicate == nullptr || predicate->abolished || live_count(*predicate) == 0) {
     machine.failed = true;
     return;

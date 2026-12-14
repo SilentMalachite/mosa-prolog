@@ -359,6 +359,28 @@ void check_flags_per_file() {
   mosa_test::check(succeeds(*runtime, "current_prolog_flag(double_quotes, codes)."), "runtime consult restores");
 }
 
+// 指令の use_module と ensure_loaded は親と同じ走査に子を足す。既定値と異なる親の旗へも戻る（R07）。
+void check_nested_file_flags() {
+  auto machine = mosa::Machine::create();
+  const std::string parent = ":- set_prolog_flag(double_quotes, chars).\n"
+                             ":- use_module('" + kModules + "goal_flags.pl').\nafter_use(\"x\").\n"
+                             ":- ensure_loaded('" + kModules + "旗.pl').\nafter_ensure(\"x\").\n";
+  mosa_test::check(machine->load_program(parent).ok, "nested files load in one scan");
+  mosa_test::check(succeeds(*machine, "gf(x), 旗の中の文字列(ab)."), "nested files use their own flags");
+  mosa_test::check(succeeds(*machine, "after_use([x]), after_ensure([x])."), "both restore parent double_quotes");
+  mosa_test::check(succeeds(*machine, "current_prolog_flag(japanese_punctuation, false), current_prolog_flag(debug, on)."),
+                   "only lexical flags are restored");
+}
+
+// 組み込みのうち、通常のハンドラを持たない制御構造も別名で使える。
+void check_builtin_control_alias() {
+  auto machine = mosa::Machine::create();
+  const auto file = temp_file("controls.pl", ":- module(controls, [catch/3, throw/1]).\n");
+  mosa_test::check(machine->load_program(":- use_module('" + file + "', [catch/3 as handle, throw/1 as raise]).").ok,
+                   "import control aliases");
+  mosa_test::check(succeeds(*machine, "handle(raise(ball), X, X == ball)."), "control aliases run in caller");
+}
+
 // iso-notes 7.4.2.8 の決定 B。initialization のゴールは、旗を戻した後に走る。
 void check_init_after_flag_restore() {
   auto machine = mosa::Machine::create();
@@ -399,6 +421,8 @@ int main() {
   check_exported_operators();
   check_print_while_portray_loads();
   check_flags_per_file();
+  check_nested_file_flags();
+  check_builtin_control_alias();
   check_init_after_flag_restore();
   return mosa_test::failures();
 }

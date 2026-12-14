@@ -123,15 +123,20 @@ bool run_predicate_property(Impl& machine, const Goal& goal) {
                                                       : machine.heap.functor_atom(head);
   const std::uint16_t arity = head.tag() == Tag::Atom ? 0 : head.tag() == Tag::Lis ? 2 : machine.heap.functor_arity(head);
   // 組込は述語表より先に引かれる。同じ名前の利用者の述語があっても、呼ばれるのは組込である。
-  if (is_builtin_procedure(machine, name, arity)) {
+  const auto [predicate, builtin] = resolve_pred(machine, module, name, arity);
+  if (builtin) {
     std::vector<Cell> found{atom_cell(machine, "defined"), atom_cell(machine, "built_in"), atom_cell(machine, "static")};
-    if (const auto meta = builtin_meta_head(machine, name, arity)) {
-      found.push_back(unary(machine, "meta_predicate", *meta));
+    if (*builtin != name) {
+      if (const Import* item = import_of(machine, module, name, arity)) {
+        found.push_back(unary(machine, "imported_from", machine.heap.atom(item->from)));
+      }
+    }
+    if (const auto meta = builtin_meta_head(machine, *builtin, arity)) {
+      found.push_back(unary(machine, "meta_predicate", named_head(machine, *meta, name)));
     }
     offer_choices(machine, goal, property, found);
     return true;
   }
-  const Predicate* predicate = resolve_pred(machine, module, name, arity);
   if (predicate == nullptr || predicate->abolished) {
     machine.failed = true;
     return true;

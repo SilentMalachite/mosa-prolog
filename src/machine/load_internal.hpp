@@ -258,7 +258,5 @@ struct SavedFlags {
 
 [[nodiscard]] SavedFlags save_flags(const Impl& machine);
 void restore_flags(Impl& machine, const SavedFlags& saved);
-// ファイルの字句の旗だけを戻す（SPEC 第5節）。
-void restore_file_flags(Impl& machine, const SavedFlags& saved);
 
 }

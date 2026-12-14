@@ -274,7 +274,7 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
   if (reject_clause(machine, goal, term)) return;
   const ClauseView view = clause_view(machine, term);
   const HeadName head = head_indicator(machine, view.head);
-  // 別名で取り込んだ述語へ足す節は、取り込み元の名前の頭で持つ。検査と誤りは呼び手の書いた名前で出す。
+  // 別名の取り込みも、節の頭と更新権限は取り込み元の名前で扱う。
   std::uint32_t source_name = head.name;
   Predicate* existing = purge_dead(machine, owned_pred(machine, module, source_name, head.arity));
   term = named_head(machine, term, source_name);
@@ -289,7 +289,7 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
     raise_type(machine, goal, "callable", view.body);
     return;
   }
-  if (refuse_builtin(machine, goal, head.name, head.arity)) return;
+  if (refuse_builtin(machine, goal, source_name, head.arity)) return;
   if (existing == nullptr) {
     if (const auto formal = refuse_system(machine, module, source_name, head.arity)) {
       raise_formal(machine, *formal, goal.name, goal.arity);
@@ -297,8 +297,8 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
     }
   }
   // 無い :- をこの後で動的に作ると、節の首へ足せてしまう。宣言済みでも静的のまま。
-  if (neck_static(machine, head.name, head.arity)) {
-    raise_permission(machine, goal, machine.user_module, head.name, head.arity);
+  if (neck_static(machine, source_name, head.arity)) {
+    raise_permission(machine, goal, machine.user_module, source_name, head.arity);
     return;
   }
   if (existing != nullptr && !existing->dynamic) {
@@ -331,8 +331,8 @@ void run_retract(Impl& machine, const Goal& goal) {
   if (reject_clause(machine, goal, term)) return;
   const ClauseView view = clause_view(machine, term);
   HeadName head = head_indicator(machine, view.head);
-  if (refuse_builtin(machine, goal, head.name, head.arity)) return;
   Predicate* predicate = purge_dead(machine, owned_pred(machine, module, head.name, head.arity));
+  if (refuse_builtin(machine, goal, head.name, head.arity)) return;
   if (predicate == nullptr || predicate->abolished) {
     machine.failed = true;
     return;
@@ -360,8 +360,8 @@ void run_retractall(Impl& machine, const Goal& goal) {
     return;
   }
   HeadName head = head_indicator(machine, head_cell);
-  if (refuse_builtin(machine, goal, head.name, head.arity)) return;
   Predicate* predicate = purge_dead(machine, owned_pred(machine, module, head.name, head.arity));
+  if (refuse_builtin(machine, goal, head.name, head.arity)) return;
   if (predicate == nullptr || predicate->abolished) {
     succeed(machine, goal);
     return;
@@ -436,8 +436,8 @@ void run_abolish(Impl& machine, const Goal& goal) {
   if (!strip_target(machine, goal, pred, module, false)) return;
   HeadName indicator;
   if (!parse_indicator(machine, goal, pred, indicator)) return;
-  if (refuse_builtin(machine, goal, indicator.name, indicator.arity)) return;
   Predicate* predicate = purge_dead(machine, owned_pred(machine, module, indicator.name, indicator.arity));
+  if (refuse_builtin(machine, goal, indicator.name, indicator.arity)) return;
   if (predicate != nullptr && predicate->abolished) predicate = nullptr;
   if (predicate != nullptr && !predicate->dynamic) {
     raise_permission(machine, goal, predicate->module, indicator.name, indicator.arity);
