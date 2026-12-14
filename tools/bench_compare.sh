@@ -43,17 +43,9 @@ detect_os() {
   fi
 }
 
-# C++ コンパイラの先頭行バージョンを取得する（SIGPIPE 回避のため awk で全行消費する）。
+# mosac build と同じ探索順と環境を使う。版の行は英語のカタログで読む。
 detect_compiler() {
-  local candidate
-  for candidate in "${MOSA_CXX:-}" "${CXX:-}" clang++ g++ c++; do
-    [[ -n "$candidate" ]] || continue
-    if command -v "$candidate" >/dev/null 2>&1; then
-      "$candidate" --version | awk 'NR == 1 { print }'
-      return 0
-    fi
-  done
-  echo "unknown"
+  LANG=C "$MOSAC_BIN" toolchain | awk '/^version: / { sub(/^version: /, ""); print; found=1 } END { if (!found) exit 1 }'
 }
 
 # 比較対象のベンチマーク 7 本を mosac で事前に Release ビルドする。
