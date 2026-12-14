@@ -84,6 +84,7 @@ void view_node(const Impl& machine, const IrTerm& data, IrTerm& into,
 
 // ADR 0014。データのゴールは組み込みが動くときに、そのときの束縛で訳される。goal_view がゴールとして訳す位置
 // （, ; -> *-> の下と catch/3 の Goal と Recovery）に変数があれば、そのとき ! になりうるので先に訳さない。
+// call/N などの中の変数も巡回を作りうる。fail より後でも実行前に検査するので、組み込みに任せる（R06）。
 bool goal_var_below(const Impl& machine, const IrTerm& root) {
   std::vector<const IrTerm*> pending{&root};
   while (!pending.empty()) {
@@ -98,6 +99,10 @@ bool goal_var_below(const Impl& machine, const IrTerm& root) {
       pending.push_back(&term->args[0]);
     } else if (arity == 3 && name == "catch") {
       pending.push_back(&term->args[2]);
+      pending.push_back(&term->args[0]);
+    } else if (arity == 2 && name == ":") {
+      pending.push_back(&term->args[1]);
+    } else if (wraps_first_goal(name, arity)) {
       pending.push_back(&term->args[0]);
     }
   }

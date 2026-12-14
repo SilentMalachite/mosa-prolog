@@ -406,6 +406,12 @@ struct Compiled {
 inline constexpr std::uint16_t kCallArityMax = 8;
 static_assert(kBuiltinArityCap == kCallArityMax + 1);
 
+// 巡回の検査と mosac の先行翻訳で同じ引数を辿る。'$not' と '$once' は制御構文が積む別名（ADR 0028）。
+[[nodiscard]] constexpr bool wraps_first_goal(std::string_view name, std::size_t arity) {
+  if (name == "call") return arity >= 1 && arity <= kCallArityMax;
+  return arity == 1 && (name == "\\+" || name == "$not" || name == "once" || name == "$once");
+}
+
 [[nodiscard]] Compiled compile_goal(Heap& heap, Cell cell);
 // if/3 が動かす (C *-> T ; E) を訳す。args は動いている if/3 の引数を deref したもので、同じ 3 つの引数の if/3 に
 // 出会えば、その if/3 に戻る巡回とする（iso-notes 7.3.3、2026-11-17 の持ち主の決定 A）。Goal は元の項を持たないので

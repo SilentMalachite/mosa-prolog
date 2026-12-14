@@ -286,6 +286,11 @@ test(m13_var_goal_loop, (X = (true, X), X), error(resource_error(cyclic_term))).
 test(m13_findall_loop, (X = (true, X), findall(a, X, _)), error(resource_error(cyclic_term))).
 % 葉の \+ G、once(G)、call(G, ...)、M:G は G を後で訳す。G をたどって戻れば巡回で、周期が 2 でも見つける。
 test(m13_call_self, (X = call(X), call(X)), error(resource_error(cyclic_term))).
+% R06。翻訳済みの節でも、fail の後で実行されない葉の巡回を先に見つける。
+cyclic_after_fail(X) :- \+ (fail, call(X)).
+cyclic_after_fail_qualified(X) :- user:(fail, once(user:X)).
+test(cyclic_after_fail, (X = call(X), cyclic_after_fail(X)), error(resource_error(cyclic_term))).
+test(cyclic_after_fail_qualified, (X = call(X), cyclic_after_fail_qualified(X)), error(resource_error(cyclic_term))).
 test(m13_call_two, (X = call(Y), Y = call(X), call(X)), error(resource_error(cyclic_term))).
 % 葉だけの巡回は、63 歩のたどりで周期 32 まで見つける。それより長い周期は前のとおり動く（iso-notes 7.3.3）。
 m13_calls(0, X, X) :- !.

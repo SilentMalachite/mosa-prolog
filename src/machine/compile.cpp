@@ -65,19 +65,12 @@ std::optional<GoalFrame> goal_frame(const Heap& heap, Cell cell) {
 // call/9 からは利用者の述語なので、第 1 引数はデータである。'$not'/1 と '$once'/1 は forall/2 と setup_call_cleanup/3 が
 // 積む (\+)/1 と once/1 の別名（ADR 0028）なので同じに辿る。辿らないと、外の訳が巡回を見逃し、Cond や Setup の後で
 // 内側の別名がやっと誤りにする（iso-notes 7.3.3 の決定 A は何も動かす前）。
-bool wraps_first(std::string_view name, std::uint16_t arity) {
-  const bool call = name == "call" && arity <= kCallArityMax;
-  const bool negation = name == "\\+" || name == "$not";
-  const bool once = name == "once" || name == "$once";
-  return (arity == 1 && (negation || once)) || call;
-}
-
 std::optional<Cell> wrapped_goal(const Heap& heap, Cell cell) {
   if (cell.tag() != Tag::Str) return std::nullopt;
   const auto name = heap.atoms().name(heap.functor_atom(cell));
   const auto arity = heap.functor_arity(cell);
   if (arity == 2 && name == ":") return heap.deref(heap.arg(cell, 1));
-  if (wraps_first(name, arity)) return heap.deref(heap.arg(cell, 0));
+  if (wraps_first_goal(name, arity)) return heap.deref(heap.arg(cell, 0));
   return std::nullopt;
 }
 
@@ -115,7 +108,7 @@ GoalKids goal_children(const Heap& heap, Cell cell) {
   if (arity == 2 && (name == "," || name == ";" || name == "->" || name == "*->")) return {{arg(0), arg(1)}, 2, true};
   if (arity == 2 && name == ":") return {{arg(1), Cell{}}, 1, true};
   if (arity == 3 && name == "catch") return {{arg(0), arg(2)}, 2, false};
-  if (wraps_first(name, arity)) return {{arg(0), Cell{}}, 1, false};
+  if (wraps_first_goal(name, arity)) return {{arg(0), Cell{}}, 1, false};
   return {};
 }
 
