@@ -140,7 +140,7 @@ void raise_permission(Impl& machine, const Goal& goal, std::uint32_t module, std
 
 bool refuse_builtin(Impl& machine, const Goal& goal, std::uint32_t name, std::uint16_t arity) {
   // 組込は述語表に無い。無い述語として足すと、本体に届かない隠れ節になる。
-  if (!is_builtin_procedure(machine, name, arity)) return false;
+  if (!is_builtin_procedure(machine, name, arity) && !neck_static(machine, name, arity)) return false;
   raise_permission(machine, goal, machine.user_module, name, arity);
   return true;
 }
@@ -277,7 +277,8 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
   // 別名の取り込みも、節の頭と更新権限は取り込み元の名前で扱う。
   std::uint32_t source_name = head.name;
   Predicate* existing = purge_dead(machine, owned_pred(machine, module, source_name, head.arity));
-  term = named_head(machine, term, source_name);
+  // (:-)/2 の別名の事実を先に書き換えると規則に化ける。元の形で本体を検査してから静的な手続きとして断る。
+  if (!neck_static(machine, source_name, head.arity)) term = named_head(machine, term, source_name);
   Clause clause;
   // 呼び出し後の束縛が節へ漏れないよう、データベースに見える前に IR の変数番号へ切る。
   if (!compile_asserted(machine.heap, term, clause)) {
@@ -295,11 +296,6 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
       raise_formal(machine, *formal, goal.name, goal.arity);
       return;
     }
-  }
-  // 無い :- をこの後で動的に作ると、節の首へ足せてしまう。宣言済みでも静的のまま。
-  if (neck_static(machine, source_name, head.arity)) {
-    raise_permission(machine, goal, machine.user_module, source_name, head.arity);
-    return;
   }
   if (existing != nullptr && !existing->dynamic) {
     raise_permission(machine, goal, existing->module, source_name, head.arity);

@@ -74,7 +74,7 @@ void load_goal_libraries(Impl& machine);
 [[nodiscard]] std::optional<std::filesystem::path> linked_source(const Impl& machine,
     std::span<const std::string> opening, rt::SourceKind kind, std::string_view name);
 void note_source_link(Impl& machine, rt::SourceKind kind, std::string_view name, const std::filesystem::path& file);
-[[nodiscard]] std::filesystem::path directive_path(Impl& machine, std::span<const std::string> opening,
+[[nodiscard]] std::optional<std::filesystem::path> directive_path(Impl& machine, std::span<const std::string> opening,
     std::string_view directory, std::string_view name, rt::SourceKind kind);
 // 埋め込みの原文を先に引き、無ければファイルを読む。開けなければ nullopt。
 [[nodiscard]] std::optional<std::string> read_source(const Impl& machine, const std::filesystem::path& file);

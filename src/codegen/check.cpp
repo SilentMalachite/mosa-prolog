@@ -159,11 +159,11 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
     for (const Export& exported : module.exports) {
       // 定義は公開の項目が指す、定義したモジュールとそこでの名前で確かめる。reexport の項目はほかのモジュールの
       // 述語を指す（ADR 0026）。警告は、このモジュールが公開した名前で出す。
-      const PredKey key{exported.from, exported.from_name, exported.arity};
+      const PredKey key = export_target(module, exported);
       // reexport した述語は、定義したモジュールのファイルの印でも見る。同じモジュールを 2 つ目に reexport した側は
       // そのファイルを読み直さないので、印が上がってこない（I2 の直し 3 回目の続きのレビュー A1）。
       const TranslationLog::File* from =
-          exported.from == module.name ? nullptr : module_file(machine, log, exported.from);
+          key.module == module.name ? nullptr : module_file(machine, log, key.module);
       if (from != nullptr && from->opaque) continue;
       if ((log.files[*file].untaken_branch || (from != nullptr && from->untaken_branch)) != untaken) continue;
       // 組込を公開し直す export（library(lists) の length/2。SPEC 第5節の表）は定義がある物とみなす。

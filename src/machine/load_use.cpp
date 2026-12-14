@@ -17,10 +17,6 @@
 
 namespace mosa {
 
-// 定義は load_path.cpp。include と ensure_loaded は同じ経路で開く。
-std::filesystem::path resolve_include(std::string_view directory, std::string_view atom);
-std::filesystem::path canonical_key(const std::filesystem::path& file);
-
 namespace {
 
 bool file_argument(Impl& machine, Cell directive, std::string_view functor, Cell& arg) {
@@ -128,6 +124,7 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
   if (names_library(machine, arg)) {
     const Cell name = machine.heap.deref(machine.heap.arg(arg, 0));
     const std::string_view text = machine.atoms.name(static_cast<std::uint32_t>(name.raw() >> 3));
+    if (text.find('\0') != std::string_view::npos) return formal_existence(machine, "source_sink", arg);
     if (const auto linked = linked_source(machine, opening, rt::SourceKind::Library, text)) {
       file = *linked;
       bundled = locate_bundled_plain(machine, file);
@@ -149,7 +146,9 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
     return std::nullopt;
   }
   const auto name = machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3));
-  file = directive_path(machine, opening, directory, name, rt::SourceKind::File);
+  const auto path = directive_path(machine, opening, directory, name, rt::SourceKind::File);
+  if (!path) return formal_existence(machine, "source_sink", arg);
+  file = *path;
   bundled = locate_bundled_plain(machine, file);
   return std::nullopt;
 }
@@ -248,9 +247,10 @@ int apply_file(Impl& machine, Cell term, std::string_view directory, LoadScan& s
   }
   const auto name = machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3));
   const auto file = directive_path(machine, scan.opening, directory, name, rt::SourceKind::File);
+  if (!file) return fail_formal(machine, formal_existence(machine, "source_sink", arg));
   // include は毎回足す。ensure_loaded は、準備済みのパスを節も初期化も足さない。
-  if (once) return ensure_file(machine, file, scan, true);
-  return open_prolog_file(machine, file, scan, TextRole{true, true, false});
+  if (once) return ensure_file(machine, *file, scan, true);
+  return open_prolog_file(machine, *file, scan, TextRole{true, true, false});
 }
 
 // ゴールの use_module/1,2。相対パスは作業ディレクトリから開き（directory は空）、ファイルは根のテキストとして読む。
@@ -282,7 +282,13 @@ bool goal_use(Impl& machine, GoalLoad& load, LoadScan& scan) {
 // ゴールの ensure_loaded/1。パスの基準と読み方は goal_use と同じ。引数は検査済みの原子である。
 bool goal_ensure(Impl& machine, GoalLoad& load, LoadScan& scan) {
   const Cell arg = machine.heap.deref(machine.heap.arg(load.body, 0));
-  load.file = source_path(machine, resolve_include({}, machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3))));
+  const auto name = machine.atoms.name(static_cast<std::uint32_t>(arg.raw() >> 3));
+  const auto file = directive_path(machine, {}, {}, name, rt::SourceKind::File);
+  if (!file) {
+    load.prefix_file = false;
+    return fail_formal(machine, formal_existence(machine, "source_sink", arg)) > 0;
+  }
+  load.file = *file;
   const bool ready = file_ready(machine, scan, load.file);
   if (ensure_file(machine, load.file, scan, false) > 0) return true;
   return goal_failed(load, scan, ready);

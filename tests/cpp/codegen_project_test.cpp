@@ -79,6 +79,15 @@ void project_modules() {
   check(!refused.ok && refused.warnings.empty() && export_at != std::string::npos && call_at != std::string::npos &&
             export_at < call_at,
         "export error before call warning: " + refused.diagnostic);
+  // CR-06。公開した別名は取り込み先をたどる。既定の user に同名の述語があっても定義には数えない。
+  write_file(dir / "mid.pl", ":- module(mid, [len/2, twice/2]).\n:- use_module(two).\n"
+                             ":- use_module(library(lists), [length/2 as len]).\n");
+  const auto mid = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "mid.pl"), {});
+  check(mid.ok, "export imports: " + mid.diagnostic);
+  write_file(dir / "missing.pl", ":- module(missing, [absent/0]).\n");
+  write_file(dir / "user.pl", "absent.\n:- use_module(missing, []).\n");
+  const auto missing = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "user.pl"), {});
+  check(!missing.ok && has(missing.diagnostic, "missing:absent/0"), "default import is not an export");
 }
 
 // 翻訳のときに飛ばした指示のゴールが op/3 を定義すると、後の項は翻訳器に読めない。誤りにせず、

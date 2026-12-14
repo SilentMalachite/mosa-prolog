@@ -57,6 +57,8 @@ void check_search_order() {
   mosa_test::check(mosa::find_library_in("y", std::nullopt, exe_dir) == exe_dir / "lib" / "y.pl",
                    "library_exe: no MOSA_LIB");
   mosa_test::check(mosa::find_library_in("x.pl", env_dir, exe_dir) == env_dir / "x.pl", "an explicit .pl is kept");
+  mosa_test::check(!mosa::find_library_in(std::string{"x.pl"} + '\0' + ".pl", env_dir, exe_dir),
+                   "library paths with NUL do not resolve to x.pl");
   mosa_test::check(!mosa::find_library_in("nosuch", env_dir, exe_dir), "library_missing: not found");
   mosa_test::check(!mosa::find_library_in("x", std::nullopt, std::nullopt), "nothing to search");
 }
@@ -88,6 +90,8 @@ void check_with_env() {
   std::error_code error;
   mosa_test::check(value && std::filesystem::equivalent(*value, env_dir, error) && !error, "MOSA_LIB is read");
   auto machine = mosa::Machine::create();
+  mosa_test::check(!machine->load_program(":- use_module(library('環境.pl\\x0\\.pl')).").ok,
+                   "library directive rejects NUL");
   mosa_test::check(machine->load_program(":- use_module(library(環境)).").ok, "use_module(library(環境)) loads");
   mosa_test::check(machine->query("e.").kind == mosa::StopKind::Success, "library export is imported");
 }

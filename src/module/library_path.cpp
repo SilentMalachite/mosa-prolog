@@ -26,6 +26,7 @@ std::optional<std::filesystem::path> source_in(const std::filesystem::path& dir,
 std::optional<std::filesystem::path> find_library_in(std::string_view name,
                                                      const std::optional<std::filesystem::path>& env_dir,
                                                      const std::optional<std::filesystem::path>& exe_dir) {
+  if (name.find('\0') != std::string_view::npos) return std::nullopt;
   if (env_dir) {
     if (auto found = source_in(*env_dir, name)) return found;
   }

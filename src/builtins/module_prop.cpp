@@ -64,6 +64,16 @@ bool exported_by(const Impl& machine, const Predicate& predicate) {
   return false;
 }
 
+// 組込の定義元は system なので、問い合わせたモジュールがその名前を公開しているかを見る。
+bool exports_name(const Impl& machine, std::uint32_t module, std::uint32_t name, std::uint16_t arity) {
+  const Module* owner = find_module(machine, module);
+  if (owner == nullptr) return false;
+  for (const Export& entry : owner->exports) {
+    if (entry.name == name && entry.arity == arity) return true;
+  }
+  return false;
+}
+
 // 明示の取り込みで見えるときだけ imported_from。既定の取り込み元から見える述語は取り込みではない。
 const Import* import_of(const Impl& machine, std::uint32_t module, std::uint32_t name, std::uint16_t arity) {
   const Module* context = find_module(machine, module);
@@ -126,9 +136,10 @@ bool run_predicate_property(Impl& machine, const Goal& goal) {
   const auto [predicate, builtin] = resolve_pred(machine, module, name, arity);
   if (builtin) {
     std::vector<Cell> found{atom_cell(machine, "defined"), atom_cell(machine, "built_in"), atom_cell(machine, "static")};
+    if (exports_name(machine, module, name, arity)) found.push_back(atom_cell(machine, "exported"));
     if (*builtin != name) {
       if (const Import* item = import_of(machine, module, name, arity)) {
-        found.push_back(unary(machine, "imported_from", machine.heap.atom(item->from)));
+        found.push_back(unary(machine, "imported_from", machine.heap.atom(item->source)));
       }
     }
     if (const auto meta = builtin_meta_head(machine, *builtin, arity)) {

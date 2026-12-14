@@ -80,19 +80,23 @@ bool excluded(const ImportSpec& spec, const Export& entry) {
 // 何段重ねても 1 回で定義に着き、add_import は取り込み元を定義したモジュールで比べる。
 std::optional<Cell> spec_items(Impl& machine, const Module& source, const ImportSpec& spec,
                                std::vector<Import>& items) {
+  const auto add = [&](const Export& entry, std::uint32_t alias) {
+    const PredKey key = export_target(source, entry);
+    items.push_back(Import{key.name, key.arity, alias, key.module, source.name});
+  };
   if (spec.kind == ImportSpec::Kind::Only) {
     for (const Import& wanted : spec.only) {
       const Export* entry = exported(source, wanted.name, wanted.arity);
       if (entry == nullptr) {
         return formal_existence(machine, "procedure", qualified_pi(machine, source.name, wanted.name, wanted.arity));
       }
-      items.push_back(Import{entry->from_name, entry->arity, wanted.alias, entry->from});
+      add(*entry, wanted.alias);
     }
     return std::nullopt;
   }
   for (const Export& entry : source.exports) {
     if (spec.kind == ImportSpec::Kind::Except && excluded(spec, entry)) continue;
-    items.push_back(Import{entry.from_name, entry.arity, entry.name, entry.from});
+    add(entry, entry.name);
   }
   return std::nullopt;
 }
@@ -121,7 +125,8 @@ std::optional<Cell> add_import(Impl& machine, std::uint32_t into, const Import& 
   // system の述語の名前の別名は、system を先に引く（SPEC 第5節の規則 1）ので、どの呼び出しも届かない。ほかの取り込みの
   // 衝突と同じ誤りで断る（レビュー M-17。誤りの形は持ち主への問いで、既定 A）。別名の無い取り込みは、system の名前の
   // 節を取り込み元が持てないので届かない。
-  if (item.alias != item.name && is_builtin_procedure(machine, item.alias, item.arity)) {
+  if (item.alias != item.name &&
+      (is_builtin_procedure(machine, item.alias, item.arity) || neck_static(machine, item.alias, item.arity))) {
     return conflict(machine, item.from, item.name, item.arity);
   }
   if (find_pred(machine, PredKey{into, item.alias, item.arity}) != nullptr) {

@@ -381,6 +381,57 @@ void check_builtin_control_alias() {
   mosa_test::check(succeeds(*machine, "handle(raise(ball), X, X == ball)."), "control aliases run in caller");
 }
 
+void check_neck_alias() {
+  auto machine = mosa::Machine::create();
+  const auto file = temp_file("neck.pl", ":- module(neck, [(:-)/2, p/1, p/2]). p(1). p(1,2).\n");
+  for (const std::string arity : {"1", "2"}) {
+    const auto source = ":- use_module('" + file + "', [p/" + arity + " as (:-)]).";
+    mosa_test::check(!machine->load_program(source).ok && mentions(*machine, "permission_error(import_into,procedure,"),
+                     "alias cannot hide (:-)/" + arity);
+  }
+  mosa_test::check(machine->load_program(":- use_module('" + file + "', [(:-)/2 as neck2]).").ok, "alias of (:-)/2");
+  mosa_test::check(succeeds(*machine, "catch(assertz(neck2(1,2)), error(E,_), true), "
+                                     "E == permission_error(modify,static_procedure,(:-)/2)."),
+                   "an alias fact is not a rule");
+  mosa_test::check(succeeds(*machine, "catch(asserta((neck2(a,b) :- (true,4))), error(E,_), true), "
+                                     "E == type_error(callable,(true,4))."),
+                   "the rule body is checked before the static permission");
+}
+
+void check_builtin_export() {
+  auto machine = mosa::Machine::create();
+  const auto first = temp_file("first.pl", ":- module(first, [length/2, p/1]). p(ok).\n");
+  const auto second = temp_file("second.pl", ":- module(second, [len/2, q/1]).\n"
+                                            ":- use_module('first.pl', [length/2 as len, p/1 as q]).\n"
+                                            ":- export(length/2).\n");
+  mosa_test::check(machine->consult(first) && machine->consult(second), "two exports of the same builtin agree");
+  mosa_test::check(succeeds(*machine, "predicate_property(first:length(_,_), exported), "
+                                     "predicate_property(second:length(_,_), exported), "
+                                     "predicate_property(second:len(_,_), exported), "
+                                     "\\+ predicate_property(user:length(_,_), exported)."),
+                   "the module must list the builtin or its alias");
+  mosa_test::check(succeeds(*machine, "len([a,b],2), q(ok)."), "both aliases can be imported through second");
+}
+
+void check_nul_source() {
+  auto machine = mosa::Machine::create();
+  const auto file = temp_file("nul_source.pl", ":- module(nul_source, [nul_fact/0]). nul_fact.\n");
+  const auto bad = "'" + file + "\\x0\\.pl'";
+  mosa_test::check(!machine->consult(file + '\0' + ".pl") && mentions(*machine, "\\x0\\.pl"),
+                   "the C++ API rejects NUL and escapes it in the diagnostic");
+  for (const std::string name : {"consult", "use_module", "ensure_loaded", "include", "reexport"}) {
+    const auto call = name + "(" + bad + ").";
+    mosa_test::check(!machine->load_program(":- " + call).ok, name + " directive rejects NUL");
+  }
+  mosa_test::check(!machine->load_program(":- [" + bad + "].").ok, "file list rejects NUL");
+  mosa_test::check(succeeds(*machine, "\\+ current_module(nul_source)."), "no truncated file was loaded");
+  mosa_test::check(machine->consult(file), "the valid name still works");
+  for (const std::string name : {"consult", "use_module", "ensure_loaded"}) {
+    mosa_test::check(machine->query(name + "(" + bad + ").").kind == mosa::StopKind::Failure,
+                     name + " rejects NUL even when the file is already loaded");
+  }
+}
+
 // iso-notes 7.4.2.8 の決定 B。initialization のゴールは、旗を戻した後に走る。
 void check_init_after_flag_restore() {
   auto machine = mosa::Machine::create();
@@ -423,6 +474,9 @@ int main() {
   check_flags_per_file();
   check_nested_file_flags();
   check_builtin_control_alias();
+  check_neck_alias();
+  check_builtin_export();
+  check_nul_source();
   check_init_after_flag_restore();
   return mosa_test::failures();
 }

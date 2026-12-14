@@ -8,6 +8,7 @@
 //         tests/cpp/session_goals_test.cpp、tests/cpp/load_throw_test.cpp
 #include "internal.hpp"
 
+#include "../write/spelling.hpp"
 #include "mosa/writer.hpp"
 #include "mosa/path_text.hpp"
 
@@ -15,6 +16,7 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -51,6 +53,17 @@ namespace {
 void note_failure(Impl& machine, std::string message) {
   machine.diagnostic = std::move(message);
   machine.syntax_diag = false;
+}
+
+// C++ API とゴールの consult/1 は指令のパス解決を通らない。NUL はパスにする前に断り、診断にも生で出さない。
+std::optional<std::string> consult_text(Impl& machine, std::string_view path) {
+  if (path.find('\0') != std::string_view::npos) {
+    note_failure(machine, message_text(machine, "cannot_open_file", {spelling::quote_atom(path)}));
+    return std::nullopt;
+  }
+  auto text = read_source(machine, path_from_utf8(path));
+  if (!text) note_failure(machine, message_text(machine, "cannot_open_file", {path}));
+  return text;
 }
 
 // 相対の include は、開いたファイルのディレクトリから探す。
@@ -281,7 +294,11 @@ int apply_file_list(Impl& machine, Cell term, std::string_view directory, std::v
   for (const Cell item : items) {
     const auto text = machine.atoms.name(static_cast<std::uint32_t>(item.raw() >> 3));
     const auto file = directive_path(machine, opening, directory, text, rt::SourceKind::Consult);
-    if (consult_one(machine, file, opening) < 0) return -1;
+    if (!file) {
+      note_failure(machine, formal_message(machine, formal_existence(machine, "source_sink", item)));
+      return -1;
+    }
+    if (consult_one(machine, *file, opening) < 0) return -1;
   }
   return 1;
 }
@@ -296,12 +313,8 @@ bool Machine::consult(std::string_view path) {
   // 読み込みの字面が diagnostic() に残る（2 度目の Muse レビューの修正の Opus 再レビュー A2）。
   impl.diagnostic.clear();
   impl.syntax_diag = false;
-  const auto text = read_source(impl, path_from_utf8(path));
-  if (!text) {
-    impl.diagnostic = message_text(impl, "cannot_open_file", {path});
-    impl.syntax_diag = false;
-    return false;
-  }
+  const auto text = consult_text(impl, path);
+  if (!text) return false;
   const LoadStatus status = load_consulted(impl, path, *text);
   if (status.ok) {
     impl.diagnostic.clear();
@@ -332,9 +345,8 @@ bool run_consult(Impl& machine, const Goal& call) {
       return false;
     });
   }
-  const auto source = read_source(machine, path_from_utf8(text));
+  const auto source = consult_text(machine, text);
   if (!source) {
-    machine.diagnostic = message_text(machine, "cannot_open_file", {text});
     report_goal_load_failure(machine);
     machine.failed = true;
     return true;

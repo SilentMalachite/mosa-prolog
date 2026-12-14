@@ -72,12 +72,14 @@ std::optional<Cell> read_indicators(Impl& machine, Cell cell, std::uint32_t modu
   return std::nullopt;
 }
 
-// module/2 と export/1 の項目は自分の述語を指す。同じ名前と項数の項目が既にあれば（前の reexport のものも）残す。
-void add_keys(Module& module, const std::vector<PredKey>& keys) {
+// 組込はどのモジュールが公開しても同じ system の定義を指す。前の reexport があればそのまま残す。
+void add_keys(const Impl& machine, Module& module, const std::vector<PredKey>& keys) {
   for (const PredKey& key : keys) {
     bool known = false;
     for (const Export& old : module.exports) known = known || (old.name == key.name && old.arity == key.arity);
-    if (!known) module.exports.push_back(Export{key.name, key.arity, module.name, key.name});
+    if (known) continue;
+    const auto from = is_builtin_procedure(machine, key.name, key.arity) ? machine.system_module : module.name;
+    module.exports.push_back(Export{key.name, key.arity, from, key.name});
   }
 }
 
@@ -203,7 +205,7 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
   for (Module& other : machine.modules) {
     if (!file.empty() && other.name != module->name && other.file == file) other.file.clear();
   }
-  add_keys(*module, keys);
+  add_keys(machine, *module, keys);
   machine.load_module = module->name;
   return export_ops(machine, module->name, ops);
 }
@@ -215,7 +217,7 @@ std::optional<Cell> add_exports(Impl& machine, Cell indicators) {
   // reexport と同じ）。前は user の一覧に入り、predicate_property/2 が exported を返した（レビュー L-21）。
   if (machine.load_module == machine.user_module) return std::nullopt;
   Module* module = find_module(machine, machine.load_module);
-  if (module != nullptr) add_keys(*module, keys);
+  if (module != nullptr) add_keys(machine, *module, keys);
   return std::nullopt;
 }
 

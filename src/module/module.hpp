@@ -47,6 +47,8 @@ struct Import {
   std::uint16_t arity = 0;
   std::uint32_t alias = 0;
   std::uint32_t from = 0;
+  // 組込の定義元は常に system。別名の imported_from/1 は、その名前を取り込んだ公開元を返す。
+  std::uint32_t source = 0;
 };
 
 // 手続きがまだ無い名前への meta_predicate/1。宣言は手続きを作らないので、節が来るまでモジュールに置く。
@@ -79,6 +81,8 @@ struct Module {
 void install_modules(Machine::Impl& machine);
 [[nodiscard]] const Module* find_module(const Machine::Impl& machine, std::uint32_t name);
 [[nodiscard]] Module* find_module(Machine::Impl& machine, std::uint32_t name);
+// module/2 や export/1 に書いた取り込み名も、reexport と同じく定義元の名前に直す。
+[[nodiscard]] PredKey export_target(const Module& module, const Export& exported);
 [[nodiscard]] Predicate* find_pred(Machine::Impl& machine, PredKey key);
 [[nodiscard]] const Predicate* find_pred(const Machine::Impl& machine, PredKey key);
 // 述語表の末尾に足し、次の Predicate::serial を振る。表に述語を足すのはここだけ。defined_by_goal は呼び手が入れる。

@@ -96,8 +96,11 @@ void note_source_link(Impl& machine, rt::SourceKind kind, std::string_view name,
   links.push_back(SourceLink{kind, std::string{name}, utf8_from_path(canonical_key(file))});
 }
 
-std::filesystem::path directive_path(Impl& machine, std::span<const std::string> opening,
-                                     std::string_view directory, std::string_view name, rt::SourceKind kind) {
+std::optional<std::filesystem::path> directive_path(Impl& machine, std::span<const std::string> opening,
+                                                    std::string_view directory, std::string_view name,
+                                                    rt::SourceKind kind) {
+  // 読み込み済みの照合や .pl の補完でも OS が途中で切り詰めた名前を使わせない。
+  if (name.find('\0') != std::string_view::npos) return std::nullopt;
   if (const auto linked = linked_source(machine, opening, kind, name)) return *linked;
   auto file = resolve_include(directory, name);
   if (kind == rt::SourceKind::File) file = source_path(machine, file);

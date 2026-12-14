@@ -20,6 +20,15 @@ const Import* find_import(const Module& module, std::uint32_t name, std::uint16_
 
 }  // namespace
 
+PredKey export_target(const Module& module, const Export& exported) {
+  if (exported.from == module.name) {
+    if (const Import* item = find_import(module, exported.from_name, exported.arity)) {
+      return PredKey{item->from, item->name, item->arity};
+    }
+  }
+  return PredKey{exported.from, exported.from_name, exported.arity};
+}
+
 void install_modules(Impl& machine) {
   machine.user_module = machine.atoms.intern("user");
   machine.system_module = machine.atoms.intern("system");
