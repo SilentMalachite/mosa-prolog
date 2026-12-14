@@ -48,3 +48,5 @@ test(l34_maplist5_second, (ap_det(maplist(l34_triple, A, [2], C, D)), D = [f(X, 
 test(l34_foldl5_second, (ap_det(foldl(l34_same, L, [1, 2], 0, S)), L == [1, 2], S == 3), true).
 test(l34_foldl6_third, (ap_det(foldl(l34_same3, A, B, [1, 2], 0, S)), A == [1, 2], B == [1, 2], S == 3), true).
 test(l34_maplist3_not_list, maplist(=, foo, [1]), fail).
+test(include_shared_output, include(var, [X,X], [a]), fail).
+test(exclude_shared_output, exclude(nonvar, [X,X], [a]), fail).

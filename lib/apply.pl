@@ -118,7 +118,7 @@ foldl_on3([Z|Zs], [X|Xs], [Y|Ys], G, V0, V) :-
     foldl_on3(Zs, Xs, Ys, G, V1, V).
 
 % 要素ごとに一度だけ選ぶ。G が複数の解を持っても結果のリストは一通りにする。
-include(G, L, In) :- include_(L, G, In).
+include(G, L, In) :- include_(L, G, Result), In = Result.
 
 include_([], _, []).
 include_([X|Xs], G, In) :-
@@ -128,7 +128,7 @@ include_([X|Xs], G, In) :-
     ),
     include_(Xs, G, In1).
 
-exclude(G, L, Out) :- exclude_(L, G, Out).
+exclude(G, L, Out) :- exclude_(L, G, Result), Out = Result.
 
 exclude_([], _, []).
 exclude_([X|Xs], G, Out) :-

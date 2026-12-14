@@ -49,3 +49,10 @@ test(os_from_list_det, (os_det(list_to_ord_set([c, a, b, a], S)), S == [a, b, c]
 test(os_symdiff_det, (os_det(ord_symdiff([1, 2], [2, 3], X)), X == [1, 3]), true).
 test(os_selectchk_det, (os_det(ord_selectchk(b, [a, b, c], R)), R == [a, c]), true).
 test(os_selectchk_build_det, (os_det(ord_selectchk(b, S, [a, c])), S == [a, b, c]), true).
+test(os_union_shared, ord_union([X,f(X)], [f(z)], [z,f(z)]), fail).
+test(os_union_extra_shared, ord_union([X], [a], [a,a], []), fail).
+test(os_inter_extra_shared, ord_intersection([X], [X,a], [a], []), fail).
+test(os_select_partial, ord_selectchk(b, [a|T], [a,c]), solutions([T = [b,c]])).
+test(os_select_open_rest, (ord_selectchk(b, S, [c|T]), S == [b,c|T], var(T)), true).
+test(os_select_unknown_tail, ord_selectchk(b, [a|_], _), fail).
+test(os_select_known_head, (ord_selectchk(b, [a,b|T], R), R == [a|T]), true).

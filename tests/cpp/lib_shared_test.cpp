@@ -33,7 +33,7 @@ constexpr std::string_view k_program =
     "alc2_partial(R) :- dag(18, X), catch(atomic_list_concat([X|_], _), error(F, _), true), outcome(F, R).\n"
     "alc3(R) :- dag(18, X), catch(atomic_list_concat([X|bad], -, _), error(F, _), true), outcome(F, R).\n"
     "alc3_split(R) :- dag(18, X), catch(atomic_list_concat([X|bad], -, 'a-b'), error(F, _), true), outcome(F, R).\n"
-    // 部分リストは分ける側へ進み、共有項の要素に原子を結ぶ atom_chars/2 が型の誤りを出す。
+    // 分割時も部分リスト中の複合項は型の誤り。共有を保ったまま要素を検査する。
     "alc3_split_partial(R) :- dag(18, X), catch(atomic_list_concat([X|_], -, 'a-b'), error(F, _), true),\n"
     "    outcome(F, R).\n";
 

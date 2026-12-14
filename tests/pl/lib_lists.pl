@@ -98,3 +98,4 @@ m28_msort_bad :- m28_dag(40, X), catch(msort([X|bad], _), error(type_error(list,
 m28_msort_ok :- m28_dag(40, X), msort([X, a], L), L = [a, Y], Y == X.
 test(m28_msort_dag, m28_msort_bad, true).
 test(m28_msort_dag_ok, m28_msort_ok, true).
+test(list_to_set_output_alias, list_to_set([_X,a], [a]), fail).

@@ -36,10 +36,22 @@ split_by(Sep, Atom, PI, List) :-
     ->  throw(error(domain_error(non_empty_atom, Sep), context(PI, _)))
     ;   true
     ),
+    check_split_items(List, PI),
     atomic_chars(Sep, SepChars),
     atom_chars(Atom, Chars),
     split_chars(Chars, SepChars, Parts),
-    chars_atoms(Parts, List).
+    chars_atoms(Parts, Result),
+    List = Result.
+
+% 数は連結できる要素なので、分割結果の原子と一致しないときは単に失敗する。
+% 複合項の型エラーは残し、部分リストの末尾には触れない。
+check_split_items(List, PI) :-
+    (   var(List) -> true
+    ;   List == [] -> true
+    ;   List = [X|Xs],
+        ( number(X) -> true ; must_be_atom_or_var(X, PI) ),
+        check_split_items(Xs, PI)
+    ).
 
 % 最初に現れる区切りで切る。append/3 は短い前半から試すので、最初の位置が先に見つかる。
 split_chars(Chars, Sep, [Part|Parts]) :-
@@ -76,7 +88,8 @@ split_atom(Text, SepText, PadText, Atoms) :-
     drop_pad(Rev0, Pad, Rev),
     reverse(Rev, Chars),
     skip_and_split(Chars, Sep, Pad, Parts),
-    chars_atoms(Parts, Atoms).
+    chars_atoms(Parts, Result),
+    Atoms = Result.
 
 skip_and_split(Chars0, Sep, Pad, Parts) :-
     drop_pad(Chars0, Pad, Chars),

@@ -9,7 +9,7 @@
                     ord_union/2, ord_union/3, ord_union/4, ord_symdiff/3]).
 
 % 二つの集合を先頭どうしで比べて進める述語は、比べた結果を 1 回の if-then-else で分け、
-% 選択点を残さない。
+% 選択点を残さない。出力の束縛で未処理の要素の標準順序が変わらないよう、比較をすべて終えてから結果を渡す。
 
 is_ordset(Set) :-
     nonvar(Set),
@@ -60,23 +60,29 @@ intersect_all([Set|Sets], Acc, Common) :-
     intersect_all(Sets, Next, Common).
 
 ord_intersection(Set1, Set2, Common) :-
+    ord_intersection_(Set1, Set2, Result),
+    Common = Result.
+
+ord_intersection_(Set1, Set2, Common) :-
     (   Set1 = [X|Xs],
         Set2 = [Y|Ys]
     ->  compare(Order, X, Y),
         (   Order = (=)
         ->  Common = [X|More],
-            ord_intersection(Xs, Ys, More)
+            ord_intersection_(Xs, Ys, More)
         ;   Order = (<)
-        ->  ord_intersection(Xs, Set2, Common)
-        ;   ord_intersection(Set1, Ys, Common)
+        ->  ord_intersection_(Xs, Set2, Common)
+        ;   ord_intersection_(Set1, Ys, Common)
         )
     ;   Common = []
     ).
 
 % 4 つ目は Set1 に無い Set2 の要素。
 ord_intersection(Set1, Set2, Common, Extra) :-
-    ord_intersection(Set1, Set2, Common),
-    ord_subtract(Set2, Set1, Extra).
+    ord_intersection_(Set1, Set2, Result),
+    ord_subtract_(Set2, Set1, More),
+    Common = Result,
+    Extra = More.
 
 ord_add_element(Set, Element, NewSet) :-
     ord_union(Set, [Element], NewSet).
@@ -84,17 +90,18 @@ ord_add_element(Set, Element, NewSet) :-
 ord_del_element(Set, Element, NewSet) :-
     ord_subtract(Set, [Element], NewSet).
 
-% マニュアルの性質 ord_memberchk(X, Set) かつ \+ ord_memberchk(X, Rest) から、Set が変数なら Rest に要素を
-% 差し込んで Set を作り、Rest に要素が既にあれば失敗する。Set を [Head|Tail] と束縛してから比べると、変数の Head
-% より要素がいつも大きくなって作れないので、先に分ける。
+% Set が部分リストでも Rest が決まっていれば挿入で末尾を補える。どちらも途中で終わるときは、
+% 既知の範囲だけを探し、変数の末尾に新たな要素を生成しない。
 ord_selectchk(Element, Set, Rest) :-
-    (   var(Set)
-    ->  insert_absent(Rest, Element, Set)
-    ;   select_present(Set, Element, Rest)
+    (   ( var(Set) ; \+ is_list(Set), is_list(Rest) )
+    ->  insert_absent(Rest, Element, Result),
+        Set = Result
+    ;   select_present(Set, Element, Result),
+        Rest = Result
     ).
 
-% 見つからなければ失敗する。要素より大きいところまで進んだら探すのをやめる。
 select_present(Set, Element, Rest) :-
+    nonvar(Set),
     Set = [Head|Tail],
     compare(Order, Element, Head),
     (   Order = (=)
@@ -131,7 +138,8 @@ ord_memberchk(Element, Set) :-
 % Low と High の両端を含む。標準順序で Low より前の要素を捨ててから、High を超えるまで取る。
 ord_range(Set, Low, High, Range) :-
     drop_below(Set, Low, Rest),
-    take_through(Rest, High, Range).
+    take_through(Rest, High, Result),
+    Range = Result.
 
 drop_below(Set, Low, Rest) :-
     (   Set = [X|Tail],
@@ -161,15 +169,19 @@ ord_subset(Sub, Super) :-
     ).
 
 ord_subtract(Set, Remove, Rest) :-
+    ord_subtract_(Set, Remove, Result),
+    Rest = Result.
+
+ord_subtract_(Set, Remove, Rest) :-
     (   Set = [X|Xs]
     ->  (   Remove = [Y|Ys]
         ->  compare(Order, X, Y),
             (   Order = (=)
-            ->  ord_subtract(Xs, Ys, Rest)
+            ->  ord_subtract_(Xs, Ys, Rest)
             ;   Order = (<)
             ->  Rest = [X|More],
-                ord_subtract(Xs, Remove, More)
-            ;   ord_subtract(Set, Ys, Rest)
+                ord_subtract_(Xs, Remove, More)
+            ;   ord_subtract_(Set, Ys, Rest)
             )
         ;   Rest = Set
         )
@@ -186,17 +198,21 @@ union_all([Set|Sets], Acc, Union) :-
     union_all(Sets, Next, Union).
 
 ord_union(Set1, Set2, Union) :-
+    ord_union_(Set1, Set2, Result),
+    Union = Result.
+
+ord_union_(Set1, Set2, Union) :-
     (   Set1 = [X|Xs]
     ->  (   Set2 = [Y|Ys]
         ->  compare(Order, X, Y),
             (   Order = (=)
             ->  Union = [X|More],
-                ord_union(Xs, Ys, More)
+                ord_union_(Xs, Ys, More)
             ;   Order = (<)
             ->  Union = [X|More],
-                ord_union(Xs, Set2, More)
+                ord_union_(Xs, Set2, More)
             ;   Union = [Y|More],
-                ord_union(Set1, Ys, More)
+                ord_union_(Set1, Ys, More)
             )
         ;   Union = Set1
         )
@@ -205,20 +221,26 @@ ord_union(Set1, Set2, Union) :-
 
 % 4 つ目は Set1 に無い Set2 の要素。
 ord_union(Set1, Set2, Union, New) :-
-    ord_union(Set1, Set2, Union),
-    ord_subtract(Set2, Set1, New).
+    ord_union_(Set1, Set2, Result),
+    ord_subtract_(Set2, Set1, More),
+    Union = Result,
+    New = More.
 
 ord_symdiff(Set1, Set2, Diff) :-
+    ord_symdiff_(Set1, Set2, Result),
+    Diff = Result.
+
+ord_symdiff_(Set1, Set2, Diff) :-
     (   Set1 = [X|Xs]
     ->  (   Set2 = [Y|Ys]
         ->  compare(Order, X, Y),
             (   Order = (=)
-            ->  ord_symdiff(Xs, Ys, Diff)
+            ->  ord_symdiff_(Xs, Ys, Diff)
             ;   Order = (<)
             ->  Diff = [X|More],
-                ord_symdiff(Xs, Set2, More)
+                ord_symdiff_(Xs, Set2, More)
             ;   Diff = [Y|More],
-                ord_symdiff(Set1, Ys, More)
+                ord_symdiff_(Set1, Ys, More)
             )
         ;   Diff = Set1
         )

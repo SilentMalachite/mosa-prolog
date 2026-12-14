@@ -108,3 +108,5 @@ m28_alc3_bad :- m28_dag(40, X), catch(atomic_list_concat([X], -, _), error(type_
 m28_alc2_bad :- m28_dag(40, X), catch(atomic_list_concat([X], _), error(type_error(atomic, _), _), true).
 test(m28_alc_join_dag, m28_alc3_bad, true).
 test(m28_alc2_dag, m28_alc2_bad, true).
+test(atomic_list_concat_split_mismatch, atomic_list_concat([1,_], ',', '1,2'), fail).
+test(split_atom_output_mismatch, split_atom('a,b', ',', '', [1,2]), fail).

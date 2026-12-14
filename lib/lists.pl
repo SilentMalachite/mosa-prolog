@@ -105,7 +105,8 @@ max_list_([X|Xs], Max0, Max) :- Max1 is max(Max0, X), max_list_(Xs, Max1, Max).
 % 部分リストを辿ると長い集合を無限に生成するので、msort/2 と同じく先に確かめる。
 list_to_set(List, Set) :-
     must_be_list(List, list_to_set/2),
-    list_to_set_(List, [], Set).
+    list_to_set_(List, [], Result),
+    Set = Result.
 
 list_to_set_([], _, []).
 list_to_set_([X|Xs], Seen, Set) :-
