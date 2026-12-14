@@ -1,7 +1,7 @@
 // 8.16.7 number_chars(?number, ?character_list)
 // 8.16.8 number_codes(?number, ?character_code_list)
 // atom_number(?atom, ?number)（非 ISO、iso-notes 8.16 の決定 A）。アトムから数は number_chars と同じ構文解析、
-//   数からアトムは write_term の字面。両方とも具体値なら、読んだ数と単一化する
+//   数からアトムは write_term の字面。両方とも具体値なら、読んだ数と単一化する（NaN は出力の綴りと照合する）
 // エラー: instantiation_error, type_error(number), type_error(list),
 //   type_error(character), type_error(integer), representation_error(character_code),
 //   syntax_error(Key)。Key は ADR 0007 の鍵で、字句の誤りは字句の理由、数でない並びと余りは unexpected_token
@@ -20,6 +20,7 @@
 #include "mosa/lexer.hpp"
 #include "mosa/writer.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -204,32 +205,23 @@ void syntax_at(Impl& machine, const Goal& goal, SyntaxReason reason) {
   raise_formal(machine, formal_syntax(machine, key), goal.name, goal.arity);
 }
 
-void bind_parsed(Impl& machine, const Goal& goal, const WalkedList& walked, bool codes) {
-  const std::string text = join_items(machine, walked, codes);
+void bind_parsed(Impl& machine, const Goal& goal, Cell number, std::string_view text) {
   const Parsed parsed = parse_number(machine, text);
   if (!parsed.number) {
     syntax_at(machine, goal, parsed.reason);
     return;
   }
-  if (!do_unify(machine, goal.arg(machine, 0), *parsed.number)) machine.failed = true;
-  else succeed(machine, goal);
+  // NaN は自分自身とも単一化しない。出力が既に決まっているときも、生成時と同じ字面にだけ合わせる。
+  const bool matches = number.tag() == Tag::Float && std::isnan(machine.heap.float_value(number))
+                           ? text == write_term(machine.heap, machine.operators, number, {}, {})
+                           : do_unify(machine, number, *parsed.number);
+  if (matches) succeed(machine, goal);
+  else machine.failed = true;
 }
 
 void bind_spelling(Impl& machine, const Goal& goal, Cell number, bool codes) {
   const std::string spelling = write_term(machine.heap, machine.operators, number, {}, {});
   if (!do_unify(machine, goal.arg(machine, 1), spelling_list(machine, spelling, codes))) machine.failed = true;
-  else succeed(machine, goal);
-}
-
-void bind_ground_number(Impl& machine, const Goal& goal, const WalkedList& walked, bool codes) {
-  // 数が具体でも、リストが別の正当な数の綴りなら成功する。綴りでなければ syntax_error。
-  const std::string text = join_items(machine, walked, codes);
-  const Parsed parsed = parse_number(machine, text);
-  if (!parsed.number) {
-    syntax_at(machine, goal, parsed.reason);
-    return;
-  }
-  if (!do_unify(machine, goal.arg(machine, 0), *parsed.number)) machine.failed = true;
   else succeed(machine, goal);
 }
 
@@ -258,15 +250,11 @@ void run_number_atoms(Impl& machine, const Goal& goal, bool codes) {
     }
     if (reject_number_items(machine, goal, walked, codes)) return;
   }
-  if (number_var) {
-    bind_parsed(machine, goal, walked, codes);
-    return;
-  }
   if (machine.heap.unbound(list) || walked.shape == ListShape::Partial || has_var_item(machine, walked)) {
     bind_spelling(machine, goal, number, codes);
     return;
   }
-  bind_ground_number(machine, goal, walked, codes);
+  bind_parsed(machine, goal, number, join_items(machine, walked, codes));
 }
 
 void run_atom_number(Impl& machine, const Goal& goal) {
@@ -292,13 +280,7 @@ void run_atom_number(Impl& machine, const Goal& goal) {
     else succeed(machine, goal);
     return;
   }
-  const Parsed parsed = parse_number(machine, machine.atoms.name(atom_id(atom)));
-  if (!parsed.number) {
-    syntax_at(machine, goal, parsed.reason);
-    return;
-  }
-  if (!do_unify(machine, number, *parsed.number)) machine.failed = true;
-  else succeed(machine, goal);
+  bind_parsed(machine, goal, number, machine.atoms.name(atom_id(atom)));
 }
 
 }  // namespace

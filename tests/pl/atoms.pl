@@ -234,3 +234,8 @@ test(m34_left_mismatch, atom_concat(b, _, abc), fail).
 test(m34_right_mismatch, atom_concat(_, b, abc), fail).
 test(m34_both_mismatch, atom_concat(a, b, abc), fail).
 test(m34_empty_parts, (atom_concat('', X, abc), atom_concat(Y, '', abc), X == abc, Y == abc), true).
+% CR-19。変換の照合でも出力時の綴りは受け付ける。通常の単一化の規則は変わらない。
+test(nan_atom_match, atom_number('1.5NaN', 1.5NaN), true).
+test(nan_chars_match, number_chars(1.5NaN, ['1','.','5','N',a,'N']), true).
+test(nan_codes_match, number_codes(1.5NaN, [49,46,53,78,97,78]), true).
+test(nan_atom_other_spelling, atom_number('1.6NaN', 1.5NaN), fail).

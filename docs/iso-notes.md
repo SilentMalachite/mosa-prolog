@@ -27,7 +27,7 @@ Current interpretation decisions and intentional extensions relative to ISO/IEC 
 ## 2. Terms, ordering, cycles, and limits (Ch. 7.1–7.3)
 
 - **7.1 Nesting & resource limits**: Term reader, writer, loader, unification, `findall`/`bagof`/`setof`, and `mosac` use iterative explicit stacks (supporting deep terms within a 1 MiB stack). Nested file loads are capped at 64 open files (`load_too_deep`). Clauses exceeding `mosac` codegen thresholds fall back to IR. The atom table is not garbage-collected.
-- **7.2.2 `-0.0` and `NaN` as terms**: `-0.0` and `0.0` are distinct terms (`-0.0 \== 0.0`, fail to unify, `-0.0 @< 0.0`), though `-0.0 =:= 0.0`. `NaN` does not unify with itself, while `==` and `compare/3` treat all `NaN` values as equal.
+- **7.2.2 `-0.0` and `NaN` as terms**: `-0.0` and `0.0` are distinct terms (`-0.0 \== 0.0`, fail to unify, `-0.0 @< 0.0`), though `-0.0 =:= 0.0`. `NaN` does not unify with itself, while `==` and `compare/3` treat all `NaN` values as equal. When both arguments are supplied, `atom_number/2`, `number_chars/2` and `number_codes/2` match a NaN against its printed spelling `1.5NaN` (CR-19, decision A).
 - **7.3.3 Cyclic goals and expressions**:
   - Runtime goals with cyclic control structures (`,`, `;`, `->`, `*->`, `catch/3`, `\+`, `once/1`, `call/1..8`, `M:G`, same-arg `if/3`, `phrase/2,3` bodies), cyclic `M:` chains, and cyclic `^` chains raise `resource_error(cyclic_term)` before running (leaf-only cycles detected up to period 32). Goals with cyclic data arguments (e.g. `call(p(X))`) run normally.
   - `asserta/1` and `assertz/1` cut cyclic bodies by replacing back-edges with fresh `call(_)` goals.
