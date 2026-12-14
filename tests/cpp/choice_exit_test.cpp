@@ -114,10 +114,9 @@ void reserve_then_throw_proc(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uin
   (void)mosa::rt::alloc(m, k_small);
 }
 
-bool run_nested_with_output_to(mosa::Machine::Impl& impl, mosa::Cell out_var, mosa::Cell inner) {
-  const mosa::Cell sink = impl.heap.structure(impl.atoms.intern("atom"), std::array<mosa::Cell, 1>{out_var});
-  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("with_output_to"), impl.user_module, impl.stack.size(),
-                                         mosa::kNoFrame, std::array<mosa::Cell, 2>{sink, inner});
+bool run_nested_portray(mosa::Machine::Impl& impl, mosa::Cell inner) {
+  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("print"), impl.user_module, impl.stack.size(),
+                                         mosa::kNoFrame, std::array<mosa::Cell, 1>{inner});
   const mosa::Goal goal = mosa::read_goal(impl, at);
   try {
     (void)mosa::run_builtin(impl, goal);
@@ -129,12 +128,13 @@ bool run_nested_with_output_to(mosa::Machine::Impl& impl, mosa::Cell out_var, mo
 
 }  // namespace
 
-// run_goal（with_output_to / portray）の run_loop 経路で ResourceLimit が送出されたとき、Barrier 以上の枠・
+// run_goal は portray/1 だけが使う。その中の with_output_to/2 で ResourceLimit が送出されたとき、Barrier 以上の枠・
 // 外側の disarm 済み Catch・ヒープ・トレイル・extras・例外フラグ群がすべて復元されること。
 void check_run_goal_unwinds_run_loop_limit() {
   auto machine = mosa::Machine::create(k_small);
   constexpr std::string_view kProg =
       "grow(L) :- (true -> grow([1,2,3,4,5,6,7,8|L]), true ; fail).\n"
+      "portray(loop_exhaust(V)) :- with_output_to(atom(_), loop_exhaust(V)).\n"
       "loop_exhaust(V) :- V = bound_inside, catch(throw(inner_ball), _, true), grow([]).\n";
   mosa_test::check(machine->load_program(kProg).ok, "unwind(run_loop): load");
   auto& impl = mosa::engine_impl(*machine);
@@ -148,12 +148,10 @@ void check_run_goal_unwinds_run_loop_limit() {
   outer.trail_mark = impl.trail.slots.size();
   mosa::push_frame(impl, std::move(outer));
 
-  const mosa::Cell out_var = impl.heap.fresh_ref();
   const mosa::Cell inner =
       impl.heap.structure(impl.atoms.intern("loop_exhaust"), std::array<mosa::Cell, 1>{outer_var});
-  const mosa::Cell sink = impl.heap.structure(impl.atoms.intern("atom"), std::array<mosa::Cell, 1>{out_var});
-  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("with_output_to"), impl.user_module, impl.stack.size(),
-                                         mosa::kNoFrame, std::array<mosa::Cell, 2>{sink, inner});
+  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("print"), impl.user_module, impl.stack.size(),
+                                         mosa::kNoFrame, std::array<mosa::Cell, 1>{inner});
   const mosa::Goal goal = mosa::read_goal(impl, at);
 
   const std::size_t stack_before = impl.stack.size();
@@ -175,6 +173,8 @@ void check_run_goal_unwinds_run_loop_limit() {
   mosa_test::check(caught, "unwind(run_loop): ResourceLimit thrown");
   mosa_test::check(impl.stack.size() == stack_before, "unwind(run_loop): nested Barrier and choice frames popped");
   mosa_test::check(impl.stack[0].armed, "unwind(run_loop): disarmed outer Catch re-armed");
+  mosa_test::check(impl.current_out == 1 && impl.streams.size() == 5 && impl.streams[3].closed && impl.streams[4].closed,
+                   "unwind(run_loop): capture and portray streams closed in order");
   mosa_test::check(impl.heap.size() == heap_before, "unwind(run_loop): heap truncated to mark");
   mosa_test::check(impl.trail.slots.size() == trail_before && impl.heap.unbound(impl.heap.deref(outer_var)),
                    "unwind(run_loop): trail unwound and outer variable unbound");
@@ -188,6 +188,7 @@ void check_run_goal_unwinds_close_cleanups_limit() {
   auto machine = mosa::Machine::create(k_small);
   constexpr std::string_view kProg =
       "grow(L) :- (true -> grow([1,2,3,4,5,6,7,8|L]) ; fail).\n"
+      "portray(cleanup_exhaust(V)) :- cleanup_exhaust(V).\n"
       "cleanup_exhaust(V) :- V = bound_inside, setup_call_cleanup(true, (X = 1 ; X = 2), grow([])), nonvar(X).\n";
   mosa_test::check(machine->load_program(kProg).ok, "unwind(close_cleanups): load");
   auto& impl = mosa::engine_impl(*machine);
@@ -201,12 +202,10 @@ void check_run_goal_unwinds_close_cleanups_limit() {
   outer.trail_mark = impl.trail.slots.size();
   mosa::push_frame(impl, std::move(outer));
 
-  const mosa::Cell out_var = impl.heap.fresh_ref();
   const mosa::Cell inner =
       impl.heap.structure(impl.atoms.intern("cleanup_exhaust"), std::array<mosa::Cell, 1>{outer_var});
-  const mosa::Cell sink = impl.heap.structure(impl.atoms.intern("atom"), std::array<mosa::Cell, 1>{out_var});
-  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("with_output_to"), impl.user_module, impl.stack.size(),
-                                         mosa::kNoFrame, std::array<mosa::Cell, 2>{sink, inner});
+  const auto at = mosa::write_goal_frame(impl, impl.atoms.intern("print"), impl.user_module, impl.stack.size(),
+                                         mosa::kNoFrame, std::array<mosa::Cell, 1>{inner});
   const mosa::Goal goal = mosa::read_goal(impl, at);
   const std::size_t stack_before = impl.stack.size();
   const std::size_t heap_before = impl.heap.size();
@@ -230,6 +229,7 @@ void check_run_goal_unwinds_close_cleanups_limit() {
 // pending_cleanups 蓄積中かつ kRegFrame 予約直後に ResourceLimit が送出された場合も両方とも解除すること。
 void check_run_goal_unwinds_pending_and_native_limit() {
   constexpr std::string_view kNatSrc =
+      "portray(nat_res_entry) :- nat_res_entry.\n"
       "nat_res_throw.\n"
       "nat_res_entry :- setup_call_cleanup(true, ((true ; true), nat_res_throw), true).\n";
   auto nat_machine = mosa::Machine::create(k_small);
@@ -241,9 +241,7 @@ void check_run_goal_unwinds_pending_and_native_limit() {
   const std::array<mosa::rt::NativeCallee, 1> calls{mosa::rt::NativeCallee{"user", "nat_res_throw", 0}};
   mosa_test::check(mosa::rt::install_unit(*nat_machine, mosa::rt::NativeUnit{"nat_res", "", &kUnwindNativeTag, entries, {}, calls}),
                    "unwind(native): install");
-  const mosa::Cell nat_out = nat_impl.heap.fresh_ref();
-  const bool nat_caught =
-      run_nested_with_output_to(nat_impl, nat_out, nat_impl.heap.atom(nat_impl.atoms.intern("nat_res_entry")));
+  const bool nat_caught = run_nested_portray(nat_impl, nat_impl.heap.atom(nat_impl.atoms.intern("nat_res_entry")));
   mosa_test::check(nat_caught, "unwind(native): ResourceLimit thrown after cut_to and kRegFrame reservation");
   mosa_test::check(nat_impl.pending_cleanups.empty(), "unwind(native): pending_cleanups trimmed to floor");
   mosa_test::check(!nat_impl.native_reg_active && nat_impl.native_next == nullptr && nat_impl.ip != mosa::rt::kRegFrame,

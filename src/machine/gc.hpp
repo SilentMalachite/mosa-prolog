@@ -8,7 +8,7 @@
 //   Impl::native_args[0..native_arity) と Impl::native_cont は native_reg_active が真のときだけルートにする（ADR 0031）。
 //   native_arity 以上の古いスロットは辿らず、Marker::frame は kNoFrame と kRegFrame 番兵をスキップする。
 //   Impl::ball は exception が真のときだけルートにする。偽のときは collect_garbage が Cell{} に戻す。入れ子の
-//     run_loop（with_output_to など）が捕まった例外の後に残す古い番地は、切り詰めの後で別の語（枠など）を
+//     run_loop（portray など）が捕まった例外の後に残す古い番地は、切り詰めの後で別の語（枠など）を
 //     指しうる。それを項として辿ると、枠の語に違う種類が付いて枠を辿り損ねる。安全点では exception は常に偽で、
 //     ball を読むのは exception が真のとき（run_loop・errors.cpp）だけなので、消しても意味は変わらない。
 //   Entry（GcVisitor::entry）: collect（収集の状態。solutions.cpp の Collecting::visit が goal の枠、templ・witnesses・
@@ -18,6 +18,7 @@
 //     添字で、ヒープではないので触らない。
 //     candidates は節の番号（Clause::id、ADR 0015）か生成関数の状態（native_control.cpp の push_branch は語 1 の下位
 //     32 ビットの状態）で、ヒープの添字ではない。cursor も節の番号、generation はデータベースの世代で、触らない。
+//     Capture の next と cursor は流れの番号で、束縛先のセルは pattern、継続は CaptureExit の cont にある。
 //   Extra（extras）はルートではない。制御枠の語 1 から届いたものだけが生き、その env（セル）と cont（枠）を辿る。
 //   env は Entry と Extra が共有するので、どちらからも GcVisitor::env を通して 1 度だけ辿る（ADR 0011 の改訂 3）。
 //   Trail::slots は弱い参照。印の付いた語を指す項目だけを残す。
@@ -31,7 +32,6 @@
 //   load.cpp の load_source（heap_base・inits）、load_use.cpp の apply_use（arg）、consult.cpp の run_consult（goal）。
 //   write_portray.cpp の run_goal（Snap）と apply_portray（writer の
 //     積んだ仕事・名前・番地の表。WriteHeld 経由、ADR 0011）、write_pred.cpp の run_out（goal）。
-//   write_capture.cpp の run_with（goal・sink.slot）。
 //   lgt_copy.cpp の copied_stop は何も持たない（コメント参照）。
 
 #include "mosa/cell.hpp"

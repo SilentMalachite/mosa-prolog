@@ -84,6 +84,8 @@ enum class Pick {
   Native,
   // 動いている findall・bagof・setof（ADR 0013）。ここへ戻ればゴールの解は尽きたので、答えを束ねる。
   Collect,
+  // with_output_to/2 の間の出力先。next は元の流れ、cursor は差し替え先、pattern は捕獲結果の束縛先。
+  Capture,
   // setup_call_cleanup/3 の後始末（ADR 0016）。pattern が Cleanup、module がその文脈。解ではない。
   CallCleanup,
   // デバッガの箱の番兵（ADR 0028）。redo_goal が元のゴール枠、next が箱の番号、armed が「まだ抜けていない」。水位は
@@ -111,6 +113,8 @@ struct CatchRecord {
   std::size_t index = 0;
   std::uint64_t id = 0;
 };
+
+enum class SinkKind : std::uint8_t { Stream, Atom, Codes };
 
 struct Entry {
   Pick pick = Pick::Clauses;
@@ -156,6 +160,7 @@ struct Entry {
   // 節ではない組込のやり直し。1 は atom_concat、2 は sub_atom、3 は旗、4 は current_op、
   // 5 は current_char_conversion、6 は length。
   std::uint8_t gen_kind = 0;
+  SinkKind sink_kind = SinkKind::Stream;
   // Pick::Native のやり直しで呼ぶ生成関数・その単位と、2 本の静的候補列（節の順で遅延マージする、ADR 0009 改訂）。
   rt::NativeProc native = nullptr;
   const rt::UnitState* native_unit = nullptr;
@@ -173,7 +178,9 @@ struct Entry {
 
 // Native は extras に載せない。語 1 の第 63 ビットが立った制御枠で、ヒープに関数と節の変数を持つ（ADR 0009）。
 // DebugExit はデバッガの箱の出口（ADR 0028）。trim_to が番兵の添字、soft_id が箱の番号、cont が元の継続。
-enum class Ctrl { Interpret, Commit, SoftCommit, NegDone, OnceDone, CatchExit, Native, Collect, CleanupExit, DebugExit };
+enum class Ctrl {
+  Interpret, Commit, SoftCommit, NegDone, OnceDone, CatchExit, Native, Collect, CaptureExit, CleanupExit, DebugExit
+};
 
 struct Extra {
   Ctrl ctrl = Ctrl::Interpret;

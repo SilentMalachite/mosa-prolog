@@ -83,6 +83,10 @@ void step_control(Impl& machine) {
     collect_step(machine, trim_to);
     return;
   }
+  if (ctrl == Ctrl::CaptureExit) {
+    finish_capture(machine, trim_to, cont);
+    return;
+  }
   if (ctrl == Ctrl::CleanupExit) {
     exit_cleanup(machine, trim_to, cont);
     return;
@@ -366,7 +370,7 @@ void launch(Impl& machine, GoalRef goal, std::uint64_t cont, std::size_t cut, co
   }
 }
 
-Stop run_loop(Impl& machine) {
+Stop run_loop(Impl& machine) try {
   while (true) {
     assert(machine.native_reg_active == (machine.ip == rt::kRegFrame));
     // 2 つの印は隣り合う。止まらない歩みでは、どちらも偽と見るだけで済ませる。
@@ -377,6 +381,7 @@ Stop run_loop(Impl& machine) {
       // abort（ADR 0028）は問い合わせを止めるだけで、プロセスは続く。止める前にこの実行の後始末を動かす（改訂、持ち主の
       // 決定 A）。書き出しは halt だけにする。後始末の中の halt はプロセスを終えるので、下の halt の道へ進む。
       if (!machine.halt_now) run_abort_cleanups(machine);
+      unwind_captures(machine);
       if (!machine.halt_now) return Stop{StopKind::Abort, 0, {}, {}, false};
       // 埋め込みでは halt の後も Machine が生きるので、終わりを待たずにここで書き出す（レビュー M5）。
       flush_open_files(machine);
@@ -406,6 +411,10 @@ Stop run_loop(Impl& machine) {
     }
     step(machine);
   }
+} catch (...) {
+  // ヒープ上限での停止は Prolog の例外を経由しない。呼び手がスタックを捨てる前に出力先を戻す。
+  unwind_captures(machine);
+  throw;
 }
 
 Machine::Machine(std::size_t heap_limit) : impl_(std::make_unique<Impl>(heap_limit)) {

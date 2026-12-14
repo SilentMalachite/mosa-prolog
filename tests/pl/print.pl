@@ -1,4 +1,10 @@
 test(print_bare, (with_output_to(atom(A), print(foo)), with_output_to(atom(B), write(foo)), A == B), true).
+% R03。portray/1 の下書き、内側の流れ、外側の捕獲の順に元の出力先へ戻す。
+test(capture_portray_throw, (
+  assertz((portray(r03) :- throw(e))),
+  with_output_to(atom(A), catch(with_output_to(user_error, print(r03)), e, write(caught))),
+  retractall(portray(_)), A == caught
+), true).
 test(print_portray_foo, (
   assertz((portray(A) :- atom(A), write(A), write(A))),
   assertz((portray(F) :- float(F), I is truncate(F), write(I))),

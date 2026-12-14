@@ -244,7 +244,7 @@ Stop close_cleanups(Impl& machine, std::size_t floor) {
 }
 
 // abort が後始末を動かすのは 2026-11-18 の持ち主の決定 A、例外のときと同じ束縛で動かすのは同じ日の決定 B、ほかは
-// 既定 A（open-items）。床は入れ子の run_loop（portray、with_output_to/2）の Barrier の上で、その下は外の run_loop が
+// 既定 A（open-items）。床は入れ子の run_loop（portray）の Barrier の上で、その下は外の run_loop が
 // 自分で動かすので内側が先になる。後始末はポートを出さない。打った a の後でまた止まらないためである。その失敗と誤りは
 // 捨て、abort を続ける。後始末の中の halt はプロセスを終えるので、残りを動かさずに halt の道へ返す。
 void run_abort_cleanups(Impl& machine) {

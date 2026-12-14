@@ -70,6 +70,12 @@ test(capture_restores, (with_output_to(atom(_), write(a)), current_output(user_o
 test(capture_fail_restores, (with_output_to(atom(_), fail) ; current_output(user_output)), true).
 test(capture_throw_restores, catch(with_output_to(atom(_), throw(x)), x, current_output(user_output)), true).
 test(capture_once, (with_output_to(atom(A), (write(a) ; write(b))), A == a), true).
+% R03。最初の解で切られる後始末は元の出力先に戻す前に動く。例外の回復は戻した後で動く。
+test(capture_cleanup, (with_output_to(atom(A),
+  setup_call_cleanup(true, (write(a) ; write(b)), (garbage_collect, write(c)))), A == ac), true).
+test(capture_cleanup_throw, (with_output_to(atom(A),
+  catch(with_output_to(codes(C), setup_call_cleanup(true, (true ; true), throw(e))), e, write(caught))),
+  A == caught, var(C)), true).
 test(capture_keeps_bind, (with_output_to(atom(A), (X = a, write(X))), X == a, A == a), true).
 test(capture_fail_unbinds, ((with_output_to(atom(_), (X = a, fail)) ; true), var(X)), true).
 test(capture_inner_set, (with_output_to(atom(A), (write(a), set_output(user_error))), current_output(user_output), A == a), true).

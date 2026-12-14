@@ -202,6 +202,11 @@ void run_stream_property(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_read(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_write(Impl& machine, const Goal& goal);
 [[nodiscard]] bool builtin_with_output_to(Impl& machine, const Goal& goal);
+// 最初の解で選択点を切り、後始末を済ませてから出力を束縛する。
+void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont);
+// 失敗・例外を含めて、出力を差し替えた順と逆順に戻す。
+void restore_capture(Impl& machine, const Entry& entry) noexcept;
+void unwind_captures(Impl& machine) noexcept;
 [[nodiscard]] bool builtin_term_to_atom(Impl& machine, const Goal& goal);
 [[nodiscard]] bool run_operators(Impl& machine, const Goal& goal);
 [[nodiscard]] bool redo_current_op(Impl& machine);

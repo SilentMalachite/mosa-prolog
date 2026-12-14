@@ -25,6 +25,10 @@ bw(N, W) :- M is N - 1, bagof(x, bw(M, W), [x]).
 th(0) :- throw(bottom).
 th(N) :- M is N - 1, findall(x, th(M), _).
 
+% R03。出力の差し替えだけの再帰でも C++ のスタックが尽きていた。
+capture(0) :- !.
+capture(N) :- M is N - 1, with_output_to(user_output, capture(M)).
+
 d(0, z) :- !.
 d(N, s(L)) :- M is N - 1, findall(X, d(M, X), [L]).
 
@@ -47,4 +51,5 @@ main :-
     show(setof, so(D)),
     show(bagof_witness, (bw(D, W), W == w)),
     show(throw_bottom, catch(th(D), bottom, true)),
+    show(capture, capture(10000)),
     show(review_repro, (d(3000, T), sdepth(T, 3000))).

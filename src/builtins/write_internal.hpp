@@ -1,8 +1,5 @@
 #pragma once
-// write_pred.cpp、write_capture.cpp、write_portray.cpp が分け合う内部の宣言。with_output_to/2 を別のファイルへ出した
-// （800 行の上限と、フェーズ 14 の追加のため）ので、portray/1 の道（run_goal、OutputScope）と流れの検査を両方から
-// 使えるようにする。portray/1 の道と run_goal の本体は write_portray.cpp、ほかの本体は write_pred.cpp にある。
-// 移しただけで、振る舞いは変えない。
+// write_pred.cpp、write_capture.cpp、write_portray.cpp が分け合う流れの検査と portray/1 の掛け金。
 
 #include "../machine/internal.hpp"
 
@@ -15,7 +12,6 @@
 
 namespace mosa::write_internal {
 
-enum class SinkKind { Atom, Codes, Stream };
 enum class Ran { Ok, Fail, Threw, Halted };
 
 struct Sink {
@@ -24,37 +20,24 @@ struct Sink {
   Cell slot{};
 };
 
-// 現在出力をその間だけ差し替える。ヒープの上限は C++ の例外（ResourceLimit）で run_goal を越えて抜けるので、
-// 戻すのを後ろに書くと飛ばされる（レビュー H6）。owns なら捕獲用のメモリも閉じる。呼ぶ前の流れが中で閉じられたら、
-// close/1 と同じく user_output へ戻す（8.11.6.1）。
+// 呼ぶ前の流れが中で閉じられたら、close/1 と同じく user_output へ戻す（8.11.6.1）。
+inline void restore_output(Impl& machine, std::size_t saved) noexcept {
+  machine.current_out = machine.streams[saved].closed ? 1 : saved;
+}
+
+// portray/1 の入れ子の実行はヒープの上限で C++ の例外を投げうる（レビュー H6）。
 class OutputScope {
  public:
-  OutputScope(Impl& machine, std::size_t index, bool owns)
-      : machine_(machine), saved_(machine.current_out), index_(index), owns_(owns) {
+  OutputScope(Impl& machine, std::size_t index) : machine_(machine), saved_(machine.current_out) {
     machine.current_out = index;
   }
   OutputScope(const OutputScope&) = delete;
   OutputScope& operator=(const OutputScope&) = delete;
-  ~OutputScope() {
-    restore();
-    if (!owns_) return;
-    // 束縛の後か例外で抜けるときに来る。閉じたスロットは再利用しないので、捕獲した中身をここで手放す。
-    machine_.streams[index_].closed = true;
-    std::string{}.swap(machine_.streams[index_].bytes);
-  }
-
-  void restore() {
-    if (restored_) return;
-    restored_ = true;
-    machine_.current_out = machine_.streams[saved_].closed ? 1 : saved_;
-  }
+  ~OutputScope() { restore_output(machine_, saved_); }
 
  private:
   Impl& machine_;
   std::size_t saved_;
-  std::size_t index_;
-  bool owns_;
-  bool restored_ = false;
 };
 
 bool raise_inst(Impl& machine, const Goal& goal);
@@ -64,9 +47,7 @@ bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culp
 bool reject_output(Impl& machine, const Goal& goal, const Stream& stream, Cell culprit);
 bool compound_named(const Impl& machine, Cell cell, std::string_view& name, Cell& arg);
 std::size_t push_memory(Impl& machine);
-// 成功したゴールの束縛を残すか。with_output_to/2 は残し、portray/1 は字面を取った後に戻す（print/1 は @term）。
-enum class Bindings : std::uint8_t { Keep, Undo };
-Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_t module, Bindings bindings);
+Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::size_t scratch);
 // 流れの番号へ書き、位置と字数を進める。標準の流れは OS にも出す（write_pred.cpp の emit_text）。
 void emit_to_stream(Impl& machine, std::size_t index, std::string_view text);
 

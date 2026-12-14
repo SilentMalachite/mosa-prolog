@@ -3,7 +3,7 @@
 // 複合項の引数は再び print する。portray/1 は組込にしない。write は portray を見ない。
 // portray/1 の中の halt では、それまでの字面（portray が現在出力へ書いた分を含む）を書いてから止まる（レビュー L14）。
 // 例外では、その print の分を何も書かない。
-// with_output_to/2 は write_capture.cpp にある（portray/1 の道と run_goal、OutputScope を分け合う）。portray/1 の道と
+// with_output_to/2 は write_capture.cpp にある。portray/1 の道と
 // run_goal の本体は write_portray.cpp（800 行の上限で分けた）。
 // write_term(+stream_or_alias, @term, +write_options_list)
 // write_term(@term, +write_options_list) は現在の出力。

@@ -310,7 +310,8 @@ bool backtrack(Impl& machine) {
       if (backtrack_box(machine)) return true;
       continue;
     }
-    if (pick == Pick::Catch || pick == Pick::Cleanup || pick == Pick::Once) {
+    if (pick == Pick::Catch || pick == Pick::Cleanup || pick == Pick::Once || pick == Pick::Capture) {
+      if (pick == Pick::Capture) restore_capture(machine, top);
       machine.stack.pop_back();
       continue;
     }

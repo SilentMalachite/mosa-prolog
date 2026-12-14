@@ -1,7 +1,7 @@
 // print/1,2 の portray/1 の道（規格 8.14 の外の print/1。write_pred.cpp の頭の注釈）と、入れ子の実行 run_goal。
 // portray/1 は user から呼び、その束縛は字面を取った後に戻す（レビュー H-24、H-25）。halt と例外の扱いは
 // write_pred.cpp の頭の注釈のとおり。引数の検査と誤り（existence_error(stream) を含む）は write_pred.cpp の
-// run_out と emit_written が受け持ち、ここは誤りを投げない。run_goal は with_output_to/2（write_capture.cpp）も使う。
+// run_out と emit_written が受け持ち、ここは誤りを投げない。
 // write_pred.cpp から分けた（800 行の上限のため）。run_goal は Barrier より下の枠を保持し、disarm した Catch の
 // armed とログのみ戻す（レビュー AB3-I01）。
 // テスト: tests/pl/print.pl, tests/pl/print_module.pl, tests/cpp/portray_halt_test.cpp, tests/pl/write.pl,
@@ -207,7 +207,6 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
   }
   const StreamSpot spot = spot_of(machine.streams[hook->scratch]);
   // write/1 は現在出力へ書く。親の字面へ挟むため、成功と halt の分だけメモリから戻す。scratch は hook が閉じる。
-  OutputScope scope(machine, hook->scratch, false);
   // portray/1 は user の述語を探して呼ぶ（portray_ready）。入れ子の GC は書きかけの項を動かすので、writer が
   // 積んだ仕事と表を見せる（ADR 0011）。
   const RootScope roots(machine, [&held](GcVisitor& visitor) {
@@ -217,8 +216,7 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
   // print/1 は何も束縛しない（@term）ので、portray/1 の束縛は字面を取った後に戻す（レビュー 2026-11-20 の H-25）。
   // 残すと、portray/1 に合った束縛済みの項の中の変数まで呼び手の側で束縛された。
   const Ran ran = run_goal(machine, make_run_goal(machine.heap, portray_call(hook->name)),
-                           make_env(machine.heap, {term}), machine.user_module, Bindings::Undo);
-  scope.restore();
+                           make_env(machine.heap, {term}), hook->scratch);
   // 下書きを閉じたら、print を止める。続けると次の portray の write/1 が閉じた流れを名指し、閉じた後の書き出しが
   // print の字面より先に出た（レビュー M-31）。閉じた流れの中身は読まない。例外と halt は今までどおり止める。
   if (machine.streams[hook->scratch].closed) {
@@ -246,7 +244,7 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
 }
 
 
-Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_t module, Bindings bindings) {
+Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::size_t scratch) {
   Snap saved = take_snap(machine);
   const RootScope roots(machine, [&saved](GcVisitor& visitor) { visit_snap(visitor, saved); });
   GoalStackGuard stack_guard(machine, saved);
@@ -260,12 +258,17 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_
   machine.failed = false;
   machine.exception = false;
   machine.eval_abort = false;
-  launch(machine, goal, kNoFrame, machine.stack.size(), env, module);
-  Stop stop = run_loop(machine);
-  // portray は 1 回だけ解く。床の上に残った選択点を捨てる前に切り、setup_call_cleanup/3 の後始末を動かす（ADR 0016）。
-  if (stop.kind == StopKind::Success) {
-    Stop closed = close_cleanups(machine, saved.stack_floor + 1);
-    if (closed.kind != StopKind::Success) stop = std::move(closed);
+  Stop stop;
+  {
+    // 外の with_output_to/2 が例外を受けて流れを戻す前に、内側の下書きから戻す。
+    const OutputScope scope(machine, scratch);
+    launch(machine, goal, kNoFrame, machine.stack.size(), env, machine.user_module);
+    stop = run_loop(machine);
+    // portray は 1 回だけ解く。残った選択点を切り、setup_call_cleanup/3 の後始末を動かす（ADR 0016）。
+    if (stop.kind == StopKind::Success) {
+      Stop closed = close_cleanups(machine, saved.stack_floor + 1);
+      if (closed.kind != StopKind::Success) stop = std::move(closed);
+    }
   }
   stack_guard.finish();
   if (stop.kind == StopKind::Exception) {
@@ -291,7 +294,7 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::uint32_
     return Ran::Fail;
   }
   // 床まで失敗で戻ったときと同じ戻し方をする。印は入れ子の GC が saved ごと直してある（visit_snap）。
-  if (bindings == Bindings::Undo) restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
+  restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
   machine.failed = false;
   machine.exception = false;
   machine.eval_abort = false;

@@ -5,8 +5,7 @@
 //   domain_error(stream_or_alias), existence_error(stream),
 //   permission_error(output, stream), permission_error(output, binary_stream)
 // テスト: tests/pl/write.pl, tests/pl/control.pl, tests/pl/close.pl, tests/cpp/output_stop_test.cpp, tests/cpp/gc_test.cpp,
-//   tests/cpp/file_flush_test.cpp
-// write_pred.cpp から分けた（ファイルの行数の上限のため）。移しただけで、振る舞いは変えない。
+//   tests/cpp/file_flush_test.cpp, tests/stack/deep_collect.pl
 
 #include "write_internal.hpp"
 
@@ -26,11 +25,11 @@ bool callable_cell(const Impl& machine, Cell cell) {
   return cell.tag() == Tag::Atom || cell.tag() == Tag::Str || cell.tag() == Tag::Lis;
 }
 
-bool reject_goal(Impl& machine, const Goal& goal, Cell cell) {
+bool reject_goal(Impl& machine, const Goal& goal, Cell cell, Compiled& compiled) {
   cell = machine.heap.deref(cell);
   if (machine.heap.unbound(cell)) return raise_inst(machine, goal);
   if (!callable_cell(machine, cell)) return raise_type(machine, goal, "callable", cell);
-  const Compiled compiled = compile_goal(machine.heap, cell);
+  compiled = compile_goal(machine.heap, cell);
   if (!body_callable(*compiled.term)) return raise_type(machine, goal, "callable", cell);
   return raise_cyclic_goal(machine, compiled, goal.name, goal.arity);
 }
@@ -66,10 +65,10 @@ int prepare_capture(Impl& machine, const Goal& goal, Cell cell, Sink& sink) {
   return 2;
 }
 
-bool prepare_with(Impl& machine, const Goal& goal, Sink& sink) {
+bool prepare_with(Impl& machine, const Goal& goal, Sink& sink, Compiled& compiled) {
   const Cell sink_cell = machine.heap.deref(goal.arg(machine, 0));
   if (machine.heap.unbound(sink_cell)) return raise_inst(machine, goal);
-  if (reject_goal(machine, goal, goal.arg(machine, 1))) return true;
+  if (reject_goal(machine, goal, goal.arg(machine, 1), compiled)) return true;
   const int captured = prepare_capture(machine, goal, sink_cell, sink);
   if (captured == 1) return true;
   if (captured == 2) return false;
@@ -79,56 +78,73 @@ bool prepare_with(Impl& machine, const Goal& goal, Sink& sink) {
          reject_output(machine, goal, machine.streams[sink.index], culprit);
 }
 
-void bind_capture(Impl& machine, const Goal& goal, const Sink& sink, std::size_t index) {
-  const std::string& bytes = machine.streams[index].bytes;
-  Cell value = machine.heap.atom(machine.atoms.intern(bytes));
-  if (sink.kind == SinkKind::Codes) {
-    const CodeText codes = decode_codes(bytes);
-    std::vector<Cell> items;
-    items.reserve(codes.codes.size());
-    for (const char32_t code : codes.codes) items.push_back(machine.heap.integer(static_cast<std::int64_t>(code)));
-    value = list_from_cells(machine, items);
-  }
-  if (!do_unify(machine, sink.slot, value)) {
-    machine.failed = true;
-    return;
-  }
-  machine.ip = goal.cont;
-}
-
-void finish_with(Impl& machine, const Goal& goal, const Sink& sink, std::size_t index, Ran ran) {
-  if (ran == Ran::Ok) {
-    if (sink.kind == SinkKind::Stream) machine.ip = goal.cont;
-    else bind_capture(machine, goal, sink, index);
-  }
-}
-
-void run_with(Impl& machine, const Goal& call) {
-  Sink sink;
-  if (prepare_with(machine, call, sink)) return;
-  std::size_t index = sink.index;
-  if (sink.kind != SinkKind::Stream) index = push_memory(machine);
-  // 捕獲用のメモリは呼んだ側の流れではない。開いたまま残すと stream_property が拾い、その後も書き込める。
-  // scope が抜けるとき（束縛の後、または例外で）閉じ、スロットは再利用しない。
-  OutputScope scope(machine, index, sink.kind != SinkKind::Stream);
-  const Compiled compiled = compile_goal(machine.heap, machine.heap.deref(call.arg(machine, 1)));
-  // 入れ子の GC は枠とセルを動かす。run_goal の後は、登録した写し goal と sink.slot だけを使う。
-  Goal goal = call;
-  const RootScope roots(machine, [&goal, &sink](GcVisitor& visitor) {
-    visitor.frame(goal.at);
-    visitor.frame(goal.cont);
-    visitor.cell(sink.slot);
-  });
-  const Ran ran = run_goal(machine, compiled.term, compiled.env, goal.module, Bindings::Keep);
-  scope.restore();
-  finish_with(machine, goal, sink, index, ran);
+Cell captured_value(Impl& machine, const Entry& entry) {
+  const std::string& bytes = machine.streams[entry.cursor].bytes;
+  if (entry.sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
+  const CodeText codes = decode_codes(bytes);
+  std::vector<Cell> items;
+  items.reserve(codes.codes.size());
+  for (const char32_t code : codes.codes) items.push_back(machine.heap.integer(static_cast<std::int64_t>(code)));
+  return list_from_cells(machine, items);
 }
 
 }  // namespace
 
 bool builtin_with_output_to(Impl& machine, const Goal& goal) {
-  run_with(machine, goal);
+  Sink sink;
+  Compiled compiled;
+  if (prepare_with(machine, goal, sink, compiled)) return true;
+  // 収集（ADR 0013）と同じく、外側の catch を有効に保ったまま、呼び手のループで動かす。
+  // GC は Entry::pattern と Extra::cont を辿る。中のカットは Capture を外さない。
+  Entry entry;
+  entry.pick = Pick::Capture;
+  entry.next = machine.current_out;
+  entry.pattern = sink.slot;
+  entry.heap_mark = machine.heap.size();
+  entry.trail_mark = machine.trail.slots.size();
+  push_frame(machine, std::move(entry));
+  Extra done;
+  done.ctrl = Ctrl::CaptureExit;
+  done.trim_to = machine.stack.size() - 1;
+  done.cont = goal.cont;
+  const auto at = push_extra(machine, std::move(done));
+  // メモリを開けた後でだけその所有を記録する。確保の途中で停止したら元の流れに戻すだけでよい。
+  if (sink.kind != SinkKind::Stream) sink.index = push_memory(machine);
+  machine.stack.back().cursor = sink.index;
+  machine.stack.back().sink_kind = sink.kind;
+  machine.current_out = sink.index;
+  launch(machine, compiled.term, at, machine.stack.size(), compiled.env, goal.module);
   return true;
+}
+
+void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
+  // 最初の解で切った setup_call_cleanup/3 の書き出しも捕獲する。ip はこの枠のままにし、
+  // settle_cleanups が後始末をつないだら、済んでからここへ戻る（ADR 0016）。
+  trim_stack(machine, index + 1);
+  if (!machine.pending_cleanups.empty()) return;
+  const Entry& entry = machine.stack.back();
+  if (entry.sink_kind != SinkKind::Stream && !do_unify(machine, entry.pattern, captured_value(machine, entry))) {
+    machine.failed = true;
+  }
+  machine.ip = cont;
+  shrink_extras(machine, entry.extras_mark);
+  trim_stack(machine, index);
+}
+
+void restore_capture(Impl& machine, const Entry& entry) noexcept {
+  restore_output(machine, entry.next);
+  if (entry.sink_kind == SinkKind::Stream) return;
+  // ハンドルを持ち出せるのでスロットは再利用しない。中身だけを手放す。
+  Stream& stream = machine.streams[entry.cursor];
+  stream.closed = true;
+  std::string{}.swap(stream.bytes);
+}
+
+void unwind_captures(Impl& machine) noexcept {
+  // halt・abort・C++ の例外は通常の出口を通らない。portray/1 の下の出力先は外のループが戻す。
+  for (auto it = machine.stack.rbegin(); it != machine.stack.rend() && it->pick != Pick::Barrier; ++it) {
+    if (it->pick == Pick::Capture) restore_capture(machine, *it);
+  }
 }
 
 }  // namespace mosa
