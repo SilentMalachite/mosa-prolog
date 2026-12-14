@@ -148,9 +148,9 @@ if(NOT build_code EQUAL 0)
 endif()
 
 # 複数構成の生成器（Visual Studio）は構成名のディレクトリへ出す。
-set(exe "${out_dir}/build/${CONFIG}/${CASE}${EXE_SUFFIX}")
+set(exe "${out_dir}/build/bin/${CONFIG}/${CASE}${EXE_SUFFIX}")
 if(NOT EXISTS "${exe}")
-  set(exe "${out_dir}/build/${CASE}${EXE_SUFFIX}")
+  set(exe "${out_dir}/build/bin/${CASE}${EXE_SUFFIX}")
 endif()
 # 単独の実行ファイルは lib/ を探さない（計画 Task 10）。MOSA_LIB を外して、文面の表も同梱の単位から読ませる。
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=MOSA_LIB "${exe}"

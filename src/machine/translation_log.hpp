@@ -42,10 +42,11 @@ struct TranslationLog {
     std::optional<std::uint32_t> module{};
     std::vector<SourceLink> links{};
   };
-  // library(Name) で開いたファイルと、その探索の根。FileNote が開いたファイルを library と印を付けるのに使う。
+  // 記号リンクの実体と探索の根だけでは、親ファイルの無いゴールの library(Name) を引き直せない。
   struct LibraryOpen {
     std::string key;
     std::string root;
+    std::string name;
   };
   struct Site {
     PredKey pred;

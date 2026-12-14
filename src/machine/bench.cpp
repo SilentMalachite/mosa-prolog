@@ -194,7 +194,7 @@ int run_bench(const BenchArgs& args) {
       args.work.empty() ? self->parent_path() / "mosatest-bench" : path_from_utf8(args.work);
   if (!build_translated(args, work, sibling(*self, "mosac"))) return 1;
   const std::string exe_name = codegen::target_name(args.file) + utf8_from_path(self->extension());
-  const auto exe = built_exe(work / kOutDir / "build", path_from_utf8(exe_name));
+  const auto exe = built_exe(work / kOutDir / "build" / "bin", path_from_utf8(exe_name));
   if (!exe) {
     std::cerr << message("bench_not_found", {exe_name}) << '\n';
     return 1;

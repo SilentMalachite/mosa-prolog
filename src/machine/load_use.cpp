@@ -140,8 +140,8 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
     file = *found;
     if (machine.translation != nullptr) {
       if (!opening.empty()) note_source_link(machine, rt::SourceKind::Library, text, file);
-      machine.translation->library_opens.push_back(
-          TranslationLog::LibraryOpen{utf8_from_path(canonical_key(file)), utf8_from_path(library_root(file, text))});
+      machine.translation->library_opens.push_back(TranslationLog::LibraryOpen{
+          utf8_from_path(canonical_key(file)), utf8_from_path(library_root(file, text)), std::string{text}});
     }
     return std::nullopt;
   }

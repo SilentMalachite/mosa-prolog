@@ -94,7 +94,7 @@ std::string relative_or_same(const std::filesystem::path& file, const std::files
 // 埋め込みの鍵。翻訳した機械の絶対パスを実行ファイルに残さない（利用者名が漏れ、同じ原文から同じ物ができなくなる）。
 // プログラムのファイルは根のディレクトリ（common_root。主のファイルとプログラムのファイルの共通の祖先）からの相対、ライブラリのファイル（モジュールも include した物も）はそのライブラリの
 // 根からの相対を擬似ディレクトリ library/ の下に置く。下のディレクトリも残すので、ライブラリの中の素のパス 'sub/util' が
-// 実行時に library/sub/util.pl に解決して同じ鍵を引く。相対にできないパス（Windows の別のドライブなど）だけは絶対のまま残す。
+// 実行時に library/sub/util.pl に解決して同じ鍵を引く。
 // 根のディレクトリは、主のファイルとプログラムのファイルすべての共通の祖先にする。主のファイルのディレクトリからの
 // 相対だと '../x.pl' の鍵ができ、実行ファイルは鍵を今の作業場所から絶対にするので、浅い場所（/）から動かすと
 // ../x.pl と ../../x.pl が同じパスになり、違うファイルを読んだ（レビュー M-48）。すべてが主のディレクトリの下にある
@@ -122,16 +122,27 @@ std::vector<std::string> embed_keys(const TranslationLog& log) {
       keys.push_back(relative_or_same(path, root_dir));
       continue;
     }
-    const std::filesystem::path relative = path.lexically_relative(path_from_utf8(file.library_root));
-    keys.push_back(relative.empty() ? file.key : utf8_from_path(path_from_utf8("library") / relative));
+    auto relative = path.lexically_relative(path_from_utf8(file.library_root));
+    if (relative.empty() || *relative.begin() == "..") {
+      // 探索の根の外を指すリンクでも library/ から出ないよう、要求された名前を使う（CR-07）。
+      relative = path.filename();
+      for (const auto& open : log.library_opens) {
+        if (open.key != file.key) continue;
+        auto name = path_from_utf8(open.name).lexically_normal();
+        if (name.empty() || name.has_root_path() || *name.begin() == "..") continue;
+        if (name.extension() != ".pl") name += ".pl";
+        relative = std::move(name);
+        break;
+      }
+    }
+    keys.push_back(utf8_from_path(path_from_utf8("library") / relative));
   }
   return keys;
 }
 
-// 鍵 library/<名前>.pl の <名前>。鍵が library/ の下に無い（絶対のまま残した）ときだけ語幹で代える。
+// 鍵 library/<名前>.pl の <名前>。
 std::string library_name(std::string_view key) {
   std::filesystem::path relative = path_from_utf8(key).lexically_relative(path_from_utf8("library"));
-  if (relative.empty() || *relative.begin() == std::filesystem::path{".."}) relative = path_from_utf8(key).filename();
   relative.replace_extension();
   return utf8_from_path(relative);
 }
@@ -337,6 +348,7 @@ std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log) {
     if (file.module) file.module = program.atoms.intern(impl.atoms.name(*file.module));
     log.files.push_back(std::move(file));
   }
+  for (auto& open : catalog_log.library_opens) log.library_opens.push_back(std::move(open));
   return std::nullopt;
 }
 

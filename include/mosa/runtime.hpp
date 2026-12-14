@@ -340,6 +340,8 @@ void embed_link(Machine& machine, std::string_view parent, SourceKind kind, std:
 // プロセス一覧側へ所有コピーされる（UnitTag のみ呼び出し元の識別子番地を保持する）。原文だけなら IR のまま動く。
 void bundle_library(std::string_view name, std::string_view source);
 void bundle_library(std::string_view name, const NativeUnit& unit);
+// 記号リンクを経由した library(Name) も、実体と同じ原文・単位を一度だけ読む。
+void bundle_library_alias(std::string_view name, std::string_view target);
 [[nodiscard]] int finish(Machine& machine, bool loaded);  // 読めなければ診断を出して 1。main は Task 2 の終了コード
 // mosac build --interactive（計画 Task 14）。finish と同じ読み込みの後始末のあと、mosa と同じ REPL（run_prepared_session）
 // を標準入力から動かす。initialization(main, main) は動かさない。終了コードは halt/1 の値、なければ 0。

@@ -88,6 +88,15 @@ if(CASE STREQUAL "build_hello")
   if(NOT out STREQUAL "こんにちは\n")
     fail("run build.pl")
   endif()
+  if(PATH_KIND STREQUAL "cmake")
+    # CR-08。生成器のディレクトリと同じ名前でもリンクに成功する。
+    file(COPY_FILE "${SRC}/hello.pl" "${WORK}/CMakeFiles.pl")
+    mosac(run CMakeFiles.pl --verbose)
+    expect_compiled("CMakeFiles.pl")
+    if(NOT out STREQUAL "こんにちは\n")
+      fail("run CMakeFiles.pl")
+    endif()
+  endif()
 elseif(CASE STREQUAL "run_exit_code")
   # halt.pl は指示の halt(3) で読み込みを止める。mosac run は子の終了コードをそのまま返す。
   mosac(run "${SRC}/halt.pl")
@@ -246,6 +255,31 @@ elseif(CASE STREQUAL "module_names")
       fail("embedded module paths (${where})")
     endif()
   endforeach()
+  # CR-07。ゴールの別名と実体は初期化を共有する。探索の根の外を指す場合にもプログラムの鍵と区別する。
+  if(linked STREQUAL "0")
+    file(MAKE_DIRECTORY "${WORK}/lib" "${WORK}/real" "${WORK}/app/real")
+    file(WRITE "${WORK}/lib/helper.pl"
+      ":- module(helper,[value/1]).\n:- initialization(write(loaded)).\nvalue(ok).\n")
+    file(CREATE_LINK "helper.pl" "${WORK}/lib/alias.pl" SYMBOLIC)
+    file(WRITE "${WORK}/real/helper.pl" ":- module(outer,[outside/1]).\noutside(out).\n")
+    file(CREATE_LINK "../real/helper.pl" "${WORK}/lib/external.pl" SYMBOLIC)
+    file(WRITE "${WORK}/app/real/helper.pl" ":- module(inner,[inside/1]).\ninside(in).\n")
+    file(WRITE "${WORK}/app/libraries.pl"
+      ":- use_module('real/helper').\n:- initialization(main,main).\n"
+      "main :- use_module(library(alias)),use_module(library(helper)),use_module(library(external)),"
+      "value(X),outside(Y),inside(Z),write(X-Y-Z),nl.\n")
+    set(MOSA_LIB "${WORK}/lib")
+    mosac(build app/libraries.pl -o run/libraries)
+    if(NOT code EQUAL 0)
+      fail("build library aliases")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=MOSA_LIB "${WORK}/run/libraries${EXE_SUFFIX}"
+      WORKING_DIRECTORY "${WORK}/run" OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 60 ENCODING UTF-8)
+    string(REPLACE "\r\n" "\n" out "${out}")
+    if(NOT code EQUAL 0 OR NOT out STREQUAL "loadedok-out-in\n")
+      fail("standalone library aliases")
+    endif()
+  endif()
 elseif(CASE STREQUAL "catalog_names")
   # レビュー 2026-11-20 の H-28。文面の表が読むモジュールと同じ名前の利用者のモジュール lists、format、messages_ja
   # （catalog_main.pl）も単位になり、--debug の追跡にその節が出る。前は翻訳が lib/ の物で置き換えて単位を出さず、

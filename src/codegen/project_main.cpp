@@ -57,6 +57,14 @@ std::string source_lines(const Impl& machine, const TranslationLog& log, const P
       out += "  mosa::rt::bundle_library(" + string_literal(library->name) + ", " + unit + ");\n";
     }
   }
+  // 指令の embed_link とは別に、親ファイルの無いゴール形式からも実体を引けるようにする（CR-07）。
+  for (const auto& open : log.library_opens) {
+    const auto file = log_file(log, open.key);
+    if (!file) continue;
+    const LibraryPlan* library = library_of(plan, *file);
+    if (library == nullptr || open.name == library->name || open.name == library->name + ".pl") continue;
+    out += "  mosa::rt::bundle_library_alias(" + string_literal(open.name) + ", " + string_literal(library->name) + ");\n";
+  }
   return out;
 }
 
@@ -206,7 +214,10 @@ std::string cmake_text(const ProjectPlan& plan, std::string_view target, std::st
   const std::string name{target};
   std::string sources = "main.cpp";
   for (std::size_t index = 0; index < plan.units.size(); ++index) sources += " " + program_unit(index) + ".cpp";
-  return cmake_head(name, sources, runtime_dir) + cmake_units(plan, name) + cmake_tail(name);
+  // CMakeFiles.pl などの実行ファイルが生成器の作るディレクトリと衝突しないようにする（CR-08）。
+  return cmake_head(name, sources, runtime_dir) +
+         "set_target_properties(" + name + " PROPERTIES RUNTIME_OUTPUT_DIRECTORY \"${CMAKE_CURRENT_BINARY_DIR}/bin\")\n" +
+         cmake_units(plan, name) + cmake_tail(name);
 }
 
 std::string cmake_plain_text(std::string_view target, std::string_view sources, std::string_view runtime_dir) {

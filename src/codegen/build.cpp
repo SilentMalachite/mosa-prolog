@@ -202,7 +202,8 @@ std::optional<std::filesystem::path> build_cmake(const Job& job) {
   const std::string config = job.request.debug ? "Debug" : "Release";
   if (!run_step(job, Args{cmake, "--build", build, "--config", config}, "build")) return std::nullopt;
   // 多構成の生成器（環境変数 CMAKE_GENERATOR で Visual Studio を選んだときなど）は構成名のディレクトリへ出す。
-  for (const std::filesystem::path& candidate : {job.dir / "build" / config / job.exe_name, job.dir / "build" / job.exe_name}) {
+  const auto bin = job.dir / "build" / "bin";
+  for (const auto& candidate : {bin / config / job.exe_name, bin / job.exe_name}) {
     std::error_code error;
     if (std::filesystem::is_regular_file(candidate, error)) return candidate;
   }

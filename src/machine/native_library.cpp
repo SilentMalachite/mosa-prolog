@@ -26,6 +26,7 @@ namespace {
 
 struct BundledLibrary {
   std::string name;
+  std::vector<std::string> aliases;
   std::string source;  // 一覧が原文を持つ。生成した main の文字列の寿命に頼らない
   // NativeUnit の全文字列と配列を自己所有し、呼び出し元の一時バッファ解放後もダングリング span を残さない。
   std::deque<std::string> texts;
@@ -88,9 +89,12 @@ bool same_name(std::string_view left, std::string_view right) {
   return path_from_utf8(library_stem(left)).lexically_normal() == path_from_utf8(library_stem(right)).lexically_normal();
 }
 
-const BundledLibrary* find_bundled(std::string_view name) {
-  for (const BundledLibrary& library : bundled_libraries()) {
+BundledLibrary* find_bundled(std::string_view name) {
+  for (BundledLibrary& library : bundled_libraries()) {
     if (same_name(library.name, name)) return &library;
+    for (const std::string& alias : library.aliases) {
+      if (same_name(alias, name)) return &library;
+    }
   }
   return nullptr;
 }
@@ -113,7 +117,8 @@ std::filesystem::path bundled_library_path(std::string_view name) {
 std::optional<std::filesystem::path> locate_bundled_library(Impl& machine, std::string_view name) {
   const BundledLibrary* library = find_bundled(name);
   if (library == nullptr) return std::nullopt;
-  const std::filesystem::path file = bundled_library_path(name);
+  // 別名のまま原文を登録するとファイルの既読判定や、そこからの相対読み込みが実体とずれる。
+  const std::filesystem::path file = bundled_library_path(library->name);
   const std::string key = utf8_from_path(embedded_key(file));
   const bool embedded = std::any_of(machine.embedded.begin(), machine.embedded.end(),
                                     [&](const EmbeddedSource& source) { return source.key == key; });
@@ -157,6 +162,11 @@ namespace rt {
 void bundle_library(std::string_view name, std::string_view source) { add_bundled(name, source, std::nullopt); }
 
 void bundle_library(std::string_view name, const NativeUnit& unit) { add_bundled(name, unit.source, unit); }
+
+void bundle_library_alias(std::string_view name, std::string_view target) {
+  if (find_bundled(name) != nullptr) return;
+  if (BundledLibrary* library = find_bundled(target)) library->aliases.emplace_back(name);
+}
 
 }  // namespace rt
 
