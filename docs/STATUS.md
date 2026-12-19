@@ -1,10 +1,10 @@
 # Status
 
 - **Phase:** 0–14 done (all planned phases complete).
-- **Release:** `mosa 0.5.7` (2026-12-20). See [CHANGELOG.md](../CHANGELOG.md).
+- **Release:** `mosa 0.5.8` (2026-12-20, preparing; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Bumped version and docs to `0.5.7` after `ADR32-08`..`ADR32-13` fixes.
+- **Last done:** Fixed MSVC C4244 in `choice_slim_test.cpp` and bumped version/docs to `0.5.8`.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 295/295 (9 deep-stack tests run outside the sandbox), diff 7,455/7,455.
 - **Sanitizers:** Debug ASan/UBSan `choice_slim`, `native_*`, `codegen*`, `diff_tests_pl` (8/8) passed.

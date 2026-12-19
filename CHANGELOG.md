@@ -5,14 +5,20 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
-## 0.5.7 (2026-12-20)
+## 0.5.8 (2026-12-20)
 
 This release halves choice-point memory usage and indexes `mosac` predicates on a later discriminating argument when the first argument has no keys.
+
+The v0.5.7 tag was never published as a release because a test failed to compile on Windows. This release fixes that build and includes all changes since 0.5.6.
 
 ### Changed
 
 - Choice points take half the memory (320 → 160 bytes), which speeds up programs that backtrack a lot. On the same machine as 0.5.6, translated `deriv`, `tak` and `queens` run about 25% faster and `zebra` about 9% faster. See [Benchmarks](docs/bench.md) and [ADR 0032](docs/adr/0032-slim-choice-and-arg-index.md).
 - In programs translated by `mosac`, a predicate whose first argument has no keys is now indexed on a later argument. A call fails at once, without leaving a choice point, when no clause can match that argument (for example `member(X, [])`). Otherwise the same clauses are tried as in the interpreter, so the two still agree on whether a call leaves a choice point.
+
+### Fixed
+
+- Fixed an MSVC C4244 warning-as-error in `tests/cpp/choice_slim_test.cpp` when building with `/W4 /WX` on Windows.
 
 ## 0.5.6 (2026-12-15)
 
