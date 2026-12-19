@@ -48,6 +48,6 @@ Consequences: the uncounted part is at most the heap in use times 40 bytes / 8, 
 ## Amendment 5 (2026-12-14, CR-02)
 
 **Context** A cut or a finished query could leave a vector peak charged indefinitely. A global update could also cross the limit after replacing the old value.
-**Decision** Recount vector lengths at collection, query disposal, stack swaps and held-word checks; between those points, `push_frame` recounts only when `stack` or `scan_log` grows past its charged count (ADR 0032). Check the same sum of heap, held and state words before a global update and after GC.
+**Decision** Recount vector lengths at collection, query disposal, stack swaps, held-word checks, and pair-memo limit checks; between those points, `push_frame` recounts only when `stack` or `scan_log` grows past its charged count (ADR 0032). Check the same sum of heap, held and state words before a global update and after GC.
 **Rejected alternatives** Shrinking every buffer after each pop would repeatedly allocate in backtracking loops.
 **Consequences** Reusable capacity can outlive the charge for its former entries. The existing policy still releases large spare buffers at GC.

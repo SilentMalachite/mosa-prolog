@@ -137,6 +137,12 @@ void init_gc(Impl& machine) {
   machine.gc_threshold = machine.gc_capacity;
   machine.gc_stress = read_stress();
   machine.gc_trigger = machine.gc_stress == 0 ? machine.gc_threshold : 0;
+  // Heap::recount_state() の契約に従い、GC やセル移動を行わず死んだ scan_log の刈り込みとベクタ長再計上のみを行う。
+  machine.heap.set_state_recounter(&machine, [](void* owner) {
+    auto& impl = *static_cast<Impl*>(owner);
+    prune_scan_log(impl);
+    count_vectors(impl);
+  });
 }
 
 namespace {
@@ -227,7 +233,10 @@ void judge_collection(Impl& machine, bool at_cap) {
 void check_limit(const Heap& heap, std::size_t held) {
   const std::size_t limit = heap.limit();
   if (held > limit || heap.state() > limit - held || heap.size() > limit - held - heap.state()) {
-    throw ResourceLimit("heap_limit");
+    heap.recount_state();
+    if (held > limit || heap.state() > limit - held || heap.size() > limit - held - heap.state()) {
+      throw ResourceLimit("heap_limit");
+    }
   }
 }
 

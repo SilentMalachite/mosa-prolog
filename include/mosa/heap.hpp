@@ -48,6 +48,8 @@ inline constexpr std::size_t kInitialHeapCommit = std::size_t{1} << 20;
 
 class Heap {
  public:
+  using StateRecounter = void (*)(void*);
+
   // limit は伸ばせる上限（語）。予約が断られたら HeapReserveFailed。
   explicit Heap(AtomTable& atoms, std::size_t limit = kDefaultHeapMax);
   Heap(const Heap&) = delete;
@@ -74,6 +76,16 @@ class Heap {
   void drop_state(std::size_t words) {
     assert(words <= state_);
     state_ -= words;
+  }
+  // PairMemo 等がステップ途中で上限超過を判定する直前に、保持中のベクタ長ピークを現在の長さに数え直す（ADR 0010 改訂 5）。
+  // 契約: recounter は Heap::state() の再計上と死んだログの刈り込みのみを行い、GC・ヒープ確保・セル移動を行わない。
+  // また、単一化や比較の途中から呼ばれるため、scan_log 等の対象コンテナ走査中には recount_state() を呼ばない。
+  void set_state_recounter(void* owner, StateRecounter recounter) noexcept {
+    recount_owner_ = owner;
+    recount_state_ = recounter;
+  }
+  void recount_state() const {
+    if (recount_state_ != nullptr) recount_state_(recount_owner_);
   }
   [[nodiscard]] const std::uint64_t* data() const { return range_.words(); }
   void truncate(std::size_t size);
@@ -142,6 +154,8 @@ class Heap {
   std::size_t held_ = 0;
   std::size_t state_ = 0;
   std::size_t ceiling_ = 0;
+  void* recount_owner_ = nullptr;
+  StateRecounter recount_state_ = nullptr;
 };
 
 }

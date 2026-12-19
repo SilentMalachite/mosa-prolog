@@ -35,8 +35,12 @@ struct PairHash {
 inline void charge_bytes(const Heap& heap, std::size_t bytes, std::size_t free_bytes) {
   if (bytes <= free_bytes) return;
   const std::size_t words = (bytes - free_bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t);
-  const std::size_t used = heap.size() + heap.held() + heap.state();
-  if (used >= heap.limit() || words > heap.limit() - used) throw ResourceLimit("heap_limit");
+  std::size_t used = heap.size() + heap.held() + heap.state();
+  if (used >= heap.limit() || words > heap.limit() - used) [[unlikely]] {
+    heap.recount_state();
+    used = heap.size() + heap.held() + heap.state();
+    if (used >= heap.limit() || words > heap.limit() - used) throw ResourceLimit("heap_limit");
+  }
 }
 
 // pairs 組目を足したとき。使っているヒープの語の数までの組は数えない。
