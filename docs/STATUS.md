@@ -3,7 +3,7 @@
 - **Phase:** 0–14 done (all planned phases complete).
 - **Release:** `mosa 0.5.6` (2026-12-15). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
-- **In progress:** none.
+- **In progress:** ADR 0032 (`EntryAux` choice-point split and `mosac` argument indexing).
 - **Last done:** Prepared 0.5.6 with the R01–14 and CR-01–25 fixes after CI #318 passed all 11 jobs.
 - **Decisions:** Match NaN spelling, round-trip all terms, keep the two original Japanese documents.
 - **Verified:** All three tools report 0.5.6. macOS 294/294, diff 7,453/7,453.

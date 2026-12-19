@@ -1,6 +1,6 @@
 English | [日本語](0031-native-registers-and-tail-loop.ja.md)
 
-Status: Approved (2026-12-08; amends ADR 0009 calling convention for native-to-native calls and ADR 0010 root set)
+Status: Approved (2026-12-08; amends ADR 0009 calling convention for native-to-native calls and ADR 0010 root set). Amended by ADR 0032 (2026-12-19).
 
 ## Context
 
