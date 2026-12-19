@@ -91,7 +91,7 @@ Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.3
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
-- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 17.0× speedup) and GC memory stability
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 17.3× speedup) and GC memory stability
 - [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,453/7,453)
 
 ## License

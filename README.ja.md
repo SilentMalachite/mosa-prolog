@@ -94,7 +94,7 @@ Apple M1 Max（macOS 27.3、Apple Clang 21.0.0、Release ビルド）で、`mosa
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
-- [ベンチマーク](docs/bench.ja.md) — 最大 17.0 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
+- [ベンチマーク](docs/bench.ja.md) — 最大 17.3 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
 - [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,453/7,453）
 
 ## ライセンス
