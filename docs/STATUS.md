@@ -3,7 +3,7 @@
 - **Phase:** 0–14 done (all planned phases complete).
 - **Release:** `mosa 0.5.6` (2026-12-15). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
-- **In progress:** none.
+- **In progress:** ADR 0032 code-review fixes (choice construction, dispatch API, tests, bench docs).
 - **Last done:** Implemented ADR 0032 (`Entry`/`EntryAux` split and `mosac` `key_arg` dispatch).
 - **Decisions:** `sizeof(Entry) <= 160` (152 B), keep NaN spelling, round-trip all terms.
 - **Verified:** macOS 295/295, diff 7,453/7,453, suite 99.3%/99.2%, manual 268/268.

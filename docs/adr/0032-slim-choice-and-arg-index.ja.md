@@ -10,8 +10,8 @@
 ## 決定
 
 1. `Entry` と `EntryAux` の分離: `Entry` 本体にはホットな POD 欄と `std::unique_ptr<EntryAux> aux` のみを残してムーブ専用とし（`sizeof(Entry) <= 160`、`rt::push_alternative` や鍵なし走査は `aux == nullptr`）、低頻度欄（`candidates`, `key`, `else_goal`, `env`, `recovery`, `collect`, `pattern`, `cont`, `soft_id`, `cond_ok`, `armed`, `module`, `gen_kind`, `sink_kind`）は生成・破棄時に `Heap::state()` へ自サイズを計上する `EntryAux`（ADR 0010 改訂 3）へ移す。
-2. 選択点高速パス: `rt::push_alternative` の直接構築、容量またはピーク深さ増加時のみの `count_vectors`、`backtrack` の `switch (pick)` 化と `catch_log` / `extras` のインライン空判定、`redo_native` の `aux == nullptr` 直進、および GC で `redo_goal` と各水位を保ちつつ `aux == nullptr` 時に `EntryAux` 根走査を省く高速パスを入れる。
-3. 判別引数ディスパッチ: `mosac` は `meta_predicate` 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 `key_arg`（`0 <= key_arg < arity`）を選んで `rt::DispatchSpec::key_arg` に記録し、`always_pushes_choice` も同じ `key_arg` の鍵なし節数で判定することで、`[]` 等の不一致時にヒープ確保・レジスタ Spill・選択点積載ゼロのタグ判定 1 回で即失敗させる。
+2. 選択点高速パス: `rt::push_alternative` は欄名指定の構築で `push_frame` の刻印を共有し、`push_frame` は ADR 0010 改訂 5 の再計上点の間で `stack` または `scan_log` が計上済みピークを超えたときだけ `count_vectors` を呼び、`backtrack` の `switch (pick)` 化と `catch_log` / `extras` のインライン空判定、`redo_native` の `aux == nullptr` 直進、および `GcVisitor::entry` での `aux == nullptr` 時の `EntryAux` 根走査省略を入れる。
+3. 判別引数ディスパッチ: `mosac` は `meta_predicate` 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 `key_arg`（`0 <= key_arg < arity`）を選んで `<proc>_call` 内で `rt::arg(r, frame, key_arg)` を読み（直列 `if`・`rt::lookup_dispatch` 共通）、`always_pushes_choice` も同じ `key_arg` の鍵なし節数で判定することで、`[]` 等の不一致時にヒープ確保・レジスタ Spill・選択点積載ゼロのタグ判定 1 回で即失敗させる。
 
 ## 捨てた案
 
