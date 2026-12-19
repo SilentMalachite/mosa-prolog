@@ -211,7 +211,7 @@ bool bind_length(Impl& machine, const Goal& goal, const LengthShape& shape, std:
 void prove_length_from(Impl& machine, const Goal& goal, const LengthShape& shape, std::size_t size) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kLengthGen;
+  entry.ensure_aux(machine.heap).gen_kind = kLengthGen;
   entry.next = size + 1;
   entry.redo_goal = goal.at;
   entry.heap_mark = machine.heap.size();
@@ -255,15 +255,16 @@ void run_length(Impl& machine, const Goal& goal) {
 
 bool redo_length_gen(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
+  const auto next = top.next;
   machine.stack.pop_back();
   // 束縛は戻っている。初めの呼び出しと同じ形を辿り直す。
   LengthShape shape;
   if (length_problem(machine, goal, shape) || !shape.tail) return false;
   // 束縛に失敗しても次の長さの選択点は積んである。failed を立てて run_loop に戻す。
-  prove_length_from(machine, goal, shape, top.next);
+  prove_length_from(machine, goal, shape, next);
   return true;
 }
 

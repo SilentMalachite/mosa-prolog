@@ -23,8 +23,7 @@ void push_branch(Machine::Impl& machine, std::uint64_t frame, std::size_t cut) {
   entry.native = std::bit_cast<NativeProc>(machine.heap.word_at(frame + 4));
   entry.native_unit = frame_native_unit(machine, frame);
   entry.redo_goal = frame;
-  entry.candidates = id_list(machine);
-  entry.candidates.push_back(static_cast<std::uint32_t>(machine.heap.word_at(frame + 1)));
+  entry.ensure_aux(machine.heap).candidates.push_back(static_cast<std::uint32_t>(machine.heap.word_at(frame + 1)));
   entry.cut = cut;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
@@ -35,7 +34,7 @@ void push_branch(Machine::Impl& machine, std::uint64_t frame, std::size_t cut) {
 std::size_t push_soft(Machine::Impl& machine, std::uint64_t frame, std::size_t cut) {
   const std::uint64_t soft_id = machine.next_soft++;
   push_branch(machine, frame, cut);
-  machine.stack.back().soft_id = soft_id;
+  machine.stack.back().aux->soft_id = soft_id;
   return static_cast<std::size_t>(soft_id);
 }
 
@@ -44,9 +43,9 @@ std::size_t push_soft(Machine::Impl& machine, std::uint64_t frame, std::size_t c
 void soft_commit(Machine::Impl& machine, std::size_t soft_id) {
   for (std::size_t index = machine.stack.size(); index-- > 0;) {
     Entry& entry = machine.stack[index];
-    if (entry.soft_id != soft_id) continue;
+    if (entry.aux == nullptr || entry.aux->soft_id != soft_id) continue;
     if (index + 1 == machine.stack.size()) trim_stack(machine, index);
-    else entry.cond_ok = true;
+    else entry.aux->cond_ok = true;
     return;
   }
 }
@@ -57,7 +56,7 @@ void push_negation(Machine::Impl& machine, std::uint64_t cont) {
   assert(cont != kRegFrame);
   Entry entry;
   entry.pick = Pick::Negation;
-  entry.cont = cont;
+  entry.ensure_aux(machine.heap).cont = cont;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
@@ -73,10 +72,11 @@ void push_catch(Machine::Impl& machine, Cell pattern, std::uint64_t recovery, st
          (machine.heap.word_at(recovery + 1) & kNativeBit) != 0);
   Entry entry;
   entry.pick = Pick::Catch;
-  entry.pattern = pattern;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.pattern = pattern;
+  aux.armed = true;
   entry.redo_goal = recovery;
   entry.cut = cut;
-  entry.armed = true;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));

@@ -157,10 +157,10 @@ bool called_goal(Impl& machine, const Goal& goal, Cell inner, Cell culprit, Comp
 void launch_negation(Impl& machine, const Goal& goal, const Compiled& compiled) {
   Entry barrier;
   barrier.pick = Pick::Negation;
-  barrier.cont = goal.cont;
+  barrier.ensure_aux(machine.heap).cont = goal.cont;
   barrier.heap_mark = machine.heap.size();
   barrier.trail_mark = machine.trail.slots.size();
-  push_frame(machine, barrier);
+  push_frame(machine, std::move(barrier));
   const auto boundary = machine.stack.size();
   Extra done;
   done.ctrl = Ctrl::NegDone;
@@ -184,7 +184,7 @@ bool run_once(Impl& machine, const Goal& goal) {
   barrier.pick = Pick::Once;
   barrier.heap_mark = machine.heap.size();
   barrier.trail_mark = machine.trail.slots.size();
-  push_frame(machine, barrier);
+  push_frame(machine, std::move(barrier));
   const auto boundary = machine.stack.size();
   Extra done;
   done.ctrl = Ctrl::OnceDone;
@@ -198,10 +198,10 @@ bool run_once(Impl& machine, const Goal& goal) {
 bool run_repeat(Impl& machine, const Goal& goal) {
   Entry again;
   again.pick = Pick::Repeat;
-  again.cont = goal.cont;
+  again.ensure_aux(machine.heap).cont = goal.cont;
   again.heap_mark = machine.heap.size();
   again.trail_mark = machine.trail.slots.size();
-  push_frame(machine, again);
+  push_frame(machine, std::move(again));
   machine.ip = goal.cont;
   return true;
 }

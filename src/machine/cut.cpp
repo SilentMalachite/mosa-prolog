@@ -9,12 +9,13 @@ void push_else(Impl& machine, GoalRef goal, std::uint64_t cont, std::size_t cut,
                std::uint32_t module) {
   Entry entry;
   entry.pick = Pick::ElseGoal;
-  entry.else_goal = std::move(goal);
-  entry.env = env;
-  entry.cont = cont;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.else_goal = std::move(goal);
+  aux.env = env;
+  aux.cont = cont;
+  aux.soft_id = soft_id;
+  aux.module = module;
   entry.cut = cut;
-  entry.soft_id = soft_id;
-  entry.module = module;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
@@ -40,7 +41,9 @@ void trim_stack(Impl& machine, std::size_t boundary) {
     // 切る Entry の setup_call_cleanup/3 の後始末を上から積む。歩みの途中なので、動かすのは run_loop（ADR 0016）。
     for (std::size_t index = machine.stack.size(); index > boundary; --index) {
       const Entry& entry = machine.stack[index - 1];
-      if (entry.pick == Pick::CallCleanup) machine.pending_cleanups.push_back(PendingCleanup{entry.pattern, entry.module});
+      if (entry.pick == Pick::CallCleanup) {
+        machine.pending_cleanups.push_back(PendingCleanup{entry.aux->pattern, entry.aux->module});
+      }
       if (entry.pick == Pick::Capture) restore_capture(machine, entry);
     }
     machine.stack.resize(boundary);

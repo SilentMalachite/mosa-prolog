@@ -546,7 +546,10 @@ inline rt::Regs& prepare_native_regs(Impl& machine, const rt::UnitState* unit, s
   return regs;
 }
 void restore_state(Impl& machine, std::size_t heap_mark, std::size_t trail_mark, std::size_t extras_mark);
-void shrink_extras(Impl& machine, std::size_t mark);
+void shrink_extras_slow(Impl& machine, std::size_t mark);
+inline void shrink_extras(Impl& machine, std::size_t mark) {
+  if (machine.extras.size() > mark) shrink_extras_slow(machine, mark);
+}
 
 struct OpName {
   Cell cell;
@@ -565,7 +568,10 @@ struct OpRequest {
 // module の層へ全部の名前を入れる。拒否は permission_error の Formal で、表は変えない。
 [[nodiscard]] std::optional<Cell> commit_op_request(Impl& machine, std::uint32_t module, const OpRequest& request);
 void note_catches(const Impl& machine, Entry& entry);
-void apply_catches(Impl& machine, const Entry& entry);
+void apply_catches_slow(Impl& machine, const Entry& entry);
+inline void apply_catches(Impl& machine, const Entry& entry) {
+  if (machine.catch_log.size() > entry.catch_mark) apply_catches_slow(machine, entry);
+}
 // スタックが縮んだ後、外した Catch を指す末尾の記録を捨てる。カットで縮み続ける決定的な再帰で記録が溜まらない。
 void prune_catch_log(Impl& machine);
 // 外した枠を指す scan_log の記録を捨てる。残った記録はどれも今のスタックの開いた節の走査を指す。

@@ -91,6 +91,12 @@ EnvCells::EnvCells(Heap& heap, std::vector<Cell> values, std::shared_ptr<const S
 
 EnvCells::~EnvCells() { owner->drop_state(env_words(cells)); }
 
+EntryAux::EntryAux(Heap& heap) : candidates(StateAllocator<std::size_t>(heap)), owner(&heap) {
+  owner->add_state(words_of(sizeof(EntryAux)));
+}
+
+EntryAux::~EntryAux() { owner->drop_state(words_of(sizeof(EntryAux))); }
+
 GoalRef make_goal(IrTerm term) { return std::make_shared<const IrTerm>(std::move(term)); }
 
 GoalRef make_run_goal(Heap& heap, IrTerm term) {

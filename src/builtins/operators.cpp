@@ -173,9 +173,10 @@ void push_op(Impl& machine, const Goal& goal, const std::vector<Cell>& flat, std
              std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kOpGen;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.gen_kind = kOpGen;
+  aux.env = make_env(machine.heap, flat);
   entry.next = next;
-  entry.env = make_env(machine.heap, flat);
   entry.redo_goal = goal.at;
   entry.heap_mark = heap_mark;
   entry.trail_mark = trail_mark;
@@ -281,9 +282,10 @@ void push_char(Impl& machine, const Goal& goal, const std::vector<Cell>& flat, s
                std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kCharGen;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.gen_kind = kCharGen;
+  aux.env = make_env(machine.heap, flat);
   entry.next = next;
-  entry.env = make_env(machine.heap, flat);
   entry.redo_goal = goal.at;
   entry.heap_mark = heap_mark;
   entry.trail_mark = trail_mark;
@@ -378,13 +380,13 @@ std::optional<Cell> commit_op_request(Impl& machine, std::uint32_t module, const
 
 bool redo_current_op(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen ||
-      machine.stack.back().gen_kind != kOpGen) {
+      machine.stack.back().aux == nullptr || machine.stack.back().aux->gen_kind != kOpGen) {
     return false;
   }
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
-  const std::vector<Cell> flat = top.env->cells;
+  const std::vector<Cell> flat = top.aux->env->cells;
   const auto next = top.next;
   machine.stack.pop_back();
   return prove_ops(machine, goal, flat, next);
@@ -392,13 +394,13 @@ bool redo_current_op(Impl& machine) {
 
 bool redo_current_char_conversion(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen ||
-      machine.stack.back().gen_kind != kCharGen) {
+      machine.stack.back().aux == nullptr || machine.stack.back().aux->gen_kind != kCharGen) {
     return false;
   }
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
-  const std::vector<Cell> flat = top.env->cells;
+  const std::vector<Cell> flat = top.aux->env->cells;
   const auto next = top.next;
   machine.stack.pop_back();
   return prove_chars(machine, goal, flat, next);

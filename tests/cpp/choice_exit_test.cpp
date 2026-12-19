@@ -143,7 +143,7 @@ void check_run_goal_unwinds_run_loop_limit() {
   const mosa::RootScope roots(impl, [&outer_var](mosa::GcVisitor& visitor) { visitor.cell(outer_var); });
   mosa::Entry outer;
   outer.pick = mosa::Pick::Catch;
-  outer.armed = true;
+  outer.ensure_aux(impl.heap).armed = true;
   outer.heap_mark = impl.heap.size();
   outer.trail_mark = impl.trail.slots.size();
   mosa::push_frame(impl, std::move(outer));
@@ -172,7 +172,7 @@ void check_run_goal_unwinds_run_loop_limit() {
 
   mosa_test::check(caught, "unwind(run_loop): ResourceLimit thrown");
   mosa_test::check(impl.stack.size() == stack_before, "unwind(run_loop): nested Barrier and choice frames popped");
-  mosa_test::check(impl.stack[0].armed, "unwind(run_loop): disarmed outer Catch re-armed");
+  mosa_test::check(impl.stack[0].aux != nullptr && impl.stack[0].aux->armed, "unwind(run_loop): disarmed outer Catch re-armed");
   mosa_test::check(impl.current_out == 1 && impl.streams.size() == 5 && impl.streams[3].closed && impl.streams[4].closed,
                    "unwind(run_loop): capture and portray streams closed in order");
   mosa_test::check(impl.heap.size() == heap_before, "unwind(run_loop): heap truncated to mark");
@@ -197,7 +197,7 @@ void check_run_goal_unwinds_close_cleanups_limit() {
   const mosa::RootScope roots(impl, [&outer_var](mosa::GcVisitor& visitor) { visitor.cell(outer_var); });
   mosa::Entry outer;
   outer.pick = mosa::Pick::Catch;
-  outer.armed = true;
+  outer.ensure_aux(impl.heap).armed = true;
   outer.heap_mark = impl.heap.size();
   outer.trail_mark = impl.trail.slots.size();
   mosa::push_frame(impl, std::move(outer));
@@ -219,7 +219,7 @@ void check_run_goal_unwinds_close_cleanups_limit() {
   }
   mosa_test::check(caught, "unwind(close_cleanups): ResourceLimit thrown from close_cleanups");
   mosa_test::check(impl.stack.size() == stack_before, "unwind(close_cleanups): stack restored");
-  mosa_test::check(impl.stack[0].armed, "unwind(close_cleanups): outer Catch re-armed");
+  mosa_test::check(impl.stack[0].aux != nullptr && impl.stack[0].aux->armed, "unwind(close_cleanups): outer Catch re-armed");
   mosa_test::check(impl.heap.size() == heap_before, "unwind(close_cleanups): heap restored");
   mosa_test::check(impl.trail.slots.size() == trail_before && impl.heap.unbound(impl.heap.deref(outer_var)),
                    "unwind(close_cleanups): trail and outer variable restored");

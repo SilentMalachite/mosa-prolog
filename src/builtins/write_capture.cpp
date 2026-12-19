@@ -80,7 +80,7 @@ bool prepare_with(Impl& machine, const Goal& goal, Sink& sink, Compiled& compile
 
 Cell captured_value(Impl& machine, const Entry& entry) {
   const std::string& bytes = machine.streams[entry.cursor].bytes;
-  if (entry.sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
+  if (entry.aux->sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
   const CodeText codes = decode_codes(bytes);
   std::vector<Cell> items;
   items.reserve(codes.codes.size());
@@ -99,7 +99,7 @@ bool builtin_with_output_to(Impl& machine, const Goal& goal) {
   Entry entry;
   entry.pick = Pick::Capture;
   entry.next = machine.current_out;
-  entry.pattern = sink.slot;
+  entry.ensure_aux(machine.heap).pattern = sink.slot;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
@@ -111,7 +111,7 @@ bool builtin_with_output_to(Impl& machine, const Goal& goal) {
   // メモリを開けた後でだけその所有を記録する。確保の途中で停止したら元の流れに戻すだけでよい。
   if (sink.kind != SinkKind::Stream) sink.index = push_memory(machine);
   machine.stack.back().cursor = sink.index;
-  machine.stack.back().sink_kind = sink.kind;
+  machine.stack.back().aux->sink_kind = sink.kind;
   machine.current_out = sink.index;
   launch(machine, compiled.term, at, machine.stack.size(), compiled.env, goal.module);
   return true;
@@ -123,7 +123,8 @@ void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
   trim_stack(machine, index + 1);
   if (!machine.pending_cleanups.empty()) return;
   const Entry& entry = machine.stack.back();
-  if (entry.sink_kind != SinkKind::Stream && !do_unify(machine, entry.pattern, captured_value(machine, entry))) {
+  if (entry.aux->sink_kind != SinkKind::Stream &&
+      !do_unify(machine, entry.aux->pattern, captured_value(machine, entry))) {
     machine.failed = true;
   }
   machine.ip = cont;
@@ -133,7 +134,7 @@ void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
 
 void restore_capture(Impl& machine, const Entry& entry) noexcept {
   restore_output(machine, entry.next);
-  if (entry.sink_kind == SinkKind::Stream) return;
+  if (entry.aux->sink_kind == SinkKind::Stream) return;
   // ハンドルを持ち出せるのでスロットは再利用しない。中身だけを手放す。
   Stream& stream = machine.streams[entry.cursor];
   stream.closed = true;

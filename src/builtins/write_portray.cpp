@@ -101,8 +101,8 @@ Snap take_snap(const Impl& machine) {
 void disarm(Impl& machine, std::size_t floor, std::vector<CatchRecord>& disarmed) {
   for (std::size_t index = 0; index < floor; ++index) {
     Entry& entry = machine.stack[index];
-    if (entry.pick == Pick::Catch && entry.armed) {
-      entry.armed = false;
+    if (entry.pick == Pick::Catch && entry.aux != nullptr && entry.aux->armed) {
+      entry.aux->armed = false;
       disarmed.push_back(CatchRecord{index, entry.effect_id});
     }
   }
@@ -114,7 +114,7 @@ void restore_armed(Impl& machine, const std::vector<CatchRecord>& disarmed) {
            machine.stack[record.index].effect_id == record.id);
     if (record.index >= machine.stack.size()) continue;
     Entry& entry = machine.stack[record.index];
-    if (entry.pick == Pick::Catch && entry.effect_id == record.id) entry.armed = true;
+    if (entry.pick == Pick::Catch && entry.effect_id == record.id && entry.aux != nullptr) entry.aux->armed = true;
   }
 }
 
@@ -254,7 +254,7 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::size_t 
   barrier.heap_mark = saved.heap_mark;
   barrier.trail_mark = saved.trail_mark;
   barrier.extras_mark = saved.extras_mark;
-  push_frame(machine, barrier);
+  push_frame(machine, std::move(barrier));
   machine.failed = false;
   machine.exception = false;
   machine.eval_abort = false;

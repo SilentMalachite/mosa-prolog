@@ -536,7 +536,7 @@ void start_collect(Impl& machine, const Compiled& compiled, std::shared_ptr<Coll
   state->ids.base = entry.heap_mark;
   note_homes(machine, state->witnesses, state->ids);
   const std::uint32_t module = state->goal.module;
-  entry.collect = std::move(state);
+  entry.ensure_aux(machine.heap).collect = std::move(state);
   push_frame(machine, std::move(entry));
   const auto boundary = machine.stack.size();
   Extra done;
@@ -546,7 +546,7 @@ void start_collect(Impl& machine, const Compiled& compiled, std::shared_ptr<Coll
   launch(machine, compiled.term, at, boundary, compiled.env, module);
 }
 
-Collecting& collecting(Entry& entry) { return static_cast<Collecting&>(*entry.collect); }
+Collecting& collecting(Entry& entry) { return static_cast<Collecting&>(*entry.aux->collect); }
 
 }  // namespace
 
@@ -562,7 +562,7 @@ void collect_step(Impl& machine, std::size_t entry) {
 }
 
 void finish_collect(Impl& machine) {
-  const CollectRef held = machine.stack.back().collect;
+  const CollectRef held = std::move(machine.stack.back().aux->collect);
   apply_catches(machine, machine.stack.back());
   machine.stack.pop_back();
   Collecting& state = static_cast<Collecting&>(*held);

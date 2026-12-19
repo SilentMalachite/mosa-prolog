@@ -27,14 +27,17 @@ bool has_more(const Impl& machine) {
       if (entry.cursor != kNoClause) return true;
       continue;
     }
-    if ((entry.pick == Pick::PredGen || entry.pick == Pick::StreamGen) && entry.next < entry.candidates.size()) {
+    if ((entry.pick == Pick::PredGen || entry.pick == Pick::StreamGen) && entry.aux != nullptr &&
+        entry.next < entry.aux->candidates.size()) {
       return true;
     }
     // 生成コードの *-> の else も、条件が成功していれば解ではない（ElseGoal と同じ）。
     if (entry.pick == Pick::Native && native_has_more(entry)) {
       return true;
     }
-    if (entry.pick == Pick::ElseGoal && !(entry.soft_id != 0 && entry.cond_ok)) return true;
+    if (entry.pick == Pick::ElseGoal && !(entry.aux != nullptr && entry.aux->soft_id != 0 && entry.aux->cond_ok)) {
+      return true;
+    }
   }
   return false;
 }
@@ -47,8 +50,10 @@ void launch_control(Impl& machine, std::size_t index) {
   // 条件の選択点が残らなければ else に戻る道は無いので、印を付けずに外す（ADR 0012）。
   if (extra.ctrl == Ctrl::SoftCommit && extra.soft_id != 0 && extra.trim_to < machine.stack.size()) {
     Entry& entry = machine.stack[extra.trim_to];
-    if (entry.soft_id == extra.soft_id && extra.trim_to + 1 == machine.stack.size()) trim_stack(machine, extra.trim_to);
-    else if (entry.soft_id == extra.soft_id) entry.cond_ok = true;
+    if (entry.aux != nullptr && entry.aux->soft_id == extra.soft_id) {
+      if (extra.trim_to + 1 == machine.stack.size()) trim_stack(machine, extra.trim_to);
+      else entry.aux->cond_ok = true;
+    }
   }
   GoalRef goal = extra.ctrl == Ctrl::Interpret ? extra.goal : extra.then;
   const EnvRef env = extra.env;

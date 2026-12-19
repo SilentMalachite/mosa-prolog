@@ -258,7 +258,8 @@ void propagate_throw(Impl& machine, Cell ball) {
     if (machine.stack.back().pick == Pick::Barrier) break;
     // デバッガの例外のポート（ADR 0028）。外す前に呼ぶので深さは今の箱まで数える。r と f と a は巻き戻しを止める。
     // a で巻き戻しを続けると、外の catch/3 が abort を捕まえてしまう。後始末は止まる前に run_loop が動かす（ADR 0028）。
-    if (machine.stack.back().pick == Pick::DebugBox && machine.stack.back().armed) {
+    if (machine.stack.back().pick == Pick::DebugBox && machine.stack.back().aux != nullptr &&
+        machine.stack.back().aux->armed) {
       if (throw_box(machine, machine.stack.size() - 1, copy) != PortAction::Go) return;
     }
     const Entry top = std::move(machine.stack.back());
@@ -269,10 +270,10 @@ void propagate_throw(Impl& machine, Cell ball) {
       throw_through_cleanup(machine, top, copy);
       return;
     }
-    if (top.pick != Pick::Catch || !top.armed) continue;
+    if (top.pick != Pick::Catch || top.aux == nullptr || !top.aux->armed) continue;
     restore_state(machine, top.heap_mark, top.trail_mark, top.extras_mark);
     const Cell rebuilt = import_term(machine, copy);
-    if (do_unify(machine, rebuilt, top.pattern)) {
+    if (do_unify(machine, rebuilt, top.aux->pattern)) {
       machine.failed = false;
       machine.exception = false;
       // 生成コードの catch（push_catch）は回復ゴールを継続枠で持つ。枠の状態の関数が入口で局所の境界を取る。
@@ -281,7 +282,7 @@ void propagate_throw(Impl& machine, Cell ball) {
         return;
       }
       // 回復ゴールは call と同じで、中のカットは catch の外へ出ない（7.8.9）。
-      launch(machine, top.recovery, top.cont, machine.stack.size(), top.env, top.module);
+      launch(machine, top.aux->recovery, top.aux->cont, machine.stack.size(), top.aux->env, top.aux->module);
       return;
     }
   }
@@ -295,13 +296,14 @@ LaunchNext open_catch(Impl& machine, const GoalRef& goal, std::uint64_t cont, st
                       const EnvRef& env, std::uint32_t module) {
   Entry entry;
   entry.pick = Pick::Catch;
-  entry.pattern = materialize(machine, goal->args[1], env->cells, env->shared.get());
-  entry.recovery = sub_goal(goal, 2);
-  entry.env = env;
-  entry.cont = cont;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.pattern = materialize(machine, goal->args[1], env->cells, env->shared.get());
+  aux.recovery = sub_goal(goal, 2);
+  aux.env = env;
+  aux.cont = cont;
+  aux.armed = true;
+  aux.module = module;
   entry.cut = cut;
-  entry.armed = true;
-  entry.module = module;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
@@ -324,8 +326,10 @@ void disarm_catch(Impl& machine, std::size_t index) {
     return;
   }
   Entry& entry = machine.stack[index];
-  if (entry.armed) machine.catch_log.push_back(CatchRecord{index, entry.effect_id});
-  entry.armed = false;
+  if (entry.aux != nullptr && entry.aux->armed) {
+    machine.catch_log.push_back(CatchRecord{index, entry.effect_id});
+    entry.aux->armed = false;
+  }
 }
 
 void throw_ball(Impl& machine, Cell ball) {

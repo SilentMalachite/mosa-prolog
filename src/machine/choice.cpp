@@ -47,7 +47,7 @@ void call_scan(Impl& machine, const Predicate& predicate, const IndexKey& key, s
   const auto boundary = machine.stack.size();
   if (after < predicate.clauses.size()) {
     Entry entry = clause_entry(machine, predicate, goal, boundary);
-    entry.key = key;
+    set_entry_key(entry, machine.heap, key);
     entry.cursor = predicate.clauses[after].id;
     entry.next = walk.hint();
     push_frame(machine, std::move(entry));
@@ -81,7 +81,7 @@ bool exhausted(const Entry& entry) { return entry.cursor == kNoClause; }
 // 先の候補から続ける。歩みは走査の世代に見える節だけを返すので、述語を消して作り直した後に同じ番号を持つ新しい節も
 // 飛ばす（レビュー M19）。次の候補を先に探しておき、無ければ尽きた印にする。
 std::optional<std::size_t> advance_scan(const Predicate& predicate, Entry& entry) {
-  ClauseWalk walk(predicate, entry.key, entry.cursor, ScanView{entry.generation, false}, entry.next);
+  ClauseWalk walk(predicate, entry_key(entry), entry.cursor, ScanView{entry.generation, false}, entry.next);
   const std::size_t position = walk.next();
   if (position >= predicate.clauses.size()) {
     entry.cursor = kNoClause;
@@ -113,7 +113,7 @@ void restore_state(Impl& machine, std::size_t heap_mark, std::size_t trail_mark,
   shrink_extras(machine, extras_mark);
 }
 
-void shrink_extras(Impl& machine, std::size_t mark) {
+void shrink_extras_slow(Impl& machine, std::size_t mark) {
   if (machine.extras.size() <= mark) return;
   machine.extras.resize(mark);
 }
@@ -122,13 +122,13 @@ void note_catches(const Impl& machine, Entry& entry) { entry.catch_mark = machin
 
 // entry が積まれた後に無効にした Catch を、新しい順に有効に戻す。外した枠や、入れ子の実行（run_goal、指令）
 // の中の枠を指す記録は、位置か effect_id が合わないので飛ばす。
-void apply_catches(Impl& machine, const Entry& entry) {
+void apply_catches_slow(Impl& machine, const Entry& entry) {
   while (machine.catch_log.size() > entry.catch_mark) {
     const CatchRecord record = machine.catch_log.back();
     machine.catch_log.pop_back();
     if (record.index >= machine.stack.size()) continue;
     Entry& target = machine.stack[record.index];
-    if (target.pick == Pick::Catch && target.effect_id == record.id) target.armed = true;
+    if (target.pick == Pick::Catch && target.effect_id == record.id && target.aux != nullptr) target.aux->armed = true;
   }
 }
 
@@ -149,9 +149,14 @@ void push_frame(Impl& machine, Entry entry) {
   // query の Cleanup はここを通さないので印は 0。catch_log と scan_log が、記録した枠がまだ同じ枠かをこれで確かめる。
   entry.effect_id = ++machine.effect_clock;
   note_catches(machine, entry);
-  if (entry.pick == Pick::Clauses || entry.pick == Pick::ClauseScan) note_scan(machine, entry);
+  const bool scanned = entry.pick == Pick::Clauses || entry.pick == Pick::ClauseScan;
+  if (scanned) note_scan(machine, entry);
+  const std::size_t prev_cap = machine.stack.capacity();
   machine.stack.push_back(std::move(entry));
-  count_vectors(machine);
+  if (machine.stack.capacity() != prev_cap || machine.stack.size() > machine.counted_vectors.stack ||
+      (scanned && machine.scan_log.size() > machine.counted_vectors.scan_log)) {
+    count_vectors(machine);
+  }
 }
 
 bool do_unify(Impl& machine, Cell left, Cell right) {
@@ -277,34 +282,36 @@ bool redo_clause(Impl& machine) {
 }
 
 bool redo_else(Impl& machine) {
-  const Entry top = machine.stack.back();
-  if (top.soft_id != 0 && top.cond_ok) {
+  Entry& top = machine.stack.back();
+  EntryAux& aux = *top.aux;
+  if (aux.soft_id != 0 && aux.cond_ok) {
     machine.stack.pop_back();
     return false;
   }
   apply_catches(machine, top);
-  GoalRef goal = top.else_goal;
-  const EnvRef env = top.env;
-  const auto cont = top.cont;
+  GoalRef goal = std::move(aux.else_goal);
+  EnvRef env = std::move(aux.env);
+  const auto cont = aux.cont;
   const auto cut = top.cut;
-  const auto module = top.module;
+  const auto module = aux.module;
   machine.stack.pop_back();
   launch(machine, std::move(goal), cont, cut, env, module);
   return true;
 }
 
 bool redo_not(Impl& machine) {
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
   apply_catches(machine, top);
-  const auto cont = top.cont;
+  const auto cont = top.aux->cont;
   machine.stack.pop_back();
   machine.ip = cont;
   return true;
 }
 
 bool redo_repeat(Impl& machine) {
-  apply_catches(machine, machine.stack.back());
-  machine.ip = machine.stack.back().cont;
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
+  machine.ip = top.aux->cont;
   return true;
 }
 
@@ -315,54 +322,42 @@ bool backtrack(Impl& machine) {
   machine.failed = false;
   machine.exception = false;
   while (!machine.stack.empty()) {
-    // 枠ごと写すと、候補の列まで一歩ごとに写る（レビュー M3）。redo_* は枠を外し、finish_collect は
-    // スタックを変えうるので、要る値は呼ぶ前に手元へ移し、その後は参照に触れない。
     const Entry& top = machine.stack.back();
     const Pick pick = top.pick;
-    const auto heap_mark = top.heap_mark;
-    const auto trail_mark = top.trail_mark;
-    const auto extras_mark = top.extras_mark;
-    restore_state(machine, heap_mark, trail_mark, extras_mark);
-    // 入れ子の run_loop（portray、指令など）の床。束縛は消すが、呼び出し元の節走査はやり直さない。
-    if (pick == Pick::Barrier) return false;
-    // 収集のゴールの解が尽きた。答えを束ねる launch か、bagof の空の失敗（failed）で返る（ADR 0013）。
-    if (pick == Pick::Collect) {
-      finish_collect(machine);
-      return true;
-    }
-    // デバッガの番兵と再試行の印（ADR 0028）。ポートを出して外し、バックトラックを続ける。
-    if (pick == Pick::DebugBox || pick == Pick::DebugRedo) {
-      if (backtrack_box(machine)) return true;
-      continue;
-    }
-    if (pick == Pick::Catch || pick == Pick::Cleanup || pick == Pick::Once || pick == Pick::Capture) {
-      if (pick == Pick::Capture) restore_capture(machine, top);
-      machine.stack.pop_back();
-      continue;
-    }
-    // Goal の解が尽きた。Setup の直後まで戻した状態で後始末を動かし、その後でまた失敗する（ADR 0016）。
-    if (pick == Pick::CallCleanup) {
-      machine.pending_cleanups.push_back(PendingCleanup{top.pattern, top.module});
-      machine.stack.pop_back();
-      machine.failed = true;
-      return true;
-    }
-    if (pick == Pick::Clauses && redo_clause(machine)) return true;
-    if (pick == Pick::Native && redo_native(machine)) return true;
-    if (pick == Pick::Retract && redo_retract(machine)) return true;
-    // Clauses は節の本体を実行する。参照と列挙は項を返すだけで、本体は走らせない。
-    if (pick == Pick::ClauseScan && redo_clause_scan(machine)) return true;
-    if (pick == Pick::PredGen && redo_pred_gen(machine)) return true;
-    if (pick == Pick::ElseGoal && redo_else(machine)) return true;
-    if (pick == Pick::Negation && redo_not(machine)) return true;
-    if (pick == Pick::Repeat && redo_repeat(machine)) return true;
-    // アトムの候補は節ではない。やり直しを節の添字に載せると、別の述語を引いてしまう。
-    if (pick == Pick::AtomGen && redo_atoms(machine)) return true;
-    if (pick == Pick::StreamGen && redo_stream_prop(machine)) return true;
-    if (pick != Pick::Clauses && pick != Pick::Native && pick != Pick::Retract && pick != Pick::ClauseScan &&
-        pick != Pick::PredGen && pick != Pick::ElseGoal && pick != Pick::Negation && pick != Pick::Repeat &&
-        pick != Pick::AtomGen && pick != Pick::StreamGen) {
-      machine.stack.pop_back();
+    restore_state(machine, top.heap_mark, top.trail_mark, top.extras_mark);
+    switch (pick) {
+      case Pick::Native:
+        if (redo_native(machine)) return true;
+        break;
+      case Pick::Clauses:
+        if (redo_clause(machine)) return true;
+        break;
+      case Pick::Barrier: return false;
+      case Pick::Collect: finish_collect(machine); return true;
+      case Pick::DebugBox:
+      case Pick::DebugRedo:
+        if (backtrack_box(machine)) return true;
+        break;
+      case Pick::Capture:
+        restore_capture(machine, top);
+        machine.stack.pop_back();
+        break;
+      case Pick::Catch:
+      case Pick::Cleanup:
+      case Pick::Once: machine.stack.pop_back(); break;
+      case Pick::CallCleanup:
+        machine.pending_cleanups.push_back(PendingCleanup{top.aux->pattern, top.aux->module});
+        machine.stack.pop_back();
+        machine.failed = true;
+        return true;
+      case Pick::ElseGoal: if (redo_else(machine)) return true; break;
+      case Pick::Negation: if (redo_not(machine)) return true; break;
+      case Pick::Repeat: if (redo_repeat(machine)) return true; break;
+      case Pick::Retract: if (redo_retract(machine)) return true; break;
+      case Pick::ClauseScan: if (redo_clause_scan(machine)) return true; break;
+      case Pick::PredGen: if (redo_pred_gen(machine)) return true; break;
+      case Pick::AtomGen: if (redo_atoms(machine)) return true; break;
+      case Pick::StreamGen: if (redo_stream_prop(machine)) return true; break;
     }
   }
   return false;

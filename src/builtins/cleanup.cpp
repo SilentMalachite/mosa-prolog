@@ -119,8 +119,9 @@ void run_arm(Impl& machine, const Goal& goal) {
   if (!callable_cell(bare)) return raise(machine, formal_type(machine, "callable", bare));
   Entry entry;
   entry.pick = Pick::CallCleanup;
-  entry.pattern = cleanup;
-  entry.module = goal.module;
+  EntryAux& aux = entry.ensure_aux(machine.heap);
+  aux.pattern = cleanup;
+  aux.module = goal.module;
   entry.heap_mark = machine.heap.size();
   entry.trail_mark = machine.trail.slots.size();
   push_frame(machine, std::move(entry));
@@ -172,7 +173,7 @@ void unwind_aborted(Impl& machine, std::size_t floor) {
     machine.stack.pop_back();
     prune_catch_log(machine);
     restore_state(machine, entry.heap_mark, entry.trail_mark, entry.extras_mark);
-    const std::array<PendingCleanup, 1> one{PendingCleanup{entry.pattern, entry.module}};
+    const std::array<PendingCleanup, 1> one{PendingCleanup{entry.aux->pattern, entry.aux->module}};
     run_aborted(machine, one);
   }
 }
@@ -219,8 +220,9 @@ void settle_cleanups(Impl& machine) {
 void throw_through_cleanup(Impl& machine, const Entry& entry, const ExportedTerm& ball) {
   restore_state(machine, entry.heap_mark, entry.trail_mark, entry.extras_mark);
   const Cell again = structure(machine, "throw", std::array<Cell, 1>{import_term(machine, ball)});
-  const std::uint64_t rethrow = frame_of(machine, again, kNoFrame, entry.module);
-  machine.ip = frame_of(machine, guarded(machine, entry.pattern, machine.heap.fresh_ref()), rethrow, entry.module);
+  const std::uint64_t rethrow = frame_of(machine, again, kNoFrame, entry.aux->module);
+  machine.ip = frame_of(machine, guarded(machine, entry.aux->pattern, machine.heap.fresh_ref()), rethrow,
+                        entry.aux->module);
   machine.failed = false;
   machine.exception = false;
 }

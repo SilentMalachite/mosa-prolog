@@ -50,28 +50,47 @@ void resume_native(Impl& machine) {
   proc(machine, regs, machine.ip, static_cast<std::uint32_t>(word));
 }
 
+namespace {
+
+std::uint32_t pop_native_span(Entry& top, bool& last) {
+  // 2 本の静的 span は節の昇順なので、先頭が小さい側から 1 つ取り出して進める。
+  const bool from_states =
+      top.native_other.empty() || (!top.native_states.empty() && top.native_states.front() <= top.native_other.front());
+  std::span<const std::uint32_t>& source = from_states ? top.native_states : top.native_other;
+  const std::uint32_t state = source.front();
+  source = source.subspan(1);
+  last = top.native_states.empty() && top.native_other.empty();
+  return state;
+}
+
+}  // namespace
+
 bool redo_native(Impl& machine) {
   Entry& top = machine.stack.back();
-  // *-> の条件が一度成功した else は飛ばす（redo_else と同じ）。
-  if (!native_has_more(top)) {
-    machine.stack.pop_back();
-    return false;
-  }
-  apply_catches(machine, top);
   std::uint32_t state = 0;
   bool last = false;
-  if (!top.native_states.empty() || !top.native_other.empty()) {
-    // 2 本の静的 span は節の昇順なので、先頭が小さい側から 1 つ取り出して進める。
-    const bool from_states =
-        top.native_other.empty() || (!top.native_states.empty() && top.native_states.front() <= top.native_other.front());
-    std::span<const std::uint32_t>& source = from_states ? top.native_states : top.native_other;
-    state = source.front();
-    source = source.subspan(1);
-    last = top.native_states.empty() && top.native_other.empty();
+  if (top.aux == nullptr) {
+    // 通常の節選択点（push_alternative）は soft_id も candidates も持たないため直進する（ADR 0032）。
+    if (top.native_states.empty() && top.native_other.empty()) {
+      machine.stack.pop_back();
+      return false;
+    }
+    apply_catches(machine, top);
+    state = pop_native_span(top, last);
   } else {
-    state = static_cast<std::uint32_t>(top.candidates[top.next]);
-    top.next += 1;
-    last = top.next >= top.candidates.size();
+    // *-> の条件が一度成功した else は飛ばす（redo_else と同じ）。
+    if (!native_has_more(top)) {
+      machine.stack.pop_back();
+      return false;
+    }
+    apply_catches(machine, top);
+    if (!top.native_states.empty() || !top.native_other.empty()) {
+      state = pop_native_span(top, last);
+    } else {
+      state = static_cast<std::uint32_t>(top.aux->candidates[top.next]);
+      top.next += 1;
+      last = top.next >= top.aux->candidates.size();
+    }
   }
   const auto proc = top.native;
   const rt::UnitState* unit = top.native_unit;
@@ -115,21 +134,31 @@ std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::ui
   assert(proc != nullptr);
   // バックトラックの restore_state で枠ごと消えないよう、entry.heap_mark の取得前にヒープへ実体化する。
   if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
-  Entry entry;
-  entry.pick = Pick::Native;
-  entry.native = proc;
-  entry.native_unit = regs.unit;
-  // 選択点作成時点で解決済みの定義先 PredKey を刻印する（detach_native 時の ICF 識別と時系列不変性、ADR 0031）。
-  entry.pred_module = machine.native_pred.module;
-  entry.pred_name = machine.native_pred.name;
-  entry.pred_arity = machine.native_pred.arity;
-  entry.redo_goal = frame;
-  entry.native_states = states;
-  entry.native_other = other;
-  entry.cut = regs.cut;
-  entry.heap_mark = machine.heap.size();
-  entry.trail_mark = machine.trail.slots.size();
-  push_frame(machine, std::move(entry));
+  const std::size_t prev_cap = machine.stack.capacity();
+  // 選択点作成時点で解決済みの定義先 PredKey を刻印し、aux == nullptr のまま直接構築する（ADR 0031, 0032）。
+  machine.stack.emplace_back(Entry{
+      Pick::Native,
+      machine.native_pred.arity,
+      machine.native_pred.module,
+      machine.native_pred.name,
+      machine.heap.size(),
+      machine.trail.slots.size(),
+      machine.extras.size(),
+      frame,
+      regs.cut,
+      ++machine.effect_clock,
+      machine.catch_log.size(),
+      proc,
+      regs.unit,
+      states,
+      other,
+      kNoClause,
+      0,
+      0,
+      nullptr});
+  if (machine.stack.capacity() != prev_cap || machine.stack.size() > machine.counted_vectors.stack) {
+    count_vectors(machine);
+  }
   return frame;
 }
 

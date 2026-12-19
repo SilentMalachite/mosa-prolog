@@ -42,7 +42,7 @@ bool scans_pred(const Entry& entry, std::uint32_t module, std::uint32_t name, st
 bool scan_reaches(const Entry& entry, PredKey key, const Clause& clause) {
   if (!scans_pred(entry, key.module, key.name, key.arity) || entry.pick == Pick::Retract) return false;
   if (!visible(clause, entry.generation)) return false;
-  return entry.cursor != kNoClause && entry.cursor <= clause.id && key_selects(clause, entry.key);
+  return entry.cursor != kNoClause && entry.cursor <= clause.id && key_selects(clause, entry_key(entry));
 }
 
 // 記録した節の走査を、脇に置いたスタック（Impl::parked）の古い順から今のスタックまで渡す。visit が偽を返したら

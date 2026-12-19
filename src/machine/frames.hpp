@@ -63,7 +63,7 @@ struct SharedPred {
   bool shared = true;
 };
 
-enum class Pick {
+enum class Pick : std::uint8_t {
   Clauses,
   ElseGoal,
   Negation,
@@ -116,64 +116,88 @@ struct CatchRecord {
 
 enum class SinkKind : std::uint8_t { Stream, Atom, Codes };
 
-struct Entry {
-  Pick pick = Pick::Clauses;
-  std::size_t heap_mark = 0;
-  std::size_t trail_mark = 0;
-  std::uint64_t redo_goal = kNoFrame;
-  // PredGen は述語の番号（Predicate::serial）、StreamGen と Native は状態。節の走査は candidates を使わない（ADR 0015
-  // の改訂）。上限に数える（ADR 0010 の改訂 3）。作るときは id_list で、この機械の Heap に数える列にする。
+// 選択点の低頻度欄（ADR 0032）。通常の Pick::Native と鍵なしの節走査では確保せず、作った機械の Heap::state に
+// 自分の語を数えて破棄時に戻す（ADR 0010 の改訂 3）。
+struct EntryAux {
+  explicit EntryAux(Heap& heap);
+  ~EntryAux();
+  EntryAux(const EntryAux&) = delete;
+  EntryAux& operator=(const EntryAux&) = delete;
+
+  // PredGen は述語の番号（Predicate::serial）、StreamGen と Native（push_branch/push_soft）は状態。
   IdList candidates;
-  // candidates の次の添字。節の走査では、最後に返した節の鍵の組の添字（ClauseWalk::hint、無ければ kNoHint）で、
-  // やり直しが組を二分探索せずに続ける。番号を照らしてから使うので、組が変わっていても答えは変わらない。
-  std::size_t next = 0;
-  // Clauses・Retract・ClauseScan の走査を始めたときの Impl::db_generation。消した節がまだこの走査に届くかを決める。
-  std::uint64_t generation = 0;
-  // Clauses・Retract・ClauseScan は候補の列を作らず、次に試す節の番号（尽きたら kNoClause）と選ぶ鍵だけを持つ。
-  // 列を作ると、最初の答えで切っても呼ぶたびに候補の数だけかかる（レビュー M3 と M20）。番号は消しても asserta
-  // しても付け直さない（ADR 0015）。Retract と ClauseScan のカーソルは、次に合う節（先に試して合った節）を指す。
-  // sub_atom の AtomGen は、次に試す候補の Before を next に、Length をここに置く（レビュー M32）。デバッガの番兵
-  // Pick::DebugBox は、開いたときに決めた箱の深さをここに置く（debug_box.cpp の open_depth）。
-  std::size_t cursor = kNoClause;
-  IndexKey key;
-  std::uint32_t pred_module = 0;
-  std::uint32_t pred_name = 0;
-  std::uint16_t pred_arity = 0;
-  // else_goal と recovery を動かす文脈モジュール。
-  std::uint32_t module = 0;
-  std::size_t cut = 0;
+  IndexKey key{};
   GoalRef else_goal;
   // 選択点の種類によっては、組込が状態のセルを置く（operators.cpp）。null は空と同じ。
   EnvRef env;
+  GoalRef recovery;
+  // Pick::Collect の収集の状態。ほかの選択点では null。
+  CollectRef collect;
+  Cell pattern{};
   std::uint64_t cont = kNoFrame;
   // 0 は *-> の else ではない印。64 ビットなので、決定的に外れる *-> を何回まわしてもあふれない（ADR 0012）。
   std::uint64_t soft_id = 0;
-  bool cond_ok = false;
-  bool armed = false;
-  std::size_t extras_mark = 0;
-  // 0 は束縛の水位だけで、選択点ではない。catch_log と scan_log はこの番号で同じ枠かを確かめる。
-  std::uint64_t effect_id = 0;
-  // 積んだときの Impl::catch_log の長さ。やり直すとき、これより後に無効にした Catch を有効に戻す。
-  std::size_t catch_mark = 0;
-  Cell pattern{};
-  GoalRef recovery;
+  // else_goal・recovery・CallCleanup を動かす文脈モジュール。
+  std::uint32_t module = 0;
   // 節ではない組込のやり直し。1 は atom_concat、2 は sub_atom、3 は旗、4 は current_op、
   // 5 は current_char_conversion、6 は length。
   std::uint8_t gen_kind = 0;
   SinkKind sink_kind = SinkKind::Stream;
+  bool cond_ok = false;
+  bool armed = false;
+  Heap* owner;
+};
+
+struct Entry {
+  Pick pick = Pick::Clauses;
+  std::uint16_t pred_arity = 0;
+  std::uint32_t pred_module = 0;
+  std::uint32_t pred_name = 0;
+  std::size_t heap_mark = 0;
+  std::size_t trail_mark = 0;
+  std::size_t extras_mark = 0;
+  std::uint64_t redo_goal = kNoFrame;
+  std::size_t cut = 0;
+  // 0 は束縛の水位だけで、選択点ではない。catch_log と scan_log はこの番号で同じ枠かを確かめる。
+  std::uint64_t effect_id = 0;
+  // 積んだときの Impl::catch_log の長さ。やり直すとき、これより後に無効にした Catch を有効に戻す。
+  std::size_t catch_mark = 0;
   // Pick::Native のやり直しで呼ぶ生成関数・その単位と、2 本の静的候補列（節の順で遅延マージする、ADR 0009 改訂）。
   rt::NativeProc native = nullptr;
   const rt::UnitState* native_unit = nullptr;
   std::span<const std::uint32_t> native_states{};
   std::span<const std::uint32_t> native_other{};
-  // Pick::Collect の収集の状態。ほかの選択点では null。
-  CollectRef collect;
-};
+  // Clauses・Retract・ClauseScan は次に試す節の番号（尽きたら kNoClause）。sub_atom の AtomGen は Length、
+  // デバッガの番兵 Pick::DebugBox は開いたときの深さをここに置く。
+  std::size_t cursor = kNoClause;
+  // Clauses・Retract・ClauseScan の走査を始めたときの Impl::db_generation。消した節がまだこの走査に届くかを決める。
+  std::uint64_t generation = 0;
+  // candidates の次の添字。節の走査では ClauseWalk::hint、AtomGen ではオフセット、Capture では元の流れ、DebugBox では箱の番号。
+  std::size_t next = 0;
+  std::unique_ptr<EntryAux> aux;
 
-// Pick::Native の残りの候補があるか。2 本の span か、push_branch / push_soft の candidates をみる。
-[[nodiscard]] inline bool native_has_more(const Entry& entry) {
-  return (!entry.native_states.empty() || !entry.native_other.empty() || entry.next < entry.candidates.size()) &&
-         !(entry.soft_id != 0 && entry.cond_ok);
+  [[nodiscard]] EntryAux& ensure_aux(Heap& heap) {
+    if (!aux) aux = std::make_unique<EntryAux>(heap);
+    return *aux;
+  }
+};
+static_assert(sizeof(Entry) <= 160);
+
+[[nodiscard]] inline IndexKey entry_key(const Entry& entry) noexcept {
+  return entry.aux ? entry.aux->key : IndexKey{};
+}
+
+inline void set_entry_key(Entry& entry, Heap& heap, const IndexKey& key) {
+  if (key.kind != KeyKind::Any) entry.ensure_aux(heap).key = key;
+  else if (entry.aux) entry.aux->key = key;
+}
+
+// Pick::Native の残りの候補があるか。aux が無ければ 2 本の静的 span だけを直に見る（ADR 0032）。
+[[nodiscard]] inline bool native_has_more(const Entry& entry) noexcept {
+  if (!entry.aux) return !entry.native_states.empty() || !entry.native_other.empty();
+  return (!entry.native_states.empty() || !entry.native_other.empty() ||
+          entry.next < entry.aux->candidates.size()) &&
+         !(entry.aux->soft_id != 0 && entry.aux->cond_ok);
 }
 
 // Native は extras に載せない。語 1 の第 63 ビットが立った制御枠で、ヒープに関数と節の変数を持つ（ADR 0009）。

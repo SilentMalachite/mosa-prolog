@@ -212,7 +212,7 @@ std::optional<Cell> set_problem(Impl& machine, Cell flag, Cell value) {
 void push_flag(Impl& machine, const Goal& goal, std::size_t next, std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kFlagGen;
+  entry.ensure_aux(machine.heap).gen_kind = kFlagGen;
   entry.next = next;
   entry.redo_goal = goal.at;
   entry.heap_mark = heap_mark;
@@ -297,11 +297,12 @@ DoubleQuotes current_double_quotes(const Impl& machine) { return machine.quotes;
 
 bool redo_flag_gen(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
+  const auto next = top.next;
   machine.stack.pop_back();
-  return prove_flags(machine, goal, top.next);
+  return prove_flags(machine, goal, next);
 }
 
 int apply_flag_directive(Impl& machine, Cell directive) {

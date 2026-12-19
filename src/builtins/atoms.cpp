@@ -91,7 +91,7 @@ void succeed(Impl& machine, const Goal& goal) { machine.ip = goal.cont; }
 void push_concat(Impl& machine, const Goal& goal, std::size_t next, std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kConcat;
+  entry.ensure_aux(machine.heap).gen_kind = kConcat;
   entry.next = next;
   entry.redo_goal = goal.at;
   entry.heap_mark = heap_mark;
@@ -458,16 +458,18 @@ bool code_point_cell(const Impl& machine, Cell cell) {
 
 bool redo_atoms(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
-  if (machine.stack.back().gen_kind == 3) return redo_flag_gen(machine);
-  if (machine.stack.back().gen_kind == 4) return redo_current_op(machine);
-  if (machine.stack.back().gen_kind == 5) return redo_current_char_conversion(machine);
-  if (machine.stack.back().gen_kind == 6) return redo_length_gen(machine);
-  if (machine.stack.back().gen_kind == kSub) return redo_sub_atom(machine);
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  const std::uint8_t kind = machine.stack.back().aux ? machine.stack.back().aux->gen_kind : 0;
+  if (kind == 3) return redo_flag_gen(machine);
+  if (kind == 4) return redo_current_op(machine);
+  if (kind == 5) return redo_current_char_conversion(machine);
+  if (kind == 6) return redo_length_gen(machine);
+  if (kind == kSub) return redo_sub_atom(machine);
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
+  const auto next = top.next;
   machine.stack.pop_back();
-  return prove_concat(machine, goal, top.next, concat_total(machine, goal));
+  return prove_concat(machine, goal, next, concat_total(machine, goal));
 }
 
 bool builtin_atom_length(Impl& machine, const Goal& goal) {

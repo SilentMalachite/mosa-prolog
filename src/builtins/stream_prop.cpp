@@ -249,8 +249,7 @@ void push_gen(Impl& machine, const Goal& goal, std::span<const std::size_t> hits
               std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::StreamGen;
-  entry.candidates = id_list(machine);
-  entry.candidates.assign(hits.begin(), hits.end());
+  entry.ensure_aux(machine.heap).candidates.assign(hits.begin(), hits.end());
   entry.next = next;
   entry.redo_goal = goal.at;
   entry.heap_mark = heap_mark;
@@ -531,11 +530,13 @@ void run_stream_property(Impl& machine, const Goal& goal) {
 
 bool redo_stream_prop(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::StreamGen) return false;
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
+  const IdList candidates = std::move(top.aux->candidates);
+  const auto next = top.next;
   machine.stack.pop_back();
-  return prove_props(machine, goal, top.candidates, top.next);
+  return prove_props(machine, goal, candidates, next);
 }
 
 }  // namespace mosa

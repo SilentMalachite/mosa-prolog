@@ -75,7 +75,7 @@ void push_scan(Impl& machine, Pick pick, const Goal& goal, PredKey key, IdList&&
                std::size_t next, std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = pick;
-  entry.candidates = std::move(matches);
+  entry.ensure_aux(machine.heap).candidates = std::move(matches);
   entry.next = next;
   entry.redo_goal = goal.at;
   entry.pred_module = key.module;
@@ -90,7 +90,7 @@ void push_scan(Impl& machine, Pick pick, const Goal& goal, PredKey key, IdList&&
 // 第1引数を束縛した clause/2 はその鍵の候補だけを、未束縛ならどの節もカーソルで歩く（ADR 0015 とその改訂）。
 Entry clause_scan(Impl& machine, const Goal& goal, PredKey key, Cell head) {
   Entry scan = scan_entry(Pick::ClauseScan, goal, key, machine.db_generation);
-  scan.key = head_key(machine, head);
+  set_entry_key(scan, machine.heap, head_key(machine, head));
   return scan;
 }
 
@@ -291,7 +291,7 @@ bool redo_pred_gen(Impl& machine) {
   apply_catches(machine, top);
   const auto at = top.redo_goal;
   const auto next = top.next;
-  IdList candidates = std::move(top.candidates);
+  IdList candidates = std::move(top.aux->candidates);
   machine.stack.pop_back();
   return take_pred(machine, read_goal(machine, at), std::move(candidates), next);
 }

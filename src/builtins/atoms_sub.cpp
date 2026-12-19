@@ -357,7 +357,7 @@ bool bind_pick(Impl& machine, const Goal& goal, const SubQuery& query, SubPick p
 void push_sub(Impl& machine, const Goal& goal, SubPick pick, std::size_t heap_mark, std::size_t trail_mark) {
   Entry entry;
   entry.pick = Pick::AtomGen;
-  entry.gen_kind = kSubGen;
+  entry.ensure_aux(machine.heap).gen_kind = kSubGen;
   entry.next = pick.before;
   entry.cursor = pick.length;
   entry.redo_goal = goal.at;
@@ -424,13 +424,15 @@ void run_sub_atom(Impl& machine, const Goal& goal) {
 }
 
 bool redo_sub_atom(Impl& machine) {
-  apply_catches(machine, machine.stack.back());
-  const Entry top = machine.stack.back();
+  Entry& top = machine.stack.back();
+  apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
+  const auto before = top.next;
+  const auto length = top.cursor;
   machine.stack.pop_back();
   const auto query = make_query(machine, goal);
   if (!query) return false;
-  return prove_sub(machine, goal, *query, seek(*query, top.next, top.cursor));
+  return prove_sub(machine, goal, *query, seek(*query, before, length));
 }
 
 }  // namespace mosa

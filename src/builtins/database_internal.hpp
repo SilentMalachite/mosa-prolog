@@ -77,7 +77,7 @@ std::optional<std::size_t> step_scan(Impl& machine, const Predicate& predicate, 
   const std::size_t at = clause_from(predicate, from);
   const bool known =
       redo && at < clauses.size() && clauses[at].id == scan.cursor && scan_usable(clauses[at], view);
-  ClauseWalk walk(predicate, scan.key, from, view, redo ? scan.next : kNoHint);
+  ClauseWalk walk(predicate, entry_key(scan), from, view, redo ? scan.next : kNoHint);
   const std::size_t position = known ? walk.next() : next_match(machine, predicate, walk, match);
   if (position >= clauses.size()) {
     scan.cursor = kNoClause;
