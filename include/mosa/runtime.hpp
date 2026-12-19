@@ -33,20 +33,8 @@ struct NativeEntry { std::string_view module; std::string_view name; std::uint16
                      std::uint64_t fingerprint; NativeProc proc; };
 struct NativeCallee { std::string_view module; std::string_view name; std::uint16_t arity; };
 enum class DispatchKind : std::uint8_t { Atom, Int, Big, Float, List, Fun };
-struct DispatchSpec {
-  DispatchKind kind;
-  std::uint16_t arity;
-  std::uint32_t atom_slot;
-  std::uint64_t bits;
-  std::span<const std::uint32_t> states;
-  std::uint16_t key_arg = 0;
-
-  constexpr DispatchSpec(DispatchKind spec_kind, std::uint16_t spec_arity, std::uint32_t spec_atom_slot,
-                         std::uint64_t spec_bits, std::span<const std::uint32_t> spec_states,
-                         std::uint16_t spec_key_arg = 0)
-      : kind(spec_kind), arity(spec_arity), atom_slot(spec_atom_slot), bits(spec_bits), states(spec_states),
-        key_arg(spec_key_arg) {}
-};
+struct DispatchSpec { DispatchKind kind; std::uint16_t arity; std::uint32_t atom_slot; std::uint64_t bits;
+                      std::span<const std::uint32_t> states; };
 struct NativeUnit {
   std::string_view name{};
   std::string_view source{};
@@ -301,9 +289,6 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
                                              std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
                                                              std::uint32_t table, Cell first);
-// UnitState::dispatches[table] に記録された判別引数 key_arg を frame から読んで状態列を引く（ADR 0032）。
-[[nodiscard]] std::span<const std::uint32_t> dispatch_first(const Machine::Impl& machine, const Regs& regs,
-                                                            std::uint64_t frame, std::uint32_t table);
 void cut_to(Machine::Impl& machine, std::size_t barrier);
 // cut_to が setup_call_cleanup/3 の後始末を外して積んだか。積んだら生成コードは続きを次の歩みへ回す（ADR 0016）。
 [[nodiscard]] bool cleanup_pending(const Machine::Impl& machine);

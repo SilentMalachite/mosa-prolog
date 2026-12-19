@@ -26,6 +26,9 @@
 namespace mosa_gen::mlists {
 mosa::rt::NativeUnit unit(std::string_view source);
 }
+namespace mosa_gen::mcslim {
+mosa::rt::NativeUnit unit(std::string_view source);
+}
 
 namespace {
 
@@ -43,6 +46,15 @@ static_assert(std::is_nothrow_move_assignable_v<mosa::Entry>);
 constexpr std::size_t kEntryAuxWords = (sizeof(mosa::EntryAux) + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t);
 
 bool has(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
+
+// 生成 C++ から特定の `void <proc>_call(...)` 本体だけを切り出し、節本体等の rt::arg と混同しないように照合する。
+std::string_view call_body(std::string_view source, std::string_view proc) {
+  const std::string header = "void " + std::string{proc} + "_call(";
+  const std::size_t start = source.find(header);
+  if (start == std::string_view::npos) return {};
+  const std::size_t end = source.find("\n}\n", start);
+  return end == std::string_view::npos ? source.substr(start) : source.substr(start, end - start + 3);
+}
 
 std::string read_text(const std::filesystem::path& path) {
   std::ifstream in{path, std::ios::binary};
@@ -101,9 +113,11 @@ void check_entry_layout_and_aux_accounting() {
   check(impl.stack.size() == 1 && impl.stack.back().aux == nullptr, "Pick::Native keeps aux == nullptr");
   const std::size_t state_with_one = impl.heap.state();
   impl.stack.pop_back();
-  check(impl.heap.state() == state_with_one, "steady-state pop keeps vector capacity charge unchanged");
+  // ADR 0010 改訂 5・ADR 0032: 再計上点（GC・drop_run 等）の間はピーク要素数を保持し、GC で現在の長さへ数え直す。
+  check(impl.heap.state() == state_with_one && impl.counted_vectors.stack == 1,
+        "pop between recount points retains peak stack charge");
   (void)rt::push_alternative(impl, regs, frame, &noop_proc, kRest);
-  check(impl.heap.state() == state_with_one, "steady-state push within capacity adds zero extra state words");
+  check(impl.heap.state() == state_with_one, "push within peak depth skips recount and adds zero state words");
 
   mosa::EntryAux& aux = impl.stack.back().ensure_aux(impl.heap);
   check(impl.stack.back().aux != nullptr && impl.heap.state() == state_with_one + kEntryAuxWords,
@@ -113,13 +127,16 @@ void check_entry_layout_and_aux_accounting() {
         "second ensure_aux is idempotent");
   impl.stack.pop_back();
   check(impl.heap.state() == state_with_one, "destroying EntryAux subtracts kEntryAuxWords from Heap::state");
+  mosa::collect_garbage(impl);
+  check(impl.counted_vectors.stack == 0 && impl.heap.state() == 0, "GC recounts empty choice stack back to 0");
 
+  (void)rt::push_alternative(impl, regs, impl.ip == mosa::kNoFrame ? 0 : impl.ip, &noop_proc, kRest);
   mosa::drop_run(impl);
   check(impl.counted_vectors.stack == 0, "drop_run resets counted_vectors.stack");
   const auto frame2 = mosa::write_goal_frame(impl, impl.atoms.intern("p"), impl.user_module, 0, mosa::kNoFrame,
                                              std::array<Cell, 1>{rt::small_int(1)});
   (void)rt::push_alternative(impl, regs, frame2, &noop_proc, kRest);
-  check(impl.counted_vectors.stack > 0, "push after drop_run re-charges reused stack capacity");
+  check(impl.counted_vectors.stack == 1, "push after drop_run re-charges reused stack capacity");
   mosa::drop_run(impl);
 }
 
@@ -196,92 +213,55 @@ void check_dispatch_codegen_non_first_arg() {
   check(tb && mosa::select_dispatch_arg(*tb) == 2 && !mosa::always_pushes_choice(*tb), "tbl/4 key_arg == 2");
 
   const auto emitted = mosa::codegen::emit_module(*machine, impl.user_module, "t");
-  check(has(emitted.source, "void pmem_2_step(") && has(emitted.source, "rt::arg(r, frame, 1)"),
-        "mem/2 emits arg-1 dispatch and self-tail loop");
-  check(has(emitted.source, "void pright_5fof_3_step(") && has(emitted.source, "void pnext_5fto_3_step(") &&
-            has(emitted.source, "rt::arg(r, frame, 2)"),
-        "right_of/3 and next_to/3 emit arg-2 dispatch and self-tail loops");
-  check(has(emitted.source, ", 2}") && has(emitted.source, "rt::lookup_dispatch(m, r, 0, first), kOther)"),
-        "tbl/4 emits DispatchSpec with key_arg == 2 and lookup_dispatch");
+  check(has(emitted.source, "void pmem_2_step(") &&
+            has(call_body(emitted.source, "pmem_2"), "const Cell first = rt::deref(rt::arg(r, frame, 1));"),
+        "pmem_2_call dispatches on arg 1 and enables self-tail loop");
+  check(has(emitted.source, "void pright_5fof_3_step(") &&
+            has(call_body(emitted.source, "pright_5fof_3"), "const Cell first = rt::deref(rt::arg(r, frame, 2));"),
+        "pright_5fof_3_call dispatches on arg 2 and enables self-tail loop");
+  check(has(emitted.source, "void pnext_5fto_3_step(") &&
+            has(call_body(emitted.source, "pnext_5fto_3"), "const Cell first = rt::deref(rt::arg(r, frame, 2));"),
+        "pnext_5fto_3_call dispatches on arg 2 and enables self-tail loop");
+  check(has(call_body(emitted.source, "pwrap0_2"), "const Cell first = rt::deref(rt::arg(r, frame, 1));"),
+        "pwrap0_2_call skips meta-wrapped arg 0 and dispatches on arg 1");
+  check(has(call_body(emitted.source, "ptbl_4"), "const Cell first = rt::deref(rt::arg(r, frame, 2));") &&
+            has(call_body(emitted.source, "ptbl_4"), "rt::lookup_dispatch(m, r, 0, first), kOther)"),
+        "ptbl_4_call reads arg 2 and passes it to lookup_dispatch");
 }
 
-constexpr std::string_view kZebraPreds =
-    "right_of(A, B, [B, A|_]).\nright_of(A, B, [_|Hs]) :- right_of(A, B, Hs).\n"
-    "next_to(A, B, [A, B|_]).\nnext_to(A, B, [B, A|_]).\nnext_to(A, B, [_|Hs]) :- next_to(A, B, Hs).\n";
-constinit rt::UnitTag kZebraTag{};
-constexpr std::array<rt::NativeCallee, 3> kZebraCalls{
+constinit rt::UnitTag kCallerTag{};
+constexpr std::array<rt::NativeCallee, 4> kRealCalls{
     rt::NativeCallee{"lists", "member", 2},
-    rt::NativeCallee{"user", "right_of", 3},
-    rt::NativeCallee{"user", "next_to", 3},
+    rt::NativeCallee{"cslim", "mem", 2},
+    rt::NativeCallee{"cslim", "right_of", 3},
+    rt::NativeCallee{"cslim", "next_to", 3},
 };
 
-void right_of_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
-void right_of_3_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == rt::kCall) {
-    static constexpr std::array<std::uint32_t, 2> kAll{rt::state_of(1, 0), rt::state_of(2, 0)};
-    const Cell key = rt::deref(rt::arg(r, frame, 2));
-    if (rt::unbound(key)) return first_of(m, r, frame, &right_of_3, &right_of_3_step, kAll);
-    if (key.tag() == Tag::Lis) return first_of(m, r, frame, &right_of_3, &right_of_3_step, kAll, {});
-    return rt::fail(m);
-  }
-  const Cell list = rt::deref(rt::arg(r, frame, 2));
-  if (list.tag() != Tag::Lis) return rt::fail(m);
-  if (state == rt::state_of(1, 0)) {
-    const Cell rest = rt::deref(rt::tail(list));
-    if (rest.tag() != Tag::Lis) return rt::fail(m);
-    if (!rt::unify(m, rt::arg(r, frame, 1), rt::head(list))) return rt::fail(m);
-    if (!rt::unify(m, rt::arg(r, frame, 0), rt::head(rest))) return rt::fail(m);
-    return rt::proceed(m, rt::frame_cont(r, frame));
-  }
-  const std::array<Cell, 3> args{rt::arg(r, frame, 0), rt::arg(r, frame, 1), rt::tail(list)};
-  return rt::call_goal(m, r, 1, args, rt::frame_cont(r, frame), r.cut);
-}
-void right_of_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  right_of_3_step(m, r, frame, state);
-}
-
-void next_to_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state);
-void next_to_3_step(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == rt::kCall) {
-    static constexpr std::array<std::uint32_t, 3> kAll{rt::state_of(1, 0), rt::state_of(2, 0), rt::state_of(3, 0)};
-    const Cell key = rt::deref(rt::arg(r, frame, 2));
-    if (rt::unbound(key)) return first_of(m, r, frame, &next_to_3, &next_to_3_step, kAll);
-    if (key.tag() == Tag::Lis) return first_of(m, r, frame, &next_to_3, &next_to_3_step, kAll, {});
-    return rt::fail(m);
-  }
-  const Cell list = rt::deref(rt::arg(r, frame, 2));
-  if (list.tag() != Tag::Lis) return rt::fail(m);
-  if (state == rt::state_of(1, 0) || state == rt::state_of(2, 0)) {
-    const Cell rest = rt::deref(rt::tail(list));
-    if (rest.tag() != Tag::Lis) return rt::fail(m);
-    const std::size_t first_idx = (state == rt::state_of(1, 0)) ? 0 : 1;
-    if (!rt::unify(m, rt::arg(r, frame, first_idx), rt::head(list))) return rt::fail(m);
-    if (!rt::unify(m, rt::arg(r, frame, 1 - first_idx), rt::head(rest))) return rt::fail(m);
-    return rt::proceed(m, rt::frame_cont(r, frame));
-  }
-  const std::array<Cell, 3> args{rt::arg(r, frame, 0), rt::arg(r, frame, 1), rt::tail(list)};
-  return rt::call_goal(m, r, 2, args, rt::frame_cont(r, frame), r.cut);
-}
-void next_to_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  next_to_3_step(m, r, frame, state);
-}
-
-// テスト 2b: lists:member/2・right_of/3・next_to/3 に [] を渡したときヒープ確保 0・スピル 0・選択点 0 で即失敗すること。
+// テスト 2b: ビルド時に mosac が生成した本物の C++ 関数（lists:member/2、cslim:mem/2・right_of/3・next_to/3）に
+// [] を渡したとき、ヒープ確保 0・レジスタスピル 0・選択点 0 で即失敗することを確認する。
 void check_zero_choice_immediate_fail_on_nil() {
   const std::string lists_src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "lib" / "lists.pl");
+  const std::string cslim_src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "cslim.pl");
   auto machine = Machine::create();
   check(rt::install_unit(*machine, mosa_gen::mlists::unit(lists_src)), "install generated mosa_pl_lists");
-  const std::vector<rt::NativeEntry> entries{entry_of(kZebraPreds, "right_of", 3, &right_of_3),
-                                             entry_of(kZebraPreds, "next_to", 3, &next_to_3)};
-  check(rt::install_unit(*machine, rt::NativeUnit{"zebra_t", kZebraPreds, &kZebraTag, entries, {}, kZebraCalls}),
-        "install zebra_t");
+  check(rt::install_unit(*machine, mosa_gen::mcslim::unit(cslim_src)), "install generated cslim unit");
+  check(rt::install_unit(*machine, rt::NativeUnit{"caller_t", "caller_ok.\n", &kCallerTag, {}, {}, kRealCalls}),
+        "install caller_t");
   auto& impl = mosa::engine_impl(*machine);
-  const rt::Regs regs = rt::regs(impl, kZebraTag);
-  const Cell nil = impl.heap.atom(impl.atoms.intern("[]"));
+  const std::uint32_t cslim_mod = impl.atoms.intern("cslim");
+  const auto find_cslim = [&](std::string_view name, std::uint16_t arity) -> const mosa::Predicate* {
+    return mosa::find_pred(impl, mosa::PredKey{cslim_mod, impl.atoms.intern(name), arity});
+  };
+  const auto* mix1 = find_cslim("mix1", 3);
+  const auto* tbl2 = find_cslim("tbl2", 4);
+  check(mix1 != nullptr && mix1->native != nullptr && mix1->native_prefers_heap,
+        "cslim:mix1/3 with 2 keyless clauses on arg 1 sets native_prefers_heap");
+  check(tbl2 != nullptr && tbl2->native != nullptr && !tbl2->native_prefers_heap,
+        "cslim:tbl2/4 with 1 keyless clause on arg 2 keeps !native_prefers_heap");
 
+  const rt::Regs regs = rt::regs(impl, kCallerTag);
+  const Cell nil = impl.heap.atom(impl.atoms.intern("[]"));
   const auto assert_zero_alloc_fail = [&](std::uint32_t callee, std::size_t arity, std::string_view label) {
-    // MOSA_GC_STRESS=1 で run_loop 先頭の安全点が読み込み時の不要語を回収して語数が減らないよう先に詰め、
-    // 呼び出しごとに新しい変数を引数レジスタへ載せてヒープ増分 0 と選択点 0 を確かめる。
     mosa::collect_garbage(impl);
     std::vector<Cell> args;
     for (std::size_t i = 0; i + 1 < arity; ++i) args.push_back(impl.heap.fresh_ref());
@@ -296,107 +276,33 @@ void check_zero_choice_immediate_fail_on_nil() {
     mosa::drop_run(impl);
   };
   assert_zero_alloc_fail(0, 2, "lists:member(X, [])");
-  assert_zero_alloc_fail(1, 3, "right_of(A, B, [])");
-  assert_zero_alloc_fail(2, 3, "next_to(A, B, [])");
-
-  auto ref = Machine::create();
-  check(ref->load_program(kZebraPreds).ok, "load reference zebra preds");
-  check(collect_answers(*machine, "right_of(X, Y, [a, b, c]).") == collect_answers(*ref, "right_of(X, Y, [a, b, c])."),
-        "right_of/3 matches interpreter answer order");
-  check(collect_answers(*machine, "next_to(X, Y, [a, b, c]).") == collect_answers(*ref, "next_to(X, Y, [a, b, c])."),
-        "next_to/3 matches interpreter answer order");
+  assert_zero_alloc_fail(1, 2, "cslim:mem(X, [])");
+  assert_zero_alloc_fail(2, 3, "cslim:right_of(A, B, [])");
+  assert_zero_alloc_fail(3, 3, "cslim:next_to(A, B, [])");
 }
 
-constexpr std::string_view kOrderLibSrc =
-    ":- module(adr0032_ord, [mix1/3, tbl2/4]).\n"
-    "mix1(_, a, 1).\nmix1(_, _, 2).\nmix1(_, b, 3).\nmix1(_, a, 4).\nmix1(_, _, 5).\n"
-    "tbl2(_, _, k0, 10).\ntbl2(_, _, k1, 20).\ntbl2(_, _, _, 30).\ntbl2(_, _, k2, 40).\ntbl2(_, _, k3, 50).\n"
-    "tbl2(_, _, k4, 60).\ntbl2(_, _, k5, 70).\ntbl2(_, _, k6, 80).\ntbl2(_, _, k0, 90).\ntbl2(_, _, k7, 100).\n";
-constinit rt::UnitTag kOrderTag{};
-constexpr std::array<std::string_view, 10> kOrderAtoms{"a", "b", "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7"};
-constexpr std::array<std::uint32_t, 9> kTblKeyStates{
-    rt::state_of(1, 0), rt::state_of(9, 0), rt::state_of(2, 0), rt::state_of(4, 0), rt::state_of(5, 0),
-    rt::state_of(6, 0), rt::state_of(7, 0), rt::state_of(8, 0), rt::state_of(10, 0),
-};
-constexpr std::array<rt::DispatchSpec, 8> kTblSpecs{
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 2, 0, {kTblKeyStates.data() + 0, 2}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 3, 0, {kTblKeyStates.data() + 2, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 4, 0, {kTblKeyStates.data() + 3, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 5, 0, {kTblKeyStates.data() + 4, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 6, 0, {kTblKeyStates.data() + 5, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 7, 0, {kTblKeyStates.data() + 6, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 8, 0, {kTblKeyStates.data() + 7, 1}, 2},
-    rt::DispatchSpec{rt::DispatchKind::Atom, 0, 9, 0, {kTblKeyStates.data() + 8, 1}, 2},
-};
-constexpr std::array<std::span<const rt::DispatchSpec>, 1> kOrderDispatches{kTblSpecs};
-
-void mix1_3(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == rt::kCall) {
-    static constexpr std::array<std::uint32_t, 5> kAll{
-        rt::state_of(1, 0), rt::state_of(2, 0), rt::state_of(3, 0), rt::state_of(4, 0), rt::state_of(5, 0)};
-    static constexpr std::array<std::uint32_t, 2> kOther{rt::state_of(2, 0), rt::state_of(5, 0)};
-    static constexpr std::array<std::uint32_t, 2> kKeyA{rt::state_of(1, 0), rt::state_of(4, 0)};
-    static constexpr std::array<std::uint32_t, 1> kKeyB{rt::state_of(3, 0)};
-    const Cell key = rt::deref(rt::arg(r, frame, 1));
-    if (rt::unbound(key)) return first_of(m, r, frame, &mix1_3, &mix1_3, kAll);
-    if (key.raw() == rt::atom_cell(r.atoms[0]).raw()) return first_of(m, r, frame, &mix1_3, &mix1_3, kKeyA, kOther);
-    if (key.raw() == rt::atom_cell(r.atoms[1]).raw()) return first_of(m, r, frame, &mix1_3, &mix1_3, kKeyB, kOther);
-    return first_of(m, r, frame, &mix1_3, &mix1_3, kOther);
-  }
-  const std::uint32_t clause = state >> 16U;
-  if ((clause == 1 || clause == 4) && !rt::unify(m, rt::arg(r, frame, 1), rt::atom_cell(r.atoms[0]))) return rt::fail(m);
-  if (clause == 3 && !rt::unify(m, rt::arg(r, frame, 1), rt::atom_cell(r.atoms[1]))) return rt::fail(m);
-  if (!rt::unify(m, rt::arg(r, frame, 2), rt::small_int(static_cast<std::int64_t>(clause)))) return rt::fail(m);
-  rt::proceed(m, rt::frame_cont(r, frame));
-}
-
-void tbl2_4(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == rt::kCall) {
-    static constexpr std::array<std::uint32_t, 10> kAll{
-        rt::state_of(1, 0), rt::state_of(2, 0), rt::state_of(3, 0), rt::state_of(4, 0), rt::state_of(5, 0),
-        rt::state_of(6, 0), rt::state_of(7, 0), rt::state_of(8, 0), rt::state_of(9, 0), rt::state_of(10, 0)};
-    static constexpr std::array<std::uint32_t, 1> kOther{rt::state_of(3, 0)};
-    const Cell key = rt::deref(rt::arg(r, frame, 2));
-    if (rt::unbound(key)) return first_of(m, r, frame, &tbl2_4, &tbl2_4, kAll);
-    return first_of(m, r, frame, &tbl2_4, &tbl2_4, rt::dispatch_first(m, r, frame, 0), kOther);
-  }
-  static constexpr std::array<std::size_t, 10> kAtomIdx{2, 3, 99, 4, 5, 6, 7, 8, 2, 9};
-  const std::uint32_t clause = state >> 16U;
-  if (clause == 0 || clause > 10) return rt::fail(m);
-  const std::size_t slot = kAtomIdx[clause - 1];
-  if (slot < 10 && !rt::unify(m, rt::arg(r, frame, 2), rt::atom_cell(r.atoms[slot]))) return rt::fail(m);
-  if (!rt::unify(m, rt::arg(r, frame, 3), rt::small_int(static_cast<std::int64_t>(clause) * 10))) return rt::fail(m);
-  rt::proceed(m, rt::frame_cont(r, frame));
-}
-
-// テスト 2c: key_arg = 1, 2 の未束縛全節順・鍵あり/鍵なし混在の順序保全・bundle_library 経由の dispatch_first を検証。
+// テスト 2c: 本物の mosac 生成単位（cslim.pl）を bundle_library で同梱し、key_arg = 1, 2 の未束縛全節順・
+// 鍵あり/鍵なし混在の順序保全・meta_predicate 第 1 引数スキップ・8 キー表がインタプリタと完全一致することを検証。
 void check_non_first_dispatch_order_and_table() {
-  const std::vector<rt::NativeEntry> entries{entry_of(kOrderLibSrc, "mix1", 3, &mix1_3, "adr0032_ord"),
-                                             entry_of(kOrderLibSrc, "tbl2", 4, &tbl2_4, "adr0032_ord")};
-  rt::bundle_library("adr0032_ord",
-                     rt::NativeUnit{"adr0032_ord", kOrderLibSrc, &kOrderTag, entries, kOrderAtoms, {}, kOrderDispatches});
+  const std::string cslim_src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "cslim.pl");
+  rt::bundle_library("cslim", mosa_gen::mcslim::unit(cslim_src));
 
   auto native_m = Machine::create();
-  check(native_m->load_program(":- use_module(library(adr0032_ord)).\n").ok, "load bundled adr0032_ord");
+  check(native_m->load_program(":- use_module(library(cslim)).\nuser_ok.\n").ok, "load bundled generated cslim");
   auto interp_m = Machine::create();
-  check(interp_m->load_program(kOrderLibSrc).ok, "load interpreted adr0032_ord");
+  check(interp_m->load_program(cslim_src).ok && interp_m->load_program("user_ok.\n").ok, "load interpreted cslim");
 
-  constexpr std::array<std::string_view, 8> kQueries{
-      "mix1(x, a, R).",       "mix1(x, b, R).",         "mix1(x, [], R).",         "mix1(x, K, R).",
-      "tbl2(x, y, k0, R).",   "tbl2(x, y, k5, R).",     "tbl2(x, y, [], R).",      "tbl2(x, y, K, R).",
+  constexpr std::array<std::string_view, 14> kQueries{
+      "right_of(X, Y, [a, b, c]).", "next_to(X, Y, [a, b, c]).",
+      "mix1(x, a, R).",             "mix1(x, b, R).",             "mix1(x, [], R).",       "mix1(x, K, R).",
+      "tbl2(x, y, k0, R).",         "tbl2(x, y, k5, R).",         "tbl2(x, y, [], R).",    "tbl2(x, y, K, R).",
+      "wrap0(user_ok, a).",         "wrap0(user_ok, b).",         "wrap0(user_ok, []).",   "wrap0(user_ok, K).",
   };
   for (const std::string_view q : kQueries) {
-    const std::string mod_q = "adr0032_ord:" + std::string{q};
+    const std::string mod_q = "cslim:" + std::string{q};
     check(collect_answers(*native_m, q) == collect_answers(*interp_m, mod_q),
-          "native vs interpreter order matches for " + std::string{q});
+          "generated vs interpreter order matches for " + std::string{q});
   }
-
-  auto& impl = mosa::engine_impl(*native_m);
-  const rt::Regs regs = rt::regs(impl, kOrderTag);
-  check(rt::dispatch_first(impl, regs, mosa::kNoFrame, 0).empty(), "dispatch_first rejects kNoFrame");
-  check(rt::dispatch_first(impl, regs, rt::kRegFrame, 99).empty(), "dispatch_first rejects out-of-range table");
-  impl.native_arity = 2;
-  check(rt::dispatch_first(impl, regs, rt::kRegFrame, 0).empty(), "dispatch_first guards under-arity kRegFrame");
 }
 
 // テスト 3a: EntryAux を使う setup_call_cleanup/3・catch/3・*->・findall/bagof/setof・with_output_to/2 の回帰検証。

@@ -74,28 +74,27 @@ void collect_buckets(const ClauseList& clauses, std::uint16_t key_arg, std::vect
   }
 }
 
-std::string spec_literal(UnitTables& tables, const IndexKey& key, std::size_t offset, std::size_t count,
-                         std::uint16_t key_arg) {
-  const std::string tail = "{kKeyStates.data() + " + std::to_string(offset) + ", " + std::to_string(count) + "}, " +
-                           std::to_string(key_arg) + "}";
+std::string spec_literal(UnitTables& tables, const IndexKey& key, std::size_t offset, std::size_t count) {
+  const std::string span = "{kKeyStates.data() + " + std::to_string(offset) + ", " + std::to_string(count) + "}";
   const auto slot = [&] { return std::to_string(tables.atom(static_cast<std::uint32_t>(key.value))); };
   switch (key.kind) {
-    case KeyKind::Atom: return "rt::DispatchSpec{rt::DispatchKind::Atom, 0, " + slot() + ", 0, " + tail;
+    case KeyKind::Atom: return "rt::DispatchSpec{rt::DispatchKind::Atom, 0, " + slot() + ", 0, " + span + "}";
     case KeyKind::Int:
-      return "rt::DispatchSpec{rt::DispatchKind::Int, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + tail;
+      return "rt::DispatchSpec{rt::DispatchKind::Int, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + span + "}";
     case KeyKind::Big:
-      return "rt::DispatchSpec{rt::DispatchKind::Big, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + tail;
+      return "rt::DispatchSpec{rt::DispatchKind::Big, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + span + "}";
     case KeyKind::Float:
-      return "rt::DispatchSpec{rt::DispatchKind::Float, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + tail;
-    case KeyKind::List: return "rt::DispatchSpec{rt::DispatchKind::List, 0, 0, 0, " + tail;
+      return "rt::DispatchSpec{rt::DispatchKind::Float, 0, 0, std::uint64_t{" + hex64(key.value) + "}, " + span + "}";
+    case KeyKind::List: return "rt::DispatchSpec{rt::DispatchKind::List, 0, 0, 0, " + span + "}";
     case KeyKind::Fun:
-      return "rt::DispatchSpec{rt::DispatchKind::Fun, " + std::to_string(key.arity) + ", " + slot() + ", 0, " + tail;
-    default: return "rt::DispatchSpec{rt::DispatchKind::List, 0, 0, 0, " + tail;
+      return "rt::DispatchSpec{rt::DispatchKind::Fun, " + std::to_string(key.arity) + ", " + slot() + ", 0, " + span +
+             "}";
+    default: return "rt::DispatchSpec{rt::DispatchKind::List, 0, 0, 0, " + span + "}";
   }
 }
 
 // 8 キー以上の述語向けに、連結状態列 kKeyStates と DispatchSpec 配列を tables.dispatches に登録して添字を返す。
-std::size_t register_dispatch(UnitTables& tables, const std::vector<KeyBucket>& buckets, std::uint16_t key_arg) {
+std::size_t register_dispatch(UnitTables& tables, const std::vector<KeyBucket>& buckets) {
   std::string states;
   std::string specs;
   std::size_t offset = 0;
@@ -103,8 +102,7 @@ std::size_t register_dispatch(UnitTables& tables, const std::vector<KeyBucket>& 
     for (const std::uint32_t clause : bucket.clauses) {
       states += (states.empty() ? "" : ", ") + state_text(clause, 0);
     }
-    specs += (specs.empty() ? "    " : ",\n    ") +
-             spec_literal(tables, bucket.key, offset, bucket.clauses.size(), key_arg);
+    specs += (specs.empty() ? "    " : ",\n    ") + spec_literal(tables, bucket.key, offset, bucket.clauses.size());
     offset += bucket.clauses.size();
   }
   const std::string entry = "static constexpr std::array<std::uint32_t, " + std::to_string(offset) + "> kKeyStates{\n    " +
@@ -137,7 +135,7 @@ std::string small_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const
 
 std::string table_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const std::vector<KeyBucket>& buckets,
                                 std::string_view call, std::string_view other_arg) {
-  const std::size_t index = register_dispatch(tables, buckets, key_arg);
+  const std::size_t index = register_dispatch(tables, buckets);
   std::string out = "  const Cell first = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
   out += "  if (rt::unbound(first)) return " + std::string{call} + "kAll);\n";
   out += "  return " + std::string{call} + "rt::lookup_dispatch(m, r, " + std::to_string(index) + ", first), " +

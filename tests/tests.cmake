@@ -557,9 +557,17 @@ target_link_libraries(native_reattach_test PRIVATE mosa_lib)
 add_test(NAME native_reattach COMMAND $<TARGET_FILE:native_reattach_test>)
 set_tests_properties(native_reattach PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 
-# ADR 0032。Entry/EntryAux 分離によるサイズ上限と heap_limit 計上、非第 1 引数ディスパッチ（[] 即失敗・順序保全）、
-# および制御構文・解収集・出力捕獲・デバッガの回帰検証。
-add_executable(choice_slim_test tests/cpp/choice_slim_test.cpp)
+# ADR 0032。Entry/EntryAux 分離によるサイズ上限と heap_limit 計上、ビルド時 mosac 生成単位（cslim.pl）による
+# 非第 1 引数ディスパッチ（[] 即失敗・順序保全・meta_predicate・8 キー表）、および制御構文・解収集・出力捕獲・デバッガの回帰検証。
+set(choice_slim_unit_cpp "${CMAKE_BINARY_DIR}/test_units/cslim.cpp")
+add_custom_command(OUTPUT "${choice_slim_unit_cpp}"
+  COMMAND "${CMAKE_COMMAND}" -E env "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib"
+    "$<TARGET_FILE:mosac>" emit --library "${CMAKE_SOURCE_DIR}/tests/cpp/data/cslim.pl"
+    -o "${CMAKE_BINARY_DIR}/test_units"
+  DEPENDS mosac "${CMAKE_SOURCE_DIR}/tests/cpp/data/cslim.pl"
+  COMMENT "mosac emit --library cslim.pl"
+  VERBATIM)
+add_executable(choice_slim_test tests/cpp/choice_slim_test.cpp "${choice_slim_unit_cpp}")
 target_include_directories(choice_slim_test PRIVATE tests/cpp src)
 target_compile_definitions(choice_slim_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(choice_slim_test PRIVATE mosa_pl_lists mosa_lib)

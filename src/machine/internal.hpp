@@ -68,7 +68,6 @@ struct DispatchSlot {
 struct NativeDispatch {
   std::vector<DispatchSlot> slots;
   std::size_t mask = 0;
-  std::uint16_t key_arg = 0;
 };
 
 // Machine ごとの単位の表。番号は単位の中だけで振るので、単位の添字 slot と要素番地で O(1) 解決する。

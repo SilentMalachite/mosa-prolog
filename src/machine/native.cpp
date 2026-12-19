@@ -112,7 +112,6 @@ IndexKey spec_key(const rt::UnitState& state, const rt::DispatchSpec& spec) {
 // 負荷率 0.5 以下の 2 のべき乗オープンアドレス表を単位登録時に 1 度だけ作る。
 rt::NativeDispatch build_dispatch(const rt::UnitState& state, std::span<const rt::DispatchSpec> specs) {
   rt::NativeDispatch table;
-  if (!specs.empty()) table.key_arg = specs.front().key_arg;
   const std::size_t cap = std::bit_ceil(std::max<std::size_t>(16, specs.size() * 2));
   table.slots.resize(cap);
   table.mask = cap - 1;
@@ -590,19 +589,6 @@ std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, con
     pos = (pos + 1) & dispatch.mask;
   }
   return {};
-}
-
-std::span<const std::uint32_t> dispatch_first(const Machine::Impl& machine, const Regs& regs, std::uint64_t frame,
-                                              std::uint32_t table) {
-  if (regs.unit == nullptr || table >= regs.unit->dispatches.size()) return {};
-  const std::uint16_t key_arg = regs.unit->dispatches[table].key_arg;
-  if (frame == kRegFrame) {
-    if (key_arg >= machine.native_arity || key_arg >= kMaxRegArgs) return {};
-  } else if (frame == kNoFrame || machine.heap.word_at(frame) == 0 ||
-             key_arg >= goal_word_arity(machine.heap.word_at(frame + 1))) {
-    return {};
-  }
-  return lookup_dispatch(machine, regs, table, deref(arg(regs, frame, key_arg)));
 }
 
 }  // namespace rt
