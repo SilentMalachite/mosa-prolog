@@ -557,6 +557,15 @@ target_link_libraries(native_reattach_test PRIVATE mosa_lib)
 add_test(NAME native_reattach COMMAND $<TARGET_FILE:native_reattach_test>)
 set_tests_properties(native_reattach PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 
+# ADR 0032。Entry/EntryAux 分離によるサイズ上限と heap_limit 計上、非第 1 引数ディスパッチ（[] 即失敗・順序保全）、
+# および制御構文・解収集・出力捕獲・デバッガの回帰検証。
+add_executable(choice_slim_test tests/cpp/choice_slim_test.cpp)
+target_include_directories(choice_slim_test PRIVATE tests/cpp src)
+target_compile_definitions(choice_slim_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(choice_slim_test PRIVATE mosa_pl_lists mosa_lib)
+add_test(NAME choice_slim COMMAND $<TARGET_FILE:choice_slim_test>)
+set_tests_properties(choice_slim PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
 # MOSA_TRANSCRIPT=1 の管の出力が端末の表示と同じになる（リリース 0.1.0 Task 3、マニュアルの検査の土台）。
 foreach(transcript_case query more read order ja)
   set(transcript_lang en_US.UTF-8)
