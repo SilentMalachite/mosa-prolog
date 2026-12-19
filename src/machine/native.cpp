@@ -276,7 +276,7 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
     entry.pred_arity = predicate.arity;
     entry.generation = machine.db_generation;
     entry.cursor = predicate.native_ids[number - 1];
-    set_entry_key(entry, machine.heap, IndexKey{});
+    set_entry_key(entry, IndexKey{});
     log.push_back(ScanRecord{index, entry.effect_id});
   }
   // 記録は位置の昇順に並ぶ（note_scan）。外した枠を指す古い記録もそのまま残し、位置と effect_id で見分ける。

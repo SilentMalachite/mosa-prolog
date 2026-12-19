@@ -48,7 +48,7 @@ void call_scan(Impl& machine, const Predicate& predicate, const IndexKey& key, s
   const auto boundary = machine.stack.size();
   if (after < predicate.clauses.size()) {
     Entry entry = clause_entry(machine, predicate, goal, boundary);
-    set_entry_key(entry, machine.heap, key);
+    set_entry_key(entry, key);
     entry.cursor = predicate.clauses[after].id;
     entry.next = walk.hint();
     push_frame(machine, std::move(entry));

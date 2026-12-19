@@ -90,7 +90,7 @@ void push_scan(Impl& machine, Pick pick, const Goal& goal, PredKey key, IdList&&
 // 第1引数を束縛した clause/2 はその鍵の候補だけを、未束縛ならどの節もカーソルで歩く（ADR 0015 とその改訂）。
 Entry clause_scan(Impl& machine, const Goal& goal, PredKey key, Cell head) {
   Entry scan = scan_entry(Pick::ClauseScan, goal, key, machine.db_generation);
-  set_entry_key(scan, machine.heap, head_key(machine, head));
+  set_entry_key(scan, head_key(machine, head));
   return scan;
 }
 

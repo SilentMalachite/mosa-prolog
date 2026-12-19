@@ -242,7 +242,7 @@ bool unify_stored(Impl& machine, const Clause& clause, const ClauseView& view) {
 // 第1引数を束縛した retract はその鍵の候補だけを、未束縛ならどの節もカーソルで歩く（ADR 0015 とその改訂）。
 Entry retract_scan(Impl& machine, const Goal& goal, PredKey key, const ClauseView& view) {
   Entry scan = scan_entry(Pick::Retract, goal, key, machine.db_generation);
-  set_entry_key(scan, machine.heap, head_key(machine, view.head));
+  set_entry_key(scan, head_key(machine, view.head));
   return scan;
 }
 

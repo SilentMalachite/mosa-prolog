@@ -116,8 +116,8 @@ struct CatchRecord {
 
 enum class SinkKind : std::uint8_t { Stream, Atom, Codes };
 
-// 選択点の低頻度欄（ADR 0032）。通常の Pick::Native と鍵なしの節走査では確保せず、作った機械の Heap::state に
-// 自分の語を数えて破棄時に戻す（ADR 0010 の改訂 3）。
+// 選択点の低頻度欄（ADR 0032）。通常の Pick::Native と節走査（Clauses・ClauseScan・Retract）では確保せず、
+// 作った機械の Heap::state に自分の語を数えて破棄時に戻す（ADR 0010 の改訂 3）。
 struct EntryAux {
   explicit EntryAux(Heap& heap);
   ~EntryAux();
@@ -126,7 +126,6 @@ struct EntryAux {
 
   // PredGen は述語の番号（Predicate::serial）、StreamGen と Native（push_branch/push_soft）は状態。
   IdList candidates;
-  IndexKey key{};
   GoalRef else_goal;
   // 選択点の種類によっては、組込が状態のセルを置く（operators.cpp）。null は空と同じ。
   EnvRef env;
@@ -150,9 +149,12 @@ struct EntryAux {
 
 struct Entry {
   Pick pick = Pick::Clauses;
+  KeyKind key_kind = KeyKind::Any;
   std::uint16_t pred_arity = 0;
   std::uint32_t pred_module = 0;
   std::uint32_t pred_name = 0;
+  std::uint32_t key_arity = 0;
+  std::uint64_t key_value = 0;
   std::size_t heap_mark = 0;
   std::size_t trail_mark = 0;
   std::size_t extras_mark = 0;
@@ -184,12 +186,13 @@ struct Entry {
 static_assert(sizeof(Entry) <= 160);
 
 [[nodiscard]] inline IndexKey entry_key(const Entry& entry) noexcept {
-  return entry.aux ? entry.aux->key : IndexKey{};
+  return IndexKey{entry.key_value, entry.key_arity, entry.key_kind};
 }
 
-inline void set_entry_key(Entry& entry, Heap& heap, const IndexKey& key) {
-  if (key.kind != KeyKind::Any) entry.ensure_aux(heap).key = key;
-  else if (entry.aux) entry.aux->key = key;
+inline void set_entry_key(Entry& entry, const IndexKey& key) noexcept {
+  entry.key_value = key.value;
+  entry.key_arity = key.arity;
+  entry.key_kind = key.kind;
 }
 
 // Pick::Native の残りの候補があるか。aux が無ければ 2 本の静的 span だけを直に見る（ADR 0032）。
