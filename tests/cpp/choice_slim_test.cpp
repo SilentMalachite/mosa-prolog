@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -130,13 +131,134 @@ void check_entry_layout_and_aux_accounting() {
   mosa::collect_garbage(impl);
   check(impl.counted_vectors.stack == 0 && impl.heap.state() == 0, "GC recounts empty choice stack back to 0");
 
-  (void)rt::push_alternative(impl, regs, impl.ip == mosa::kNoFrame ? 0 : impl.ip, &noop_proc, kRest);
+  const auto frame1 = mosa::write_goal_frame(impl, impl.atoms.intern("p"), impl.user_module, 0, mosa::kNoFrame,
+                                             std::array<Cell, 1>{rt::small_int(1)});
+  (void)rt::push_alternative(impl, regs, frame1, &noop_proc, kRest);
   mosa::drop_run(impl);
   check(impl.counted_vectors.stack == 0, "drop_run resets counted_vectors.stack");
   const auto frame2 = mosa::write_goal_frame(impl, impl.atoms.intern("p"), impl.user_module, 0, mosa::kNoFrame,
                                              std::array<Cell, 1>{rt::small_int(1)});
   (void)rt::push_alternative(impl, regs, frame2, &noop_proc, kRest);
   check(impl.counted_vectors.stack == 1, "push after drop_run re-charges reused stack capacity");
+  mosa::drop_run(impl);
+}
+
+// テスト 1c: 鍵あり節走査（Clauses / ClauseScan / Retract）が aux == nullptr を保つことと、GC 時の死んだ scan_log 刈り込みを検証。
+void check_keyed_scans_and_gc_scan_log() {
+  auto machine = Machine::create();
+  check(machine->load_program(":- dynamic(dkp/2).\n"
+                              "kp(f(1), a).\nkp(f(1), b).\nkp(_, c).\n"
+                              "dkp(f(1), a).\ndkp(f(1), b).\ndkp(_, c).\n")
+            .ok,
+        "load keyed scan program");
+  auto& impl = mosa::engine_impl(*machine);
+
+  check(machine->query("kp(f(1), X).").kind == mosa::StopKind::Success, "open keyed Pick::Clauses");
+  check(!impl.stack.empty() && impl.stack.back().pick == mosa::Pick::Clauses && impl.stack.back().aux == nullptr &&
+            mosa::entry_key(impl.stack.back()).kind == mosa::KeyKind::Fun,
+        "keyed Pick::Clauses stores IndexKey inline with aux == nullptr");
+  mosa::drop_run(impl);
+
+  check(machine->query("clause(dkp(f(1), X), B).").kind == mosa::StopKind::Success, "open keyed Pick::ClauseScan");
+  check(!impl.stack.empty() && impl.stack.back().pick == mosa::Pick::ClauseScan && impl.stack.back().aux == nullptr,
+        "keyed Pick::ClauseScan keeps aux == nullptr");
+  mosa::drop_run(impl);
+
+  check(machine->query("retract(dkp(f(1), X)).").kind == mosa::StopKind::Success, "open keyed Pick::Retract");
+  check(!impl.stack.empty() && impl.stack.back().pick == mosa::Pick::Retract && impl.stack.back().aux == nullptr,
+        "keyed Pick::Retract keeps aux == nullptr");
+  mosa::drop_run(impl);
+
+  const auto frame = mosa::write_goal_frame(impl, impl.atoms.intern("kp"), impl.user_module, 0, mosa::kNoFrame,
+                                            std::array<Cell, 2>{rt::small_int(1), rt::small_int(2)});
+  for (int i = 0; i < 300; ++i) {
+    mosa::Entry scan;
+    scan.pick = mosa::Pick::Clauses;
+    scan.redo_goal = frame;
+    mosa::push_frame(impl, std::move(scan));
+  }
+  check(impl.scan_log.size() == 300 && impl.scan_log.capacity() >= 300, "scan_log populated to 300");
+  mosa::trim_stack(impl, 0);
+  check(impl.stack.empty() && !impl.scan_log.empty(), "trim_stack defers scan_log pruning");
+  mosa::collect_garbage(impl);
+  check(impl.scan_log.empty() && impl.counted_vectors.scan_log == 0 && impl.heap.state() == 0 &&
+            impl.scan_log.capacity() <= 64,
+        "GC give_back_vectors prunes dead scan_log entries, shrinks capacity, and recounts state to 0");
+}
+
+// テスト 1d: インタプリタ経路で選択点ピーク解消後に PairMemo が古い Heap::state() で誤停止しないこと（ADR32-01）。
+void check_stale_peak_recount_interp() {
+  constexpr std::size_t kTwoMiBWords = std::size_t{1} << 18;
+  constexpr std::string_view src =
+      "dive(0) :- fail.\n"
+      "dive(N) :- N > 0, atom_concat(X, _, ab), dive_step(X, N).\n"
+      "dive_step(a, N) :- N1 is N - 1, dive(N1).\n"
+      "after_dive(D) :- dive(D).\n"
+      "after_dive(_) :- atom_concat(X, _, ab), finish_dive(X).\n"
+      "finish_dive(a).\n"
+      "cyc(0, Root, End) :- !, End = Root.\n"
+      "cyc(N, Root, [a|Rest]) :- N1 is N - 1, cyc(N1, Root, Rest).\n"
+      "entry_setup(A, B) :- cyc(225, A, A), cyc(226, B, B).\n"
+      "entry_unify :- cyc(225, A, A), cyc(226, B, B), after_dive(1200), A = B.\n";
+  auto machine = Machine::create(kTwoMiBWords);
+  check(machine->load_program(src).ok, "load ADR32-01 interp repro program");
+  auto& impl = mosa::engine_impl(*machine);
+
+  // 巡回項構築のゴミを GC で払って通常・GCストレスの heap.size() を揃え、1200 段 dive 後の古いピーク残存と
+  // PairMemo での再計上を厳密に検証する。
+  check(machine->query("entry_setup(A, B).").kind == mosa::StopKind::Success, "build cyclic A and B");
+  mosa::collect_garbage(impl);
+  impl.ip = mosa::write_goal_frame(impl, impl.atoms.intern("after_dive"), impl.user_module, 0, mosa::kNoFrame,
+                                   std::array<Cell, 1>{rt::small_int(1200)});
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success, "unwind 1200-deep dive without push_extra");
+  if (impl.gc_stress == 0) {
+    check(impl.stack.size() <= 2 && impl.counted_vectors.stack >= 1200,
+          "stale interpreter choice peak retained before cyclic =/2");
+  }
+  check(mosa::do_unify(impl, impl.bindings[0].variable, impl.bindings[1].variable) &&
+            impl.counted_vectors.stack == impl.stack.size(),
+        "cyclic =/2 recounts stale interpreter choice peak in PairMemo");
+  mosa::drop_run(impl);
+  check(machine->query("entry_unify.").kind == mosa::StopKind::Success,
+        "cyclic =/2 succeeds end-to-end after 1200-deep choice peak unwinds");
+}
+
+// テスト 1e: push_extra を通らない Pick::Native ピーク保持後に PairNumbers（@=<）と PairMemo（rt::unify）が再計上すること（ADR32-01）。
+void check_stale_peak_recount_native() {
+  constexpr std::size_t kOneMiBWords = std::size_t{1} << 17;
+  constexpr std::string_view src =
+      "only_leq(A, B) :- A @=< B.\n"
+      "cyc(0, Root, End) :- !, End = Root.\n"
+      "cyc(N, Root, [a|Rest]) :- N1 is N - 1, cyc(N1, Root, Rest).\n";
+  auto machine = Machine::create(kOneMiBWords);
+  check(machine->load_program(src).ok, "load ADR32-01 native repro program");
+  const std::vector<rt::NativeEntry> entries{entry_of("np(1).\nnp(2).\n", "np", 1, &noop_proc)};
+  check(rt::install_unit(*machine, rt::NativeUnit{"peak_n", "np(1).\nnp(2).\n", &kAuxTag, entries, {}, {}}),
+        "install peak_n");
+  auto& impl = mosa::engine_impl(*machine);
+  check(machine->query("cyc(85, A, A), cyc(86, B, B).").kind == mosa::StopKind::Success, "build cyclic A and B");
+  mosa::collect_garbage(impl);
+  const rt::Regs regs = rt::regs(impl, kAuxTag);
+  static constexpr std::array<std::uint32_t, 1> kRest{rt::state_of(2, 0)};
+  const auto np_frame1 = mosa::write_goal_frame(impl, impl.atoms.intern("np"), impl.user_module, 0, mosa::kNoFrame,
+                                                std::array<Cell, 1>{rt::small_int(1)});
+
+  for (int i = 0; i < 5000; ++i) (void)rt::push_alternative(impl, regs, np_frame1, &noop_proc, kRest);
+  impl.stack.clear();
+  check(impl.counted_vectors.stack >= 5000, "native peak retained before PairNumbers (@=<)");
+  impl.ip = mosa::write_goal_frame(impl, impl.atoms.intern("only_leq"), impl.user_module, 0, mosa::kNoFrame,
+                                   std::array<Cell, 2>{impl.bindings[0].variable, impl.bindings[1].variable});
+  check(mosa::run_loop(impl).kind == mosa::StopKind::Success && impl.counted_vectors.stack == 0,
+        "PairNumbers (@=<) succeeds and recounts stale native peak");
+
+  // run_loop 中の GC でヒープが詰まるため、GC 根の impl.bindings から読み直し、新しい枠を確保する。
+  const auto np_frame2 = mosa::write_goal_frame(impl, impl.atoms.intern("np"), impl.user_module, 0, mosa::kNoFrame,
+                                                std::array<Cell, 1>{rt::small_int(1)});
+  for (int i = 0; i < 5000; ++i) (void)rt::push_alternative(impl, regs, np_frame2, &noop_proc, kRest);
+  impl.stack.clear();
+  check(impl.counted_vectors.stack >= 5000, "native peak retained before rt::unify");
+  check(rt::unify(impl, impl.bindings[0].variable, impl.bindings[1].variable) && impl.counted_vectors.stack == 0,
+        "rt::unify recounts stale native choice peak in PairMemo without throwing heap_limit");
   mosa::drop_run(impl);
 }
 
@@ -214,18 +336,18 @@ void check_dispatch_codegen_non_first_arg() {
 
   const auto emitted = mosa::codegen::emit_module(*machine, impl.user_module, "t");
   check(has(emitted.source, "void pmem_2_step(") &&
-            has(call_body(emitted.source, "pmem_2"), "const Cell first = rt::deref(rt::arg(r, frame, 1));"),
+            has(call_body(emitted.source, "pmem_2"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 1));"),
         "pmem_2_call dispatches on arg 1 and enables self-tail loop");
   check(has(emitted.source, "void pright_5fof_3_step(") &&
-            has(call_body(emitted.source, "pright_5fof_3"), "const Cell first = rt::deref(rt::arg(r, frame, 2));"),
+            has(call_body(emitted.source, "pright_5fof_3"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 2));"),
         "pright_5fof_3_call dispatches on arg 2 and enables self-tail loop");
   check(has(emitted.source, "void pnext_5fto_3_step(") &&
-            has(call_body(emitted.source, "pnext_5fto_3"), "const Cell first = rt::deref(rt::arg(r, frame, 2));"),
+            has(call_body(emitted.source, "pnext_5fto_3"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 2));"),
         "pnext_5fto_3_call dispatches on arg 2 and enables self-tail loop");
-  check(has(call_body(emitted.source, "pwrap0_2"), "const Cell first = rt::deref(rt::arg(r, frame, 1));"),
+  check(has(call_body(emitted.source, "pwrap0_2"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 1));"),
         "pwrap0_2_call skips meta-wrapped arg 0 and dispatches on arg 1");
-  check(has(call_body(emitted.source, "ptbl_4"), "const Cell first = rt::deref(rt::arg(r, frame, 2));") &&
-            has(call_body(emitted.source, "ptbl_4"), "rt::lookup_dispatch(m, r, 0, first), kOther)"),
+  check(has(call_body(emitted.source, "ptbl_4"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 2));") &&
+            has(call_body(emitted.source, "ptbl_4"), "rt::lookup_dispatch(m, r, 0, key_cell), kOther)"),
         "ptbl_4_call reads arg 2 and passes it to lookup_dispatch");
 }
 
@@ -281,8 +403,47 @@ void check_zero_choice_immediate_fail_on_nil() {
   assert_zero_alloc_fail(3, 3, "cslim:next_to(A, B, [])");
 }
 
-// テスト 2c: 本物の mosac 生成単位（cslim.pl）を bundle_library で同梱し、key_arg = 1, 2 の未束縛全節順・
-// 鍵あり/鍵なし混在の順序保全・meta_predicate 第 1 引数スキップ・8 キー表がインタプリタと完全一致することを検証。
+// NaN の浮動小数セルを非第 1 引数（key_arg = 1 の直列 if と key_arg = 2 の 8 キー超表）へ渡したとき、
+// 0.0 / -0.0 / 1.5 に誤一致せず鍵なし節だけにフォールバックし、生成コードとインタプリタで一致することを検証。
+void check_non_first_nan_dispatch(Machine& native_m, Machine& interp_m) {
+  const auto run_nan = [](Machine& m, std::string_view pred, std::size_t arity, double nan_val,
+                          bool expect_zero_choice) -> std::vector<std::string> {
+    auto& impl = mosa::engine_impl(m);
+    const std::uint32_t mod = impl.atoms.intern("cslim");
+    const Cell x = impl.heap.atom(impl.atoms.intern("x"));
+    const Cell nan_cell = impl.heap.floating(nan_val);
+    const Cell out = impl.heap.fresh_ref();
+    const std::vector<Cell> args = (arity == 3) ? std::vector<Cell>{x, nan_cell, out}
+                                                : std::vector<Cell>{x, x, nan_cell, out};
+    // GC でヒープが詰まっても移動先を追えるよう、出力変数を GC 根の impl.bindings へ載せる。
+    impl.bindings = {mosa::Binding{"R", out}};
+    impl.ip = mosa::write_goal_frame(impl, impl.atoms.intern(pred), mod, 0, mosa::kNoFrame, args);
+    std::vector<std::string> answers;
+    for (mosa::Stop stop = mosa::run_loop(impl); stop.kind == mosa::StopKind::Success; stop = mosa::run_loop(impl)) {
+      if (answers.empty() && expect_zero_choice) {
+        check(impl.stack.empty(), std::string{pred} + " native NaN dispatch leaves 0 choice points");
+      }
+      answers.push_back(mosa::format_answer(m, stop));
+      if (!mosa::backtrack(impl)) break;
+    }
+    mosa::drop_run(impl);
+    return answers;
+  };
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  for (const double nan_val : {qnan, -qnan}) {
+    const std::vector<std::string> kExpectedFallback{"R = fallback"};
+    const std::vector<std::string> kExpectedAny{"R = any"};
+    check(run_nan(native_m, "kflt", 3, nan_val, true) == kExpectedFallback &&
+              run_nan(interp_m, "kflt", 3, nan_val, false) == kExpectedFallback,
+          "kflt/3 NaN on key_arg=1 falls through only to keyless clause");
+    check(run_nan(native_m, "ktbl_all", 4, nan_val, true) == kExpectedAny &&
+              run_nan(interp_m, "ktbl_all", 4, nan_val, false) == kExpectedAny,
+          "ktbl_all/4 NaN on key_arg=2 table dispatch falls through only to keyless clause");
+  }
+}
+
+// テスト 2c: 本物の mosac 生成単位（cslim.pl）を bundle_library で同梱して native != nullptr を検証し、key_arg = 1, 2 の
+// 全 KeyKind（Atom / Int / IntBox / Big / Float 0.0,-0.0,NaN / List / Fun）と 8 キー表がインタプリタと完全一致することを検証。
 void check_non_first_dispatch_order_and_table() {
   const std::string cslim_src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "cslim.pl");
   rt::bundle_library("cslim", mosa_gen::mcslim::unit(cslim_src));
@@ -292,17 +453,52 @@ void check_non_first_dispatch_order_and_table() {
   auto interp_m = Machine::create();
   check(interp_m->load_program(cslim_src).ok && interp_m->load_program("user_ok.\n").ok, "load interpreted cslim");
 
-  constexpr std::array<std::string_view, 14> kQueries{
-      "right_of(X, Y, [a, b, c]).", "next_to(X, Y, [a, b, c]).",
-      "mix1(x, a, R).",             "mix1(x, b, R).",             "mix1(x, [], R).",       "mix1(x, K, R).",
-      "tbl2(x, y, k0, R).",         "tbl2(x, y, k5, R).",         "tbl2(x, y, [], R).",    "tbl2(x, y, K, R).",
-      "wrap0(user_ok, a).",         "wrap0(user_ok, b).",         "wrap0(user_ok, []).",   "wrap0(user_ok, K).",
-  };
+  constexpr std::array<std::pair<std::string_view, std::uint16_t>, 11> kPreds{{
+      {"mem", 2},      {"right_of", 3}, {"next_to", 3}, {"mix1", 3}, {"tbl2", 4},     {"wrap0", 2},
+      {"kint", 3},     {"kbig", 3},     {"kflt", 3},    {"kfun", 4}, {"ktbl_all", 4},
+  }};
+  auto& native_impl = mosa::engine_impl(*native_m);
+  auto& interp_impl = mosa::engine_impl(*interp_m);
+  for (const auto& [name, arity] : kPreds) {
+    const auto* np = mosa::find_pred(native_impl, mosa::PredKey{native_impl.atoms.intern("cslim"),
+                                                                native_impl.atoms.intern(name), arity});
+    const auto* ip = mosa::find_pred(interp_impl, mosa::PredKey{interp_impl.atoms.intern("cslim"),
+                                                                interp_impl.atoms.intern(name), arity});
+    check(np != nullptr && np->native != nullptr, "bundled cslim attached native proc for " + std::string{name});
+    check(ip != nullptr && ip->native == nullptr, "interpreted cslim stays unattached for " + std::string{name});
+  }
+
+  constexpr auto kQueries = std::to_array<std::string_view>({
+      "right_of(X, Y, [a, b, c]).",              "next_to(X, Y, [a, b, c]).",
+      "mix1(x, a, R).",                          "mix1(x, b, R).",
+      "mix1(x, [], R).",                         "mix1(x, K, R).",
+      "tbl2(x, y, k0, R).",                      "tbl2(x, y, k5, R).",
+      "tbl2(x, y, [], R).",                      "tbl2(x, y, K, R).",
+      "wrap0(user_ok, a).",                      "wrap0(user_ok, b).",
+      "wrap0(user_ok, []).",                     "wrap0(user_ok, K).",
+      "kint(x, -7, R).",                         "kint(x, 42, R).",
+      "kint(x, 4611686018427387903, R).",        "kint(x, -4611686018427387904, R).",
+      "kint(x, 99, R).",                         "kint(x, K, R).",
+      "kbig(x, 100000000000000000000, R).",      "kbig(x, -100000000000000000000, R).",
+      "kbig(x, 999999999999999999999, R).",      "kbig(x, K, R).",
+      "kflt(x, 0.0, R).",                        "kflt(x, -0.0, R).",
+      "kflt(x, 1.5, R).",                        "kflt(x, 2.5, R).",
+      "kflt(x, K, R).",                          "kfun(x, y, f(1), R).",
+      "kfun(x, y, f(2), R).",                    "kfun(x, y, f(a, b), R).",
+      "kfun(x, y, g(9), R).",                    "kfun(x, y, h(1), R).",
+      "kfun(x, y, K, R).",                       "ktbl_all(x, y, alpha, R).",
+      "ktbl_all(x, y, 42, R).",                  "ktbl_all(x, y, 4611686018427387903, R).",
+      "ktbl_all(x, y, 100000000000000000000, R).", "ktbl_all(x, y, 0.0, R).",
+      "ktbl_all(x, y, -0.0, R).",                "ktbl_all(x, y, [h], R).",
+      "ktbl_all(x, y, [t], R).",                 "ktbl_all(x, y, f(1), R).",
+      "ktbl_all(x, y, f(1, 2), R).",             "ktbl_all(x, y, K, R).",
+  });
   for (const std::string_view q : kQueries) {
     const std::string mod_q = "cslim:" + std::string{q};
     check(collect_answers(*native_m, q) == collect_answers(*interp_m, mod_q),
           "generated vs interpreter order matches for " + std::string{q});
   }
+  check_non_first_nan_dispatch(*native_m, *interp_m);
 }
 
 // テスト 3a: EntryAux を使う setup_call_cleanup/3・catch/3・*->・findall/bagof/setof・with_output_to/2 の回帰検証。
@@ -444,6 +640,9 @@ void check_debugger_with_entry_aux() {
 int main() {
   check_entry_layout_and_aux_accounting();
   check_entry_aux_heap_limit();
+  check_keyed_scans_and_gc_scan_log();
+  check_stale_peak_recount_interp();
+  check_stale_peak_recount_native();
   check_dispatch_codegen_non_first_arg();
   check_zero_choice_immediate_fail_on_nil();
   check_non_first_dispatch_order_and_table();
