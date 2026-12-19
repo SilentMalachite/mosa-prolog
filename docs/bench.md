@@ -10,15 +10,15 @@ Measured on Apple M1 Max (macOS, Apple Clang 21.0, Release). The same baseline n
 
 | Program | N | Interpreter (ms) | Translated (ms) | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 2191 | 151 | 14.5× |
-| `queens` | 80 | 1948 | 137 | 14.2× |
-| `zebra` | 120 | 1586 | 679 | 2.3× |
-| `tak` | 100 | 1091 | 77 | 14.2× |
-| `deriv` | 30000 | 736 | 84 | 8.8× |
-| `crypt` | 300 | 955 | 55 | 17.3× |
-| `bigint` | 12 | 2146 | 2130 | 1.0× |
+| `nrev` | 20000 | 2231 | 150 | 14.8× |
+| `queens` | 80 | 1942 | 141 | 13.8× |
+| `zebra` | 120 | 1541 | 678 | 2.3× |
+| `tak` | 100 | 1058 | 78 | 13.6× |
+| `deriv` | 30000 | 714 | 84 | 8.5× |
+| `crypt` | 300 | 945 | 56 | 16.9× |
+| `bigint` | 12 | 2156 | 2143 | 1.0× |
 
-- `nrev` meets the ≥ 3× speedup target at 14.5× (151 ms) and `crypt` reaches 17.3× (55 ms); both match the pre-ADR-0032 `0.5.6` baseline measured in the same environment (`nrev` 155 ms, `crypt` 56 ms; the shift from the earlier `0.5.5` report predates ADR 0032, and its split between `0.5.6` code changes and OS/compiler updates has not been isolated). Against that same-environment `0.5.6` baseline, ADR 0032 cuts translated `deriv` from 116 ms to 84 ms (-27.6%; 8.8×), `queens` from 188 ms to 137 ms (-27.1%; 14.2×), `tak` from 105 ms to 77 ms (-26.7%; 14.2×), and `zebra` from 744 ms to 679 ms (-8.7%; 2.3×).
+- `nrev` meets the ≥ 3× speedup target at 14.8× (150 ms) and `crypt` reaches 16.9× (56 ms); both match the pre-ADR-0032 `0.5.6` baseline measured in the same environment (`nrev` 155 ms, `crypt` 56 ms; the shift from the earlier `0.5.5` report predates ADR 0032, and its split between `0.5.6` code changes and OS/compiler updates has not been isolated). Against that same-environment `0.5.6` baseline, ADR 0032 cuts translated `deriv` from 116 ms to 84 ms (-27.6%; 8.5×), `tak` from 105 ms to 78 ms (-25.7%; 13.6×), `queens` from 188 ms to 141 ms (-25.0%; 13.8×), and `zebra` from 744 ms to 678 ms (-8.9%; 2.3×).
 - `bigint` is ~1.0× by design because both sides spend nearly all time in the same `libmosa` arbitrary-precision arithmetic routines.
 - Every benchmark is also tested for correctness and interpreter/`mosac` agreement via `tests/pl/bench_*.pl`.
 
@@ -38,18 +38,18 @@ done
 
 | Program | N | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) | `swipl -O` / `mosac` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `nrev` | 20000 | 156 | 141 | 2212 | 0.9× |
-| `queens` | 80 | 143 | 132 | 1959 | 0.9× |
-| `zebra` | 120 | 678 | 230 | 1611 | 0.3× |
-| `tak` | 100 | 76 | 73 | 1109 | 1.0× |
-| `deriv` | 30000 | 83 | 90 | 801 | 1.1× |
-| `crypt` | 300 | 58 | 85 | 954 | 1.5× |
-| `bigint` | 12 | 2185 | 74 | 2148 | 0.0× |
-| `nrev` (startup + `check`) | 1 | 4 | 22 | 4 | 5.8× |
+| `nrev` | 20000 | 152 | 142 | 2202 | 0.9× |
+| `queens` | 80 | 141 | 132 | 1912 | 0.9× |
+| `zebra` | 120 | 672 | 233 | 1542 | 0.3× |
+| `tak` | 100 | 78 | 73 | 1060 | 0.9× |
+| `deriv` | 30000 | 86 | 88 | 713 | 1.0× |
+| `crypt` | 300 | 58 | 88 | 949 | 1.5× |
+| `bigint` | 12 | 2161 | 74 | 2134 | 0.0× |
+| `nrev` (startup + `check`) | 1 | 4 | 22 | 4 | 5.4× |
 
-- **Reading the numbers:** Pre-built `mosac` binaries start in 4 ms (5.8× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 58 ms vs. 85 ms, 1.5×) and symbolic differentiation (`deriv`: 83 ms vs. 90 ms, 1.1×), match `swipl -O` on Takeuchi recursion (`tak`: 76 ms vs. 73 ms, 1.0×), and run within ~10% on `queens` (143 ms vs. 132 ms, 0.9×) and `nrev` (156 ms vs. 141 ms, 0.9×).
-- On unification-heavy backtracking (`zebra`), ADR 0032 lowers `mosac` time to 678 ms (down from 744 ms on the same-environment `0.5.6` baseline), while WAM-based `swipl -O` remains ~3× faster (`0.3×`, 230 ms).
-- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 74 ms vs. 2185 ms gap.
+- **Reading the numbers:** Pre-built `mosac` binaries start in 4 ms (5.4× faster than `swipl -O` on `nrev` with `N=1`), beat `swipl -O` on cryptarithmetic (`crypt`: 58 ms vs. 88 ms, 1.5×), match or edge past `swipl -O` on symbolic differentiation (`deriv`: 86 ms vs. 88 ms, 1.0×), and stay within ~10% on `tak` (78 ms vs. 73 ms, 0.9×), `queens` (141 ms vs. 132 ms, 0.9×), and `nrev` (152 ms vs. 142 ms, 0.9×).
+- On unification-heavy backtracking (`zebra`), ADR 0032 lowers `mosac` time to 672 ms (down from 744 ms on the same-environment `0.5.6` baseline), while WAM-based `swipl -O` remains ~3× faster (`0.3×`, 233 ms).
+- On `bigint`, SWI-Prolog uses GMP whereas Mosa uses a zero-dependency C++ arbitrary-precision implementation in `libmosa`, which explains the 74 ms vs. 2161 ms gap.
 
 ### Reproduce
 
@@ -96,7 +96,7 @@ Measured on Apple M1 Max (Release, default 4 GiB heap limit) at `N`, `10N`, and 
 
 - **Debugger (`mosa`)**: With the debugger off, interpreter time is within +1.9% (`nrev`) and +0.7% (`queens`) of pre-debugger builds. With `debug/0` and an unused spy point (leap mode), overhead is +2.5% (`nrev_debug`) and +2.4% (`queens_debug`).
 - **Arbitrary-precision integers**: At introduction (compared with 64-bit-only `v0.1.4`), `nrev` was +0.9% (interpreter) / 0.0% (translated), and `queens` was +3.1% (interpreter) / +8.1% (translated).
-- **Slim choice points & discriminating-argument dispatch (`mosa` / `mosac`, ADR 0032)**: Splitting cold/non-trivial choice-point fields into `EntryAux` (shrinking `Entry` from 320 B to 152 B with `aux == nullptr` on `Pick::Native` and unkeyed scans), fast-pathing `push_frame` / `backtrack` / `redo_native` / GC root visits, and indexing `mosac` dispatch and `always_pushes_choice` on the first non-meta-wrapped discriminating argument `key_arg` (enabling zero-allocation immediate failure on `[]` and self-tail loops in `mem/2`, `right_of/3`, and `next_to/3`) cut translated `deriv` from 116 ms to 84 ms (-27.6%; 1.1× vs. `swipl -O`), `queens` from 188 ms to 137 ms (-27.1%), `tak` from 105 ms to 77 ms (-26.7%; 1.0× vs. `swipl -O`), and `zebra` from 744 ms to 679 ms (-8.7%) against the pre-ADR-0032 `0.5.6` baseline on the same machine, while leaving `nrev` (155 ms → 151 ms) and `crypt` (56 ms → 55 ms) unchanged.
+- **Slim choice points & discriminating-argument dispatch (`mosa` / `mosac`, ADR 0032)**: Splitting cold/non-trivial choice-point fields into `EntryAux` (shrinking `Entry` from 320 B to 160 B with `aux == nullptr` on `Pick::Native` and clause scans), fast-pathing `push_frame` / `backtrack` / `redo_native` / GC root visits, and indexing `mosac` dispatch and `always_pushes_choice` on the first non-meta-wrapped discriminating argument `key_arg` (enabling zero-allocation immediate failure on `[]` and self-tail loops in `mem/2`, `right_of/3`, and `next_to/3`) cut translated `deriv` from 116 ms to 84 ms (-27.6%; 1.0× vs. `swipl -O`), `tak` from 105 ms to 78 ms (-25.7%), `queens` from 188 ms to 141 ms (-25.0%), and `zebra` from 744 ms to 678 ms (-8.9%) against the pre-ADR-0032 `0.5.6` baseline on the same machine, while keeping `nrev` (155 ms → 150 ms) and `crypt` (56 ms → 56 ms) intact and improving interpreter `deriv` to 714 ms.
 - **WAM-style argument registers, O(1) unit resolution, and bounded self-tail loops (`mosac`, Phase B / ADR 0031)**: Storing `UnitState*` directly with flat unit-slot lookup and reusing `Impl::native_regs` across `NativeProc` activations, passing up to 16 native-to-native arguments via registers (`kRegFrame` with lazy spill on choice/IR/cleanup/yield, while keeping always-choice predicates on the heap-frame path to avoid double copies), and looping deterministic self-tail calls up to `kTailLoopBudget = 64` iterations reduced translated `nrev` from 135 ms to 113 ms (-16.3%; speedup 16.8× → 20.6×, and `mosac` vs. `swipl -O` 114 ms vs. 146 ms, 1.3×) and lifted `crypt` to 45 ms (21.3×; `swipl -O` 45 ms vs. 89 ms, 2.0×) while keeping `queens` (155 ms, 12.7×), `tak` (103 ms, 10.6×), and `deriv` (110 ms, 6.8×) on par with or faster than pre-Phase B builds.
 - **Interpreter O(1) built-in dispatch & stack-allocated leaf goal arguments (`mosa`, Phase A)**: Replacing the linear ~30-function built-in dispatch chain with a pre-interned atom-indexed table plus direct hot built-in handlers, and removing `std::vector` heap allocation in `embody_leaf` for `arity <= 16`, reduced interpreter time on `nrev` from 3107 ms to 2257 ms (-27.4%), `crypt` from 1205 ms to 938 ms (-22.2%), `tak` from 1367 ms to 1072 ms (-21.6%), `deriv` from 909 ms to 736 ms (-19.0%), `queens` from 2382 ms to 1940 ms (-18.6%), and `zebra` from 1831 ms to 1604 ms (-12.4%).
 - **Inline 61-bit arithmetic & basic built-ins (`mosac`, ADR 0009 amendment)**: Zero-allocation small-integer fast paths with constant folding and inlined `true/0`, `=/2`, and unary type tests cut translated `crypt` from 321 ms to 44 ms (7.3× faster), `tak` from 302 ms to 101 ms (3.0×), and `queens` from 442 ms to 159 ms (2.8×).

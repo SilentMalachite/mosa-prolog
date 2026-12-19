@@ -41,8 +41,9 @@ All items below currently run on **default A**.
 - **Core & VM**: Load nesting capped at 64 open files; re-consulting under a choice point is
   refused; failed goal loads print one diagnostic to `user_error`; message rendering runs on an
   isolated `render_only` machine so user modules stay clean; debugger load rollbacks restore
-  on/off, mode, and `leash/1` (keeping spy points); choice-point `Entry` split into 152-byte POD
-  core plus heap-counted `EntryAux` (`aux == nullptr` on `Pick::Native` and unkeyed scans, ADR 0032).
+  on/off, mode, and `leash/1` (keeping spy points); choice-point `Entry` split into 160-byte
+  move-only `Entry` (POD fields + `unique_ptr<EntryAux>`) plus heap-counted `EntryAux`
+  (`aux == nullptr` on `Pick::Native` and clause scans, ADR 0032).
 - **Parser & writer**: Invalid UTF-8 bytes in external atoms print by code value as valid UTF-8;
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing dispatch (>=8 keys) on the first non-meta-wrapped
