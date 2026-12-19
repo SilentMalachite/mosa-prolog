@@ -461,27 +461,19 @@ void set_key(Clause& clause) {
     return;
   }
   const IrTerm& first = clause.head.args[0];
-  if (first.tag == IrTag::Var || first.tag == IrTag::Anon) clause.key = KeyKind::Var;
-  else if (first.tag == IrTag::Atom) {
-    clause.key = KeyKind::Atom;
-    clause.key_atom = first.atom;
-  } else if (first.tag == IrTag::Int) {
-    clause.key = KeyKind::Int;
-    clause.key_int = first.integer;
-  } else if (first.tag == IrTag::Big) {
-    // 鍵は値でなく big_key の指紋（ADR 0025）。索引は鍵の違う節を飛ばすだけで、合うかは頭の単一化が決める。
-    clause.key = KeyKind::Big;
-    clause.key_int = std::bit_cast<std::int64_t>(big_key(first.integer != 0, big_words(first)));
-  } else if (first.tag == IrTag::Float) {
-    clause.key = KeyKind::Float;
+  const std::optional<IndexKey> key = term_index_key(first);
+  if (!key) {
+    clause.key = (first.tag == IrTag::Var || first.tag == IrTag::Anon) ? KeyKind::Var : KeyKind::Any;
+    return;
+  }
+  clause.key = key->kind;
+  if (key->kind == KeyKind::Atom || key->kind == KeyKind::Fun) {
+    clause.key_atom = static_cast<std::uint32_t>(key->value);
+    clause.key_arity = static_cast<std::uint16_t>(key->arity);
+  } else if (key->kind == KeyKind::Int || key->kind == KeyKind::Big) {
+    clause.key_int = std::bit_cast<std::int64_t>(key->value);
+  } else if (key->kind == KeyKind::Float) {
     clause.key_float = first.floating;
-  } else if (first.tag == IrTag::List) clause.key = KeyKind::List;
-  else if (first.tag == IrTag::Fun) {
-    clause.key = KeyKind::Fun;
-    clause.key_atom = first.atom;
-    clause.key_arity = first.arity;
-  } else {
-    clause.key = KeyKind::Any;
   }
 }
 

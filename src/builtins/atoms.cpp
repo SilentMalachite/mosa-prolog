@@ -458,7 +458,8 @@ bool code_point_cell(const Impl& machine, Cell cell) {
 
 bool redo_atoms(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
-  const std::uint8_t kind = machine.stack.back().aux ? machine.stack.back().aux->gen_kind : 0;
+  assert(machine.stack.back().aux != nullptr);
+  const std::uint8_t kind = machine.stack.back().aux->gen_kind;
   if (kind == 3) return redo_flag_gen(machine);
   if (kind == 4) return redo_current_op(machine);
   if (kind == 5) return redo_current_char_conversion(machine);

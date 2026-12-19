@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -128,7 +129,10 @@ void apply_catches_slow(Impl& machine, const Entry& entry) {
     machine.catch_log.pop_back();
     if (record.index >= machine.stack.size()) continue;
     Entry& target = machine.stack[record.index];
-    if (target.pick == Pick::Catch && target.effect_id == record.id && target.aux != nullptr) target.aux->armed = true;
+    if (target.pick == Pick::Catch && target.effect_id == record.id) {
+      assert(target.aux != nullptr);
+      target.aux->armed = true;
+    }
   }
 }
 
@@ -151,9 +155,8 @@ void push_frame(Impl& machine, Entry entry) {
   note_catches(machine, entry);
   const bool scanned = entry.pick == Pick::Clauses || entry.pick == Pick::ClauseScan;
   if (scanned) note_scan(machine, entry);
-  const std::size_t prev_cap = machine.stack.capacity();
   machine.stack.push_back(std::move(entry));
-  if (machine.stack.capacity() != prev_cap || machine.stack.size() > machine.counted_vectors.stack ||
+  if (machine.stack.size() > machine.counted_vectors.stack ||
       (scanned && machine.scan_log.size() > machine.counted_vectors.scan_log)) {
     count_vectors(machine);
   }
@@ -283,6 +286,7 @@ bool redo_clause(Impl& machine) {
 
 bool redo_else(Impl& machine) {
   Entry& top = machine.stack.back();
+  assert(top.aux != nullptr);
   EntryAux& aux = *top.aux;
   if (aux.soft_id != 0 && aux.cond_ok) {
     machine.stack.pop_back();
@@ -301,6 +305,7 @@ bool redo_else(Impl& machine) {
 
 bool redo_not(Impl& machine) {
   Entry& top = machine.stack.back();
+  assert(top.aux != nullptr);
   apply_catches(machine, top);
   const auto cont = top.aux->cont;
   machine.stack.pop_back();
@@ -310,6 +315,7 @@ bool redo_not(Impl& machine) {
 
 bool redo_repeat(Impl& machine) {
   Entry& top = machine.stack.back();
+  assert(top.aux != nullptr);
   apply_catches(machine, top);
   machine.ip = top.aux->cont;
   return true;
@@ -346,6 +352,7 @@ bool backtrack(Impl& machine) {
       case Pick::Cleanup:
       case Pick::Once: machine.stack.pop_back(); break;
       case Pick::CallCleanup:
+        assert(top.aux != nullptr);
         machine.pending_cleanups.push_back(PendingCleanup{top.aux->pattern, top.aux->module});
         machine.stack.pop_back();
         machine.failed = true;

@@ -176,6 +176,19 @@ std::size_t IdBucket::lower_bound(std::size_t id) const {
   return low;
 }
 
+std::optional<IndexKey> term_index_key(const IrTerm& term) {
+  switch (term.tag) {
+    case IrTag::Atom: return key_of(KeyKind::Atom, term.atom);
+    case IrTag::Int: return key_of(KeyKind::Int, std::bit_cast<std::uint64_t>(term.integer));
+    // 鍵は値でなく big_key の指紋（ADR 0025）。索引と振り分けは鍵の違う節を飛ばすだけで、合うかは頭部の単一化が決める。
+    case IrTag::Big: return key_of(KeyKind::Big, big_key(term.integer != 0, big_words(term)));
+    case IrTag::Float: return key_of(KeyKind::Float, float_bits(term.floating));
+    case IrTag::List: return key_of(KeyKind::List);
+    case IrTag::Fun: return key_of(KeyKind::Fun, term.atom, term.arity);
+    default: return std::nullopt;
+  }
+}
+
 std::optional<IndexKey> clause_key(const Clause& clause) {
   switch (clause.key) {
     case KeyKind::Atom: return key_of(KeyKind::Atom, clause.key_atom);
@@ -194,16 +207,7 @@ std::optional<IndexKey> clause_key(const Clause& clause) {
 std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index) {
   if (index == 0) return clause_key(clause);
   if (clause.head.tag != IrTag::Fun || index >= clause.head.args.size()) return std::nullopt;
-  const IrTerm& arg = clause.head.args[index];
-  switch (arg.tag) {
-    case IrTag::Atom: return key_of(KeyKind::Atom, arg.atom);
-    case IrTag::Int: return key_of(KeyKind::Int, std::bit_cast<std::uint64_t>(arg.integer));
-    case IrTag::Big: return key_of(KeyKind::Big, big_key(arg.integer != 0, big_words(arg)));
-    case IrTag::Float: return key_of(KeyKind::Float, float_bits(arg.floating));
-    case IrTag::List: return key_of(KeyKind::List);
-    case IrTag::Fun: return key_of(KeyKind::Fun, arg.atom, arg.arity);
-    default: return std::nullopt;
-  }
+  return term_index_key(clause.head.args[index]);
 }
 
 std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate) {

@@ -113,7 +113,9 @@ void write_goals(Impl& machine, std::size_t box_index) {
   std::string text;
   for (std::size_t index = box_index + 1; index-- > 0 && depth > 0;) {
     const Entry& entry = machine.stack[index];
-    if (entry.pick != Pick::DebugBox || entry.aux == nullptr || !entry.aux->armed) continue;
+    if (entry.pick != Pick::DebugBox) continue;
+    assert(entry.aux != nullptr);
+    if (!entry.aux->armed) continue;
     text += " (" + std::to_string(depth) + ") " + goal_text(machine, index, nullptr, kPortDepth) + "\n";
     --depth;
   }

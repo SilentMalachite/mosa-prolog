@@ -42,6 +42,7 @@ void trim_stack(Impl& machine, std::size_t boundary) {
     for (std::size_t index = machine.stack.size(); index > boundary; --index) {
       const Entry& entry = machine.stack[index - 1];
       if (entry.pick == Pick::CallCleanup) {
+        assert(entry.aux != nullptr);
         machine.pending_cleanups.push_back(PendingCleanup{entry.aux->pattern, entry.aux->module});
       }
       if (entry.pick == Pick::Capture) restore_capture(machine, entry);

@@ -101,9 +101,12 @@ Snap take_snap(const Impl& machine) {
 void disarm(Impl& machine, std::size_t floor, std::vector<CatchRecord>& disarmed) {
   for (std::size_t index = 0; index < floor; ++index) {
     Entry& entry = machine.stack[index];
-    if (entry.pick == Pick::Catch && entry.aux != nullptr && entry.aux->armed) {
-      entry.aux->armed = false;
-      disarmed.push_back(CatchRecord{index, entry.effect_id});
+    if (entry.pick == Pick::Catch) {
+      assert(entry.aux != nullptr);
+      if (entry.aux->armed) {
+        entry.aux->armed = false;
+        disarmed.push_back(CatchRecord{index, entry.effect_id});
+      }
     }
   }
 }
@@ -114,7 +117,10 @@ void restore_armed(Impl& machine, const std::vector<CatchRecord>& disarmed) {
            machine.stack[record.index].effect_id == record.id);
     if (record.index >= machine.stack.size()) continue;
     Entry& entry = machine.stack[record.index];
-    if (entry.pick == Pick::Catch && entry.effect_id == record.id && entry.aux != nullptr) entry.aux->armed = true;
+    if (entry.pick == Pick::Catch && entry.effect_id == record.id) {
+      assert(entry.aux != nullptr);
+      entry.aux->armed = true;
+    }
   }
 }
 

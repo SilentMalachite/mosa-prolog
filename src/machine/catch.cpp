@@ -258,19 +258,27 @@ void propagate_throw(Impl& machine, Cell ball) {
     if (machine.stack.back().pick == Pick::Barrier) break;
     // デバッガの例外のポート（ADR 0028）。外す前に呼ぶので深さは今の箱まで数える。r と f と a は巻き戻しを止める。
     // a で巻き戻しを続けると、外の catch/3 が abort を捕まえてしまう。後始末は止まる前に run_loop が動かす（ADR 0028）。
-    if (machine.stack.back().pick == Pick::DebugBox && machine.stack.back().aux != nullptr &&
-        machine.stack.back().aux->armed) {
-      if (throw_box(machine, machine.stack.size() - 1, copy) != PortAction::Go) return;
+    if (machine.stack.back().pick == Pick::DebugBox) {
+      assert(machine.stack.back().aux != nullptr);
+      if (machine.stack.back().aux->armed && throw_box(machine, machine.stack.size() - 1, copy) != PortAction::Go) {
+        return;
+      }
     }
     const Entry top = std::move(machine.stack.back());
     machine.stack.pop_back();
     prune_catch_log(machine);
-    if (top.pick == Pick::Capture) restore_capture(machine, top);
+    if (top.pick == Pick::Capture) {
+      assert(top.aux != nullptr);
+      restore_capture(machine, top);
+    }
     if (top.pick == Pick::CallCleanup) {
+      assert(top.aux != nullptr);
       throw_through_cleanup(machine, top, copy);
       return;
     }
-    if (top.pick != Pick::Catch || top.aux == nullptr || !top.aux->armed) continue;
+    if (top.pick != Pick::Catch) continue;
+    assert(top.aux != nullptr);
+    if (!top.aux->armed) continue;
     restore_state(machine, top.heap_mark, top.trail_mark, top.extras_mark);
     const Cell rebuilt = import_term(machine, copy);
     if (do_unify(machine, rebuilt, top.aux->pattern)) {
@@ -326,7 +334,8 @@ void disarm_catch(Impl& machine, std::size_t index) {
     return;
   }
   Entry& entry = machine.stack[index];
-  if (entry.aux != nullptr && entry.aux->armed) {
+  assert(entry.aux != nullptr);
+  if (entry.aux->armed) {
     machine.catch_log.push_back(CatchRecord{index, entry.effect_id});
     entry.aux->armed = false;
   }

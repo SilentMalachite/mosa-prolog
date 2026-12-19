@@ -379,11 +379,11 @@ std::optional<Cell> commit_op_request(Impl& machine, std::uint32_t module, const
 }
 
 bool redo_current_op(Impl& machine) {
-  if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen ||
-      machine.stack.back().aux == nullptr || machine.stack.back().aux->gen_kind != kOpGen) {
-    return false;
-  }
+  if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
+  assert(machine.stack.back().aux != nullptr);
+  if (machine.stack.back().aux->gen_kind != kOpGen) return false;
   Entry& top = machine.stack.back();
+  assert(top.aux->env != nullptr);
   apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
   const std::vector<Cell> flat = top.aux->env->cells;
@@ -393,11 +393,11 @@ bool redo_current_op(Impl& machine) {
 }
 
 bool redo_current_char_conversion(Impl& machine) {
-  if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen ||
-      machine.stack.back().aux == nullptr || machine.stack.back().aux->gen_kind != kCharGen) {
-    return false;
-  }
+  if (machine.stack.empty() || machine.stack.back().pick != Pick::AtomGen) return false;
+  assert(machine.stack.back().aux != nullptr);
+  if (machine.stack.back().aux->gen_kind != kCharGen) return false;
   Entry& top = machine.stack.back();
+  assert(top.aux->env != nullptr);
   apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
   const std::vector<Cell> flat = top.aux->env->cells;

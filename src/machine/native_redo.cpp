@@ -129,36 +129,31 @@ std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc 
   return at;
 }
 
+// 選択点作成時点で解決済みの定義先 PredKey を刻印し、aux == nullptr のまま欄名で構築する（ADR 0031, 0032）。
+Entry make_native_choice(const Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
+                         std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) noexcept {
+  Entry entry;
+  entry.pick = Pick::Native;
+  entry.pred_arity = machine.native_pred.arity;
+  entry.pred_module = machine.native_pred.module;
+  entry.pred_name = machine.native_pred.name;
+  entry.heap_mark = machine.heap.size();
+  entry.trail_mark = machine.trail.slots.size();
+  entry.redo_goal = frame;
+  entry.cut = regs.cut;
+  entry.native = proc;
+  entry.native_unit = regs.unit;
+  entry.native_states = states;
+  entry.native_other = other;
+  return entry;
+}
+
 std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
                                std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) {
   assert(proc != nullptr);
   // バックトラックの restore_state で枠ごと消えないよう、entry.heap_mark の取得前にヒープへ実体化する。
   if (frame == kRegFrame) frame = spill_native_regs(machine, regs.cut);
-  const std::size_t prev_cap = machine.stack.capacity();
-  // 選択点作成時点で解決済みの定義先 PredKey を刻印し、aux == nullptr のまま直接構築する（ADR 0031, 0032）。
-  machine.stack.emplace_back(Entry{
-      Pick::Native,
-      machine.native_pred.arity,
-      machine.native_pred.module,
-      machine.native_pred.name,
-      machine.heap.size(),
-      machine.trail.slots.size(),
-      machine.extras.size(),
-      frame,
-      regs.cut,
-      ++machine.effect_clock,
-      machine.catch_log.size(),
-      proc,
-      regs.unit,
-      states,
-      other,
-      kNoClause,
-      0,
-      0,
-      nullptr});
-  if (machine.stack.capacity() != prev_cap || machine.stack.size() > machine.counted_vectors.stack) {
-    count_vectors(machine);
-  }
+  push_frame(machine, make_native_choice(machine, regs, frame, proc, states, other));
   return frame;
 }
 

@@ -82,8 +82,11 @@ struct ScanRecord {
 };
 
 struct Clause;
+struct IrTerm;
 struct Predicate;
 
+// IR の項（節の頭部の引数）から索引鍵を作る（compile.cpp の set_key と clause_arg_key が共有）。鍵にならない項は nullopt。
+[[nodiscard]] std::optional<IndexKey> term_index_key(const IrTerm& term);
 // 節の鍵（定義は index.cpp）。鍵の無い節（Any・Var・None）は nullopt。索引を作るときも直すときもこれで組を選ぶ。
 [[nodiscard]] std::optional<IndexKey> clause_key(const Clause& clause);
 // 節の第 index 引数の頭鍵（index == 0 は clause_key と同じ、ADR 0032）。鍵の無い引数（Var・Anon・範囲外）は nullopt。

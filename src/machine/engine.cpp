@@ -27,16 +27,18 @@ bool has_more(const Impl& machine) {
       if (entry.cursor != kNoClause) return true;
       continue;
     }
-    if ((entry.pick == Pick::PredGen || entry.pick == Pick::StreamGen) && entry.aux != nullptr &&
-        entry.next < entry.aux->candidates.size()) {
-      return true;
+    if (entry.pick == Pick::PredGen || entry.pick == Pick::StreamGen) {
+      assert(entry.aux != nullptr);
+      if (entry.next < entry.aux->candidates.size()) return true;
+      continue;
     }
     // 生成コードの *-> の else も、条件が成功していれば解ではない（ElseGoal と同じ）。
     if (entry.pick == Pick::Native && native_has_more(entry)) {
       return true;
     }
-    if (entry.pick == Pick::ElseGoal && !(entry.aux != nullptr && entry.aux->soft_id != 0 && entry.aux->cond_ok)) {
-      return true;
+    if (entry.pick == Pick::ElseGoal) {
+      assert(entry.aux != nullptr);
+      if (!(entry.aux->soft_id != 0 && entry.aux->cond_ok)) return true;
     }
   }
   return false;

@@ -119,18 +119,7 @@ void visit_roots(Impl& machine, GcVisitor& visitor) {
   }
   visitor.cell(machine.ball);
   for (Binding& binding : machine.bindings) visitor.cell(binding.variable);
-  for (Entry& entry : machine.stack) {
-    visitor.frame(entry.redo_goal);
-    visitor.heap_mark(entry.heap_mark);
-    visitor.trail_mark(entry.trail_mark);
-    visitor.extras_mark(entry.extras_mark);
-    if (entry.aux == nullptr) continue;
-    EntryAux& aux = *entry.aux;
-    visitor.env(aux.env.get());
-    visitor.collect(aux.collect.get());
-    visitor.cell(aux.pattern);
-    visitor.frame(aux.cont);
-  }
+  for (Entry& entry : machine.stack) visitor.entry(entry);
   for (PendingCleanup& pending : machine.pending_cleanups) visitor.cell(pending.goal);
   for (const RootVisit& visit : machine.gc_roots) visit(visitor);
 }
