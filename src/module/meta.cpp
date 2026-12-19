@@ -177,9 +177,11 @@ void adopt_meta(Impl& machine, Predicate& predicate) {
   }
 }
 
-bool wraps_first(const Predicate& predicate) {
-  return !predicate.meta.empty() && predicate.meta[0].kind != MetaArg::Kind::None;
+bool wraps_arg(const Predicate& predicate, std::size_t index) {
+  return index < predicate.meta.size() && predicate.meta[index].kind != MetaArg::Kind::None;
 }
+
+bool wraps_first(const Predicate& predicate) { return wraps_arg(predicate, 0); }
 
 std::optional<Cell> meta_head(Impl& machine, const Predicate& predicate) {
   if (predicate.meta.empty()) return std::nullopt;

@@ -70,7 +70,8 @@ void store_unit(BundledLibrary& target, const rt::NativeUnit& unit) {
     owned_table.reserve(table.size());
     for (const rt::DispatchSpec& spec : table) {
       auto& owned_states = target.dispatch_states.emplace_back(spec.states.begin(), spec.states.end());
-      owned_table.push_back(rt::DispatchSpec{spec.kind, spec.arity, spec.atom_slot, spec.bits, owned_states});
+      owned_table.push_back(
+          rt::DispatchSpec{spec.kind, spec.arity, spec.atom_slot, spec.bits, owned_states, spec.key_arg});
     }
     target.dispatches.emplace_back(owned_table);
   }

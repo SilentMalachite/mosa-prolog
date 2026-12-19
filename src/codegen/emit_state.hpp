@@ -209,7 +209,7 @@ void walk_term(const IrTerm& root, Visit&& visit) {
   }
 }
 
-// emit_dispatch.cpp。状態 0（第1引数による節の振り分け）を出す。
+// emit_dispatch.cpp。状態 0（判別引数による節の振り分け、ADR 0009 改訂・ADR 0032）を出す。
 [[nodiscard]] std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc,
                                         bool has_tail_loop = false);
 

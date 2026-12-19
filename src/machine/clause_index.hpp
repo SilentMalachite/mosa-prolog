@@ -86,6 +86,11 @@ struct Predicate;
 
 // 節の鍵（定義は index.cpp）。鍵の無い節（Any・Var・None）は nullopt。索引を作るときも直すときもこれで組を選ぶ。
 [[nodiscard]] std::optional<IndexKey> clause_key(const Clause& clause);
+// 節の第 index 引数の頭鍵（index == 0 は clause_key と同じ、ADR 0032）。鍵の無い引数（Var・Anon・範囲外）は nullopt。
+[[nodiscard]] std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index);
+// 生成コードが振り分けに使う判別引数の位置（0 <= key_arg < arity、ADR 0032）。meta_predicate 修飾対象を除き、
+// 少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置を返す（無ければ nullopt）。
+[[nodiscard]] std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate);
 // 鍵 key の走査が節を候補にするか。Any はどの節も、ほかは鍵の等しい節と鍵の無い節を選ぶ。
 [[nodiscard]] bool key_selects(const Clause& clause, const IndexKey& key);
 

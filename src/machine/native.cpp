@@ -112,6 +112,7 @@ IndexKey spec_key(const rt::UnitState& state, const rt::DispatchSpec& spec) {
 // 負荷率 0.5 以下の 2 のべき乗オープンアドレス表を単位登録時に 1 度だけ作る。
 rt::NativeDispatch build_dispatch(const rt::UnitState& state, std::span<const rt::DispatchSpec> specs) {
   rt::NativeDispatch table;
+  if (!specs.empty()) table.key_arg = specs.front().key_arg;
   const std::size_t cap = std::bit_ceil(std::max<std::size_t>(16, specs.size() * 2));
   table.slots.resize(cap);
   table.mask = cap - 1;
@@ -349,15 +350,16 @@ bool native_eligible(const Impl& machine, const Predicate& predicate) {
   return !is_builtin_procedure(machine, predicate.name, predicate.arity);
 }
 
-// 生成コードの _call（emit_dispatch.cpp の dispatch_text）がどの第 1 引数でも必ず 2 候補以上となり
-// push_alternative に達する述語か。こうした呼び先へレジスタ渡しや自己末尾ループを使うと次歩で即 Spill して
-// 二重コピーになるため、call_goal・can_tail_loop・emit_body のいずれでも標準のヒープゴール枠経路を使う。
+// 生成コードの _call（emit_dispatch.cpp の dispatch_text）がどの実引数でも必ず 2 候補以上となり
+// push_alternative に達する述語か（ADR 0031, 0032）。判別引数 key_arg が選べないか、key_arg で鍵を持たない節が
+// 2 節以上あるときだけ真になる。mem/2 や next_to/3 は [] で 0 候補即失敗するため偽となり、レジスタ渡しと末尾ループを使う。
 bool always_pushes_choice(const Predicate& predicate) {
   if (predicate.clauses.size() < 2) return false;
-  if (predicate.arity == 0 || wraps_first(predicate)) return true;
+  const std::optional<std::uint16_t> key_arg = select_dispatch_arg(predicate);
+  if (!key_arg) return true;
   std::size_t keyless = 0;
   for (const Clause& clause : predicate.clauses) {
-    if (!clause_key(clause) && ++keyless >= 2) return true;
+    if (!clause_arg_key(clause, *key_arg) && ++keyless >= 2) return true;
   }
   return false;
 }
@@ -588,6 +590,19 @@ std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, con
     pos = (pos + 1) & dispatch.mask;
   }
   return {};
+}
+
+std::span<const std::uint32_t> dispatch_first(const Machine::Impl& machine, const Regs& regs, std::uint64_t frame,
+                                              std::uint32_t table) {
+  if (regs.unit == nullptr || table >= regs.unit->dispatches.size()) return {};
+  const std::uint16_t key_arg = regs.unit->dispatches[table].key_arg;
+  if (frame == kRegFrame) {
+    if (key_arg >= machine.native_arity || key_arg >= kMaxRegArgs) return {};
+  } else if (frame == kNoFrame || machine.heap.word_at(frame) == 0 ||
+             key_arg >= goal_word_arity(machine.heap.word_at(frame + 1))) {
+    return {};
+  }
+  return lookup_dispatch(machine, regs, table, deref(arg(regs, frame, key_arg)));
 }
 
 }  // namespace rt

@@ -69,7 +69,8 @@ void counted_generated_append_3(Machine::Impl& m, rt::Regs& r, std::uint64_t fra
 }
 
 // テスト 1: 本物の mosac 生成コード（lib/lists.pl の lists:append/3）が kTailLoopBudget=64 で実際にループすることを直接検証。
-// あわせて鍵なし 2 節の lists:member/2 が always_pushes_choice により native_prefers_heap == true になることも確認する。
+// あわせて ADR 0032 で第 2 引数振り分けとなった lists:member/2 が !native_prefers_heap になり、
+// 全引数が変数の lists:nth0/3 が always_pushes_choice により native_prefers_heap == true になることも確認する。
 void check_generated_lists_tail_loop() {
   const std::string src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "lib" / "lists.pl");
   check(!src.empty(), "read lib/lists.pl");
@@ -79,8 +80,11 @@ void check_generated_lists_tail_loop() {
   const std::uint32_t lists_mod = impl.atoms.intern("lists");
   mosa::Predicate* app = mosa::find_pred(impl, mosa::PredKey{lists_mod, impl.atoms.intern("append"), 3});
   mosa::Predicate* mem = mosa::find_pred(impl, mosa::PredKey{lists_mod, impl.atoms.intern("member"), 2});
+  mosa::Predicate* nth0 = mosa::find_pred(impl, mosa::PredKey{lists_mod, impl.atoms.intern("nth0"), 3});
   check(app != nullptr && app->native != nullptr && !app->native_prefers_heap, "lists:append/3 attached without prefers_heap");
-  check(mem != nullptr && mem->native != nullptr && mem->native_prefers_heap, "lists:member/2 attached with prefers_heap");
+  check(mem != nullptr && mem->native != nullptr && !mem->native_prefers_heap,
+        "lists:member/2 attached without prefers_heap via arg-1 dispatch");
+  check(nth0 != nullptr && nth0->native != nullptr && nth0->native_prefers_heap, "lists:nth0/3 attached with prefers_heap");
   g_gen_append_orig = app->native;
   g_gen_append_pred = app;
   hook_proc(impl, *app, g_gen_append_orig, &counted_generated_append_3);
@@ -104,7 +108,7 @@ void check_generated_lists_tail_loop() {
 }
 
 constexpr std::string_view kGuardSource =
-    "ch(X, 1).\nch(X, 2).\ndet(a, 1).\ndet(b, 2).\ndet(a, 1, wrap(ok)).\n";
+    "ch(X, Y).\nch(Y, X).\ndet(a, 1).\ndet(b, 2).\ndet(a, 1, wrap(ok)).\n";
 constinit rt::UnitTag kGuardTag{};
 constexpr std::array<std::string_view, 5> kGuardAtoms{"a", "b", "wrap", "alive", "ok"};
 constexpr std::array<rt::NativeCallee, 2> kGuardCalls{

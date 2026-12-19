@@ -191,6 +191,31 @@ std::optional<IndexKey> clause_key(const Clause& clause) {
   return std::nullopt;
 }
 
+std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index) {
+  if (index == 0) return clause_key(clause);
+  if (clause.head.tag != IrTag::Fun || index >= clause.head.args.size()) return std::nullopt;
+  const IrTerm& arg = clause.head.args[index];
+  switch (arg.tag) {
+    case IrTag::Atom: return key_of(KeyKind::Atom, arg.atom);
+    case IrTag::Int: return key_of(KeyKind::Int, std::bit_cast<std::uint64_t>(arg.integer));
+    case IrTag::Big: return key_of(KeyKind::Big, big_key(arg.integer != 0, big_words(arg)));
+    case IrTag::Float: return key_of(KeyKind::Float, float_bits(arg.floating));
+    case IrTag::List: return key_of(KeyKind::List);
+    case IrTag::Fun: return key_of(KeyKind::Fun, arg.atom, arg.arity);
+    default: return std::nullopt;
+  }
+}
+
+std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate) {
+  for (std::uint16_t arg = 0; arg < predicate.arity; ++arg) {
+    if (wraps_arg(predicate, arg)) continue;
+    for (const Clause& clause : predicate.clauses) {
+      if (clause_arg_key(clause, arg)) return arg;
+    }
+  }
+  return std::nullopt;
+}
+
 IndexKey first_key(const Impl& machine, Cell first) {
   return cell_key(machine, first).value_or(key_of(KeyKind::None));
 }
