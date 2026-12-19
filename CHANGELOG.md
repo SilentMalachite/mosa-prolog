@@ -5,11 +5,13 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
-## Unreleased
+## 0.5.7 (2026-12-20)
+
+This release halves choice-point memory usage and indexes `mosac` predicates on a later discriminating argument when the first argument has no keys.
 
 ### Changed
 
-- Choice points take half the memory (320 → 160 bytes), which speeds up programs that backtrack a lot. On the same machine as 0.5.6, translated `deriv`, `tak` and `queens` run about 25% faster and `zebra` about 9% faster.
+- Choice points take half the memory (320 → 160 bytes), which speeds up programs that backtrack a lot. On the same machine as 0.5.6, translated `deriv`, `tak` and `queens` run about 25% faster and `zebra` about 9% faster. See [Benchmarks](docs/bench.md) and [ADR 0032](docs/adr/0032-slim-choice-and-arg-index.md).
 - In programs translated by `mosac`, a predicate whose first argument has no keys is now indexed on a later argument. A call fails at once, without leaving a choice point, when no clause can match that argument (for example `member(X, [])`). Otherwise the same clauses are tried as in the interpreter, so the two still agree on whether a call leaves a choice point.
 
 ## 0.5.6 (2026-12-15)
