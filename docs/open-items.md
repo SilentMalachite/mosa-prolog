@@ -47,13 +47,15 @@ All items below currently run on **default A**.
 - **Parser & writer**: Invalid UTF-8 bytes in external atoms print by code value as valid UTF-8;
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing dispatch (>=8 keys) on the first non-meta-wrapped
-  discriminating argument `key_arg` with lazy keyless merge (ADR 0009, 0032); zero-allocation 61-bit
-  small-integer arithmetic fast paths and inline basic built-ins (`true/0`, `=/2`, 8 unary type
-  tests) with `cleanup_pending` yield (ADR 0009, 0016); `arity <= 16` argument registers
-  (`!prefers_heap`, checking keyless clauses on `key_arg`) with spill-on-choice/IR/cleanup/park/load,
-  O(1) unit resolution, and `kTailLoopBudget = 64` self-tail loops (ADR 0031, 0032); clauses with
-  >2^20 resume frame cells fall back to IR; lockless `<hash>/current` build cache; CTest parallel
-  jobs fixed at 4 across all presets; `test/1` counted in ISO conformance suite (denominator 2,334).
+  discriminating argument `key_arg` with lazy keyless merge on argument 0; `key_arg >= 1` only fails
+  fast on zero candidates and otherwise tries all clauses like the interpreter (ADR 0009, 0032);
+  zero-allocation 61-bit small-integer arithmetic fast paths and inline basic built-ins (`true/0`,
+  `=/2`, 8 unary type tests) with `cleanup_pending` yield (ADR 0009, 0016); `arity <= 16` argument
+  registers (`!prefers_heap`, checking keyless clauses on `key_arg`) with
+  spill-on-choice/IR/cleanup/park/load, O(1) unit resolution, and `kTailLoopBudget = 64` self-tail
+  loops (ADR 0031, 0032); clauses with >2^20 resume frame cells fall back to IR; lockless
+  `<hash>/current` build cache; CTest parallel jobs fixed at 4 across all presets; `test/1` counted
+  in ISO conformance suite (denominator 2,334).
 - **Native runtime assertions** in `runtime.hpp` use `static inline` accessors so generated code
   and `libmosa` can use different `NDEBUG` settings. In particular, `mosac run --debug` enables
   checks in generated code even with a Release runtime. `mosatest --diff` matches the runtime

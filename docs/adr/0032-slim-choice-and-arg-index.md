@@ -1,6 +1,6 @@
 English | [日本語](0032-slim-choice-and-arg-index.ja.md)
 
-Status: Approved (2026-12-19; amends ADR 0009/0031 native clause dispatch and `prefers_heap`, and ADR 0010 choice-point state accounting)
+Status: Approved (2026-12-19; amends ADR 0009/0031 native clause dispatch and `prefers_heap`, and ADR 0010 choice-point state accounting). Amended 2026-12-20 (final review ADR32-08, owner decision A): `key_arg >= 1` only fails fast on zero candidates.
 
 ## Context
 
@@ -11,7 +11,7 @@ In addition, `mosac` dispatched and computed `always_pushes_choice` (`prefers_he
 
 1. Slim `Entry` + `EntryAux`: keep hot POD fields (including scan key fields `key_kind`, `key_arity`, `key_value`) and `std::unique_ptr<EntryAux> aux` in `Entry` (`sizeof(Entry) <= 160`, move-only; `aux == nullptr` for `rt::push_alternative` and all clause scans), moving cold fields (`candidates`, `else_goal`, `env`, `recovery`, `collect`, `pattern`, `cont`, `soft_id`, `cond_ok`, `armed`, `module`, `gen_kind`, `sink_kind`) into `EntryAux` counted in `Heap::state()` on construction/destruction (ADR 0010 Amendment 3).
 2. Choice-stack fast paths: `rt::push_alternative` builds a `Pick::Native` `Entry` via named fields and shares `push_frame` stamping, `push_frame` calls `count_vectors` only when `stack` or `scan_log` passes its charged peak between ADR 0010 Amendment 5 recounts (including pair-memo limit checks), `backtrack` switches on `Pick` with inline `catch_log`/`extras` guards, `redo_native` skips `soft_id`/`candidates` when `aux == nullptr`, and `GcVisitor::entry` skips `EntryAux` roots when `aux == nullptr`.
-3. Discriminating-argument dispatch: `mosac` picks the first non-meta-wrapped argument `key_arg` (`0 <= key_arg < arity`) having at least one non-variable clause head key (reading `rt::arg(r, frame, key_arg)` in `<proc>_call` before linear tests or `rt::lookup_dispatch`), and `always_pushes_choice` checks keyless clauses on `key_arg` so register calls and self-tail loops fail immediately on mismatched keys like `[]` with zero heap allocation or choice point.
+3. Discriminating-argument dispatch: `mosac` picks the first non-meta-wrapped argument `key_arg` (`0 <= key_arg < arity`) having at least one non-variable clause head key and reads `rt::arg(r, frame, key_arg)` in `<proc>_call`; `key_arg == 0` narrows to keyed plus keyless clauses as before, while `key_arg >= 1` never narrows and only fails at once (zero heap allocation, no choice point) when no clause key matches and no keyless clause exists, so choice-point existence matches the first-argument-only interpreter; `always_pushes_choice` is true when `key_arg` has at least two (`key_arg == 0`) or one (`key_arg >= 1`) keyless clauses.
 
 ## Rejected alternatives
 
@@ -20,5 +20,5 @@ Multi-argument decision trees across several head positions at once: complicates
 
 ## Consequences
 
-`rt::push_alternative` and `redo_native` perform zero auxiliary allocation and trivial pointer-null destruction, choice-stack memory footprint drops by more than half, and `mem/2`-style predicates fail in one tag test without spilling registers or pushing a choice point.
-`Entry` becomes move-only across `libmosa`, `EntryAux` allocations remain bounded by `--heap-max`, and observable ISO semantics, debugger ports, cleanups, and `detach_native` remain unchanged (`mosatest --diff` zero diff).
+`rt::push_alternative` and `redo_native` perform zero auxiliary allocation and trivial pointer-null destruction, choice-stack memory footprint is halved, and `mem/2`-style predicates fail on mismatched keys like `[]` in one tag test without spilling registers or pushing a choice point.
+`Entry` becomes move-only across `libmosa`, `EntryAux` allocations remain bounded by `--heap-max`, and observable semantics (including whether a call exits deterministically, hence `setup_call_cleanup/3` timing), debugger ports, cleanups, and `detach_native` remain unchanged (`mosatest --diff` zero diff).

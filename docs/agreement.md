@@ -7,7 +7,7 @@ Each test file is loaded twice from the same bytes: as IR by the interpreter, an
 | Directory | Files | Compared | Agree | Differences | Translated goals | Translated predicates | Attached |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | tests/conformance | 175 | 3197 | 3197 | 0 | 1719 | 647/648 (99.8%) | 647/647 |
-| tests/pl | 58 | 4256 | 4256 | 0 | 4198 | 908/911 (99.7%) | 908/908 |
+| tests/pl | 58 | 4258 | 4258 | 0 | 4200 | 910/913 (99.7%) | 910/910 |
 
 "Attached" is the number of those procedures that `install_unit` actually attached at run time (fingerprint match); a file with fewer attached than emitted counts as a difference.
 

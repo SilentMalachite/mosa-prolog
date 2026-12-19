@@ -1,6 +1,6 @@
 [English](0032-slim-choice-and-arg-index.md) | 日本語
 
-状態: 承認済み（2026-12-19。生成コードの節振り分けと `prefers_heap` について ADR 0009・0031 を、選択点の状態語計上について ADR 0010 を改訂）
+状態: 承認済み（2026-12-19。生成コードの節振り分けと `prefers_heap` について ADR 0009・0031 を、選択点の状態語計上について ADR 0010 を改訂）。2026-12-20 改訂（最終レビュー ADR32-08、所有者の決定 A）: `key_arg >= 1` は 0 候補のときだけ即失敗させる。
 
 ## 背景
 
@@ -11,7 +11,7 @@
 
 1. `Entry` と `EntryAux` の分離: `Entry` 本体にはホットな POD 欄（走査鍵 `key_kind`, `key_arity`, `key_value` を含む）と `std::unique_ptr<EntryAux> aux` のみを残してムーブ専用とし（`sizeof(Entry) <= 160`、`rt::push_alternative` や節走査は `aux == nullptr`）、低頻度欄（`candidates`, `else_goal`, `env`, `recovery`, `collect`, `pattern`, `cont`, `soft_id`, `cond_ok`, `armed`, `module`, `gen_kind`, `sink_kind`）は生成・破棄時に `Heap::state()` へ自サイズを計上する `EntryAux`（ADR 0010 改訂 3）へ移す。
 2. 選択点高速パス: `rt::push_alternative` は欄名指定の構築で `push_frame` の刻印を共有し、`push_frame` は ADR 0010 改訂 5 の再計上点（組表の上限検査を含む）の間で `stack` または `scan_log` が計上済みピークを超えたときだけ `count_vectors` を呼び、`backtrack` の `switch (pick)` 化と `catch_log` / `extras` のインライン空判定、`redo_native` の `aux == nullptr` 直進、および `GcVisitor::entry` での `aux == nullptr` 時の `EntryAux` 根走査省略を入れる。
-3. 判別引数ディスパッチ: `mosac` は `meta_predicate` 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 `key_arg`（`0 <= key_arg < arity`）を選んで `<proc>_call` 内で `rt::arg(r, frame, key_arg)` を読み（直列 `if`・`rt::lookup_dispatch` 共通）、`always_pushes_choice` も同じ `key_arg` の鍵なし節数で判定することで、`[]` 等の不一致時にヒープ確保・レジスタ Spill・選択点積載ゼロのタグ判定 1 回で即失敗させる。
+3. 判別引数ディスパッチ: `mosac` は `meta_predicate` 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 `key_arg`（`0 <= key_arg < arity`）を選んで `<proc>_call` 内で `rt::arg(r, frame, key_arg)` を読む。`key_arg == 0` は従来どおり鍵の合う節と鍵なし節に絞り、`key_arg >= 1` は節を絞らず、どの節の鍵にも合わず鍵なし節も無いときだけヒープ確保・選択点なしで即失敗させて、第 1 引数でしか絞らないインタプリタと選択点の有無を揃える。`always_pushes_choice` は `key_arg` で鍵を持たない節が 2 節以上（`key_arg == 0`）または 1 節以上（`key_arg >= 1`）あるときに真とする。
 
 ## 捨てた案
 
@@ -21,4 +21,4 @@
 ## 影響
 
 通常の `Pick::Native` 選択点は補助確保ゼロ・ポインタ null 判定のみの破棄となり選択点スタックの帯域が半減し、`mem/2` 型の述語はレジスタ渡しと自己末尾ループに乗ったまま `[]` で即失敗する。
-`libmosa` 全体で `Entry` はムーブ専用となり、`EntryAux` も `--heap-max` の管理下に収まり、ISO 意味論・デバッガ・後始末・`detach_native` の振る舞いは不変に保たれる（`mosatest --diff` 差分 0）。
+`libmosa` 全体で `Entry` はムーブ専用となり、`EntryAux` も `--heap-max` の管理下に収まり、観測できる意味論（呼び出しが決定的に終わるか、つまり `setup_call_cleanup/3` の後始末の時点を含む）・デバッガ・後始末・`detach_native` の振る舞いは不変に保たれる（`mosatest --diff` 差分 0）。
