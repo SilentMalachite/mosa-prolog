@@ -12,4 +12,4 @@
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.
 - **Unsure:** none (all 7 benchmarks emit identical code paths before and after `ADR32-08`/`11`).
 - **Next:** Review outstanding decisions in [open-items.md](open-items.md) before the next change.
-- **Split first:** `lgt_exec.cpp` (749), `native_reg_test.cpp` (772), and `native_test.cpp` (750).
+- **Split first:** `native_reg_test` (772), `native_test` (750), `lgt_exec` (749), `choice_slim_test` (745).

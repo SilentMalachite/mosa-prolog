@@ -23,18 +23,20 @@ All items below currently run on **default A**.
 
 ### Tools, tests, and reviews
 
-- **Open review items**: 17 pending A/B items in [review-2026-11-20.md](review-2026-11-20.md) plus
-  5 in [review-2026-11-23.md](review-2026-11-23.md) (shared-cell memory accounting, lone `;` after
-  prefix ops, pretty-printed badge JSON, `system:import/1`, hidden `user:op/3` infix).
+- **Open review items**: 17 pending A/B items in [review-2026-11-20.md](review-2026-11-20.md)
+  (including `H-40` gate and `M-59` below) plus 5 in [review-2026-11-23.md](review-2026-11-23.md)
+  (`R-M01` shared-cell memory accounting, `R-M09` lone `;` after prefix ops, `R-M14` pretty-printed
+  badge JSON, `R-L05` `system:import/1`, `R-N03` hidden `user:op/3` infix; `R-L17` is listed below)
+  and 1 open design item (`R-L06`: directive recovery keeping outer load).
 - **`mosatest` `->` then-branch under open query**: A — run judge-only `then` in scratch machine
   (keeps open query, but library calls inside `assertion/1` fail); B — run every `then` on main
   machine.
-- **`mosatest` legacy lgtunit forms (`succeeds/1`, `fails/1`, `throws/2`)**: A — keep excluded
-  (36 files / 358 tests); B — include in ISO denominator and count load failures per file.
-- **Conformance regression gate**: A — compare pass rates only (SPEC Sec. 8); B — also reject
-  smaller pass count or denominator.
-- **Release note link base URL**: A — keep upstream URL in `release_notes.sh`; B — derive from
-  `GITHUB_SERVER_URL` / `GITHUB_REPOSITORY`.
+- **`mosatest` legacy lgtunit forms (`succeeds/1`, `fails/1`, `throws/2`, `R-L17`)**: A — keep
+  excluded (36 files / 358 tests); B — include in ISO denominator and count load failures per file.
+- **Conformance regression gate (`H-40`)**: A — compare pass rates only (SPEC Sec. 8); B — also
+  reject smaller pass count or denominator.
+- **Release note link base URL (`M-59`)**: A — keep upstream URL in
+  `.github/scripts/release_notes.sh`; B — derive from `GITHUB_SERVER_URL` / `GITHUB_REPOSITORY`.
 
 ## Active design decisions
 
@@ -111,9 +113,10 @@ All items below currently run on **default A**.
 ## Maintenance and technical debt
 
 - **Split before next edit**: `src/machine/lgt_exec.cpp` (749 lines),
-  `tests/cpp/native_reg_test.cpp` (772 lines), and `tests/cpp/native_test.cpp` (750 lines).
+  `tests/cpp/native_reg_test.cpp` (772 lines), `tests/cpp/native_test.cpp` (750 lines), and
+  `tests/cpp/choice_slim_test.cpp` (745 lines).
 - **Unverified environments**: Clean Windows machine build, Japanese Windows console (`chcp 932`),
   aarch64 Linux, and NMake `--runtime-source` with non-ASCII paths.
 - **Performance watch**: Monitor CI sanitizer latency on `message_ops`.
 - **Small cleanups**: Centralize `kMaxArity = 1024`, avoid rewriting links inside code spans in
-  `release_notes.sh`, and fix operator leak on failure in `writeq_minus_postfix`.
+  `.github/scripts/release_notes.sh`, and fix operator leak on failure in `writeq_minus_postfix`.
