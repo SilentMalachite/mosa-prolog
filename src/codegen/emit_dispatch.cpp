@@ -1,7 +1,8 @@
 // ADR 0009 改訂、ADR 0032。生成コードの判別引数（key_arg）による節の振り分け（状態 0）を出す。
 // meta_predicate 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 key_arg を選び、1 パス O(C) で
 // 全節・鍵なし節・キー別バケット（初出順）を集める。ユニークキー数 < 8 は直列 if、>= 8 は UnitState::dispatches の
-// オープンアドレス表を使い、どちらもキー固有節と鍵なし節を 2 本の span で遅延マージする。
+// オープンアドレス表を使う。key_arg == 0 はキー固有節と鍵なし節を 2 本の span で遅延マージし、key_arg >= 1 は
+// 0 候補のときだけ即失敗して、それ以外はインタプリタと同じ全節を候補にする（ADR 0032 改訂）。
 
 #include "emit_state.hpp"
 
@@ -156,9 +157,33 @@ std::string table_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const
   return out;
 }
 
+// key_arg >= 1 で鍵なし節が無いとき。インタプリタは第 1 引数でしか節を絞らないので、鍵で候補を減らすと選択点の
+// 有無（決定的に終わるか）が変わり、setup_call_cleanup/3 の後始末の時点がずれる。鍵の合う節があれば全節を、
+// どれにも合わなければ選択点を積まずに失敗する（ADR 0032 改訂、所有者の決定 A）。
+std::string guard_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const std::vector<KeyBucket>& buckets,
+                                std::string_view call) {
+  const std::string all = "return " + std::string{call} + "kAll);\n";
+  std::string out = "  const Cell key_cell = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
+  out += "  if (rt::unbound(key_cell)) " + all;
+  if (buckets.size() >= kDispatchTableMinKeys) {
+    const std::size_t index = register_dispatch(tables, buckets);
+    out += "  if (rt::lookup_dispatch(m, r, " + std::to_string(index) + ", key_cell).empty()) return rt::fail(m);\n";
+    return out + "  " + all + "}\n\n";
+  }
+  std::string tests;
+  bool big_leader = false;
+  for (const KeyBucket& bucket : buckets) {
+    tests += "  if (" + key_test(tables, bucket.key) + ") " + all;
+    big_leader = big_leader || bucket.key.kind == KeyKind::Big;
+  }
+  if (big_leader) out += "  const std::uint64_t key_big_key = key_cell.tag() == Tag::Big ? rt::big_key_of(key_cell) : 0;\n";
+  return out + tests + "  return rt::fail(m);\n}\n\n";
+}
+
 }  // namespace
 
-// 状態 0。判別引数が未束縛なら全部の節、束縛済みなら鍵の合う節と鍵の無い節（key_selects と同じ規則、ADR 0032）。
+// 状態 0。判別引数が未束縛なら全部の節。key_arg == 0 で束縛済みなら鍵の合う節と鍵の無い節（key_selects と同じ規則）、
+// key_arg >= 1 なら鍵なし節があれば全節、無ければ鍵が合うときだけ全節（ADR 0032 改訂）。
 std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc,
                           bool has_tail_loop) {
   const auto& clauses = predicate.clauses;
@@ -181,6 +206,10 @@ std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const 
     return out + "  return " + call + "kAll);\n}\n\n";
   }
   const bool has_other = !other.empty();
+  if (*key_arg != 0) {
+    if (has_other) return out + "  return " + call + "kAll);\n}\n\n";
+    return out + guard_dispatch_body(tables, *key_arg, buckets, call);
+  }
   if (has_other) out += states_array("kOther", other);
   const std::string_view other_arg = has_other ? "kOther" : "{}";
   if (buckets.size() < kDispatchTableMinKeys) {

@@ -52,6 +52,8 @@ bool scan_reaches(const Entry& entry, PredKey key, const Clause& clause) {
 // 指すことがあるので、位置と effect_id で確かめて飛ばす。
 template <typename Visit>
 void each_open_scan(Impl& machine, Visit visit) {
+  prune_scan_log(machine);
+  const ScanLogWalk walking(machine);
   std::size_t base = 0;
   const auto walk = [&base, &visit](const std::vector<Entry>& stack, const std::vector<ScanRecord>& log) {
     for (const ScanRecord& record : log) {
@@ -64,7 +66,6 @@ void each_open_scan(Impl& machine, Visit visit) {
   for (const ParkedScans& parked : machine.parked) {
     if (!walk(*parked.stack, *parked.scan_log)) return;
   }
-  prune_scan_log(machine);
   walk(machine.stack, machine.scan_log);
 }
 

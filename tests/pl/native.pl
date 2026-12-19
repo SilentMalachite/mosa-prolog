@@ -623,6 +623,16 @@ test(native_h05_portray,
              L),
      solutions([L = [first-replaced-ok, second-second_ok-none]])).
 test(native_ab3_with_output_to_catch, ab3_catch_with(R), solutions([R = outer(1)])).
+% ADR 0032 改訂（所有者の決定 A）。第 2 引数以降の鍵では節を絞らず、0 候補のときだけ即失敗する。第 1 引数でしか
+% 絞らないインタプリタと選択点の残り方が揃い、setup_call_cleanup/3 の後始末の時点が一致する。
+nat_k2(X, [], X).
+nat_k2(X, [_|T], Y) :- nat_k2(X, T, Y).
+nat_k2_det(V) :-
+    nb_setval(nat_k2_s, open),
+    setup_call_cleanup(true, nat_k2(1, [], _), nb_setval(nat_k2_s, clean)),
+    nb_getval(nat_k2_s, V).
+test(nat_k2_cleanup_timing, nat_k2_det(V), solutions([V = open])).
+test(nat_k2_mismatch_fails, nat_k2(1, foo, _), fail).
 % 入れ子の abolish + 再 assertz で下層の開いた走査と後続クエリが壊れないことを見るスモークテスト（AB3-I01 の再現ではない。
 % 動的述語は Pick::Native にならず、開いた走査がある述語は erase_predicate されない一方、retract/1 等で消えても再作成節は
 % born > generation で弾かれるため、修正前のコードと結果が変わる abolish 単独の例は存在しない）。

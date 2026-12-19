@@ -78,8 +78,10 @@ class Heap {
     state_ -= words;
   }
   // PairMemo 等がステップ途中で上限超過を判定する直前に、保持中のベクタ長ピークを現在の長さに数え直す（ADR 0010 改訂 5）。
+  // const なのは、単一化や標準順序の比較が読み取り専用の Heap しか持たないため。数え直しは所有者（Machine::Impl）経由で
+  // state() を書き換えるが、state() はピークを保持した過大な見積もりで、実際の長さへ近づけるだけなので項もセルも変えない。
   // 契約: recounter は Heap::state() の再計上と死んだログの刈り込みのみを行い、GC・ヒープ確保・セル移動を行わない。
-  // また、単一化や比較の途中から呼ばれるため、scan_log 等の対象コンテナ走査中には recount_state() を呼ばない。
+  // scan_log の走査中は ScanLogWalk（internal.hpp）が刈り込みを止め、走査中の要素を動かさない。
   void set_state_recounter(void* owner, StateRecounter recounter) noexcept {
     recount_owner_ = owner;
     recount_state_ = recounter;

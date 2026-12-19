@@ -1,6 +1,6 @@
 % ADR 0032 の単体テスト（tests/cpp/choice_slim_test.cpp）向けにビルド時 mosac emit --library で C++ 変換する単位。
 :- module(cslim, [mem/2, right_of/3, next_to/3, mix1/3, tbl2/4, wrap0/2,
-                  kint/3, kbig/3, kflt/3, kfun/4, ktbl_all/4]).
+                  kint/3, kbig/3, kflt/3, kfun/4, ktbl_all/4, gflt/3, gtbl/4, kacc/3]).
 
 mem(X, [X|_]).
 mem(X, [_|T]) :- mem(X, T).
@@ -68,3 +68,23 @@ ktbl_all(_, _, -0.0, neg_zero_hit).
 ktbl_all(_, _, [h], list_hit).
 ktbl_all(_, _, f(1), fun1_hit).
 ktbl_all(_, _, f(1, 2), fun2_hit).
+
+% 鍵なし節を持たない非第 1 引数（ADR 0032 改訂）。どの鍵にも合わない値（NaN を含む）は選択点 0 で即失敗し、
+% 合う値はインタプリタと同じく全節を候補にする。gflt は直列 if、gtbl は 8 キー以上の表。
+gflt(_, 0.0, pos_zero).
+gflt(_, -0.0, neg_zero).
+gflt(_, 1.5, one_half).
+
+gtbl(_, _, alpha, atom_hit).
+gtbl(_, _, 42, small_hit).
+gtbl(_, _, 4611686018427387903, box_hit).
+gtbl(_, _, 100000000000000000000, big_hit).
+gtbl(_, _, 0.0, pos_zero_hit).
+gtbl(_, _, -0.0, neg_zero_hit).
+gtbl(_, _, [h], list_hit).
+gtbl(_, _, f(1), fun1_hit).
+gtbl(_, _, f(1, 2), fun2_hit).
+
+% 第 2 引数が [] の節で成功しても、インタプリタと同じく選択点を残す（Stop::more が一致する）。
+kacc(X, [], X).
+kacc(X, [_|T], Y) :- kacc(X, T, Y).

@@ -138,9 +138,10 @@ void init_gc(Impl& machine) {
   machine.gc_stress = read_stress();
   machine.gc_trigger = machine.gc_stress == 0 ? machine.gc_threshold : 0;
   // Heap::recount_state() の契約に従い、GC やセル移動を行わず死んだ scan_log の刈り込みとベクタ長再計上のみを行う。
+  // scan_log を走査している間（ScanLogWalk）は要素を動かさず、数え直しだけにする。
   machine.heap.set_state_recounter(&machine, [](void* owner) {
     auto& impl = *static_cast<Impl*>(owner);
-    prune_scan_log(impl);
+    if (!impl.scan_log_walking) prune_scan_log(impl);
     count_vectors(impl);
   });
 }

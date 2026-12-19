@@ -196,6 +196,8 @@ struct Machine::Impl {
   // 消した節にまだ届く走査を探すとき、スタック全体でなく開いた節の走査だけを見る（レビュー M3）。retract の枠は
   // 消した節を試さないので載せない。載せると、選択点を残す retract の N 回が N の 2 乗になる。
   std::vector<ScanRecord> scan_log;
+  // scan_log を走査している間は真（ScanLogWalk）。Heap::recount_state() が走査中の要素を刈り込まないようにする。
+  bool scan_log_walking = false;
   // 上の 3 つのベクタを Heap::state に数えたときの値（ADR 0010 の改訂 3）。
   CountedVectors counted_vectors;
   // consult の指示と初期化のゴールが脇に置いた外のスタック。古い順。外の走査もまだ開いているので、消した節に
@@ -339,6 +341,22 @@ struct Machine::Impl {
 };
 
 using Impl = Machine::Impl;
+
+// scan_log（と脇に置いたログ）を走査する間、Heap::recount_state() からの prune_scan_log を止める（ADR 0032）。
+// 走査中に単一化や比較を呼ぶ道は今は無いが、将来入っても反復子や添字を壊さないように契約を型で守る。
+class ScanLogWalk {
+ public:
+  explicit ScanLogWalk(Impl& machine) : machine_(machine), outer_(machine.scan_log_walking) {
+    machine.scan_log_walking = true;
+  }
+  ~ScanLogWalk() { machine_.scan_log_walking = outer_; }
+  ScanLogWalk(const ScanLogWalk&) = delete;
+  ScanLogWalk& operator=(const ScanLogWalk&) = delete;
+
+ private:
+  Impl& machine_;
+  bool outer_;
+};
 
 // ADR 0010 の改訂 5。長さが変わらなければ、保持語数の検査でも数え直す必要はない。
 void recount_vectors(Impl& machine);

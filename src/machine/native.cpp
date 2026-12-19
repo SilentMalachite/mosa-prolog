@@ -290,6 +290,7 @@ void hold_alternatives(Impl& machine, const Predicate& predicate, std::vector<En
 // スタックの選択点も記録する（レビュー M19）。外した後の呼び出しはインタプリタが動かすので、外すときに一度だけでよい。
 // 読み込みの置き換えは脇に置いた選択点の下で通るので、消した世代を付ける前に呼ぶ（take_over）。
 void hold_native_scans(Impl& machine, Predicate& predicate) {
+  const ScanLogWalk walking(machine);
   predicate.native_ids.clear();
   for (const Clause& clause : predicate.clauses) predicate.native_ids.push_back(clause.id);
   for (const ParkedScans& parked : machine.parked) {
@@ -351,16 +352,18 @@ bool native_eligible(const Impl& machine, const Predicate& predicate) {
 
 // 生成コードの _call（emit_dispatch.cpp の dispatch_text）がどの実引数でも必ず 2 候補以上となり
 // push_alternative に達する述語か（ADR 0031, 0032）。判別引数 key_arg が選べないか、key_arg で鍵を持たない節が
-// 2 節以上あるときだけ真になる。mem/2 や next_to/3 は [] で 0 候補即失敗するため偽となり、レジスタ渡しと末尾ループを使う。
+// key_arg == 0 なら 2 節以上、key_arg >= 1 なら 1 節以上（鍵なし節があると全節を候補にする）あるときだけ真になる。
+// mem/2 や next_to/3 は [] で 0 候補即失敗するため偽となり、レジスタ渡しと末尾ループを使う。
 bool always_pushes_choice(const Predicate& predicate) {
   assert(predicate.live == predicate.clauses.size());
   if (predicate.clauses.size() < 2) return false;
   const std::optional<std::uint16_t> key_arg = select_dispatch_arg(predicate);
   if (!key_arg) return true;
+  const std::size_t threshold = *key_arg == 0 ? 2 : 1;
   std::size_t keyless = 0;
   for (const Clause& clause : predicate.clauses) {
     assert(!clause.dead());
-    if (!clause_arg_key(clause, *key_arg) && ++keyless >= 2) return true;
+    if (!clause_arg_key(clause, *key_arg) && ++keyless >= threshold) return true;
   }
   return false;
 }
