@@ -6,8 +6,10 @@
 #include "emit_state.hpp"
 
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,28 +24,34 @@ struct KeyBucket {
   std::vector<std::uint32_t> clauses;
 };
 
-// key_selects（index.cpp）の鍵の等しさと同じ判定を、判別引数のセル first に対して書く。
+// key_selects（index.cpp）の鍵の等しさと同じ判定を、判別引数のセル key_cell に対して書く。
 std::string key_test(UnitTables& tables, const IndexKey& key) {
   const auto atom = [&] {
     return "r.atoms[" + std::to_string(tables.atom(static_cast<std::uint32_t>(key.value))) + "]";
   };
   switch (key.kind) {
-    case KeyKind::Atom: return "first.raw() == rt::atom_cell(" + atom() + ").raw()";
+    case KeyKind::Atom: return "key_cell.raw() == rt::atom_cell(" + atom() + ").raw()";
     case KeyKind::Int: {
       const auto value = std::bit_cast<std::int64_t>(key.value);
-      if (is_small_int(value)) return "first.raw() == rt::small_int(" + int_literal(value) + ").raw()";
-      return "first.tag() == Tag::IntBox && *rt::cell_words(first) == std::uint64_t{" + hex64(key.value) + "}";
+      if (is_small_int(value)) return "key_cell.raw() == rt::small_int(" + int_literal(value) + ").raw()";
+      return "key_cell.tag() == Tag::IntBox && *rt::cell_words(key_cell) == std::uint64_t{" + hex64(key.value) + "}";
     }
     // Big の鍵は値でなく big_key の指紋（ADR 0025）。key_selects と同じく鍵の違う節を飛ばすだけで、合うかは頭部が決める。
     case KeyKind::Big:
-      return "first.tag() == Tag::Big && first_big_key == std::uint64_t{" + hex64(key.value) + "}";
+      return "key_cell.tag() == Tag::Big && key_big_key == std::uint64_t{" + hex64(key.value) + "}";
     case KeyKind::Float:
-      return "first.tag() == Tag::Float && same_float(first, " + float_literal(std::bit_cast<double>(key.value)) + ")";
-    case KeyKind::List: return "first.tag() == Tag::Lis";
-    default:
-      return "first.tag() == Tag::Str && rt::functor_word(first) == mosa::pack_functor(" + atom() + ", " +
+      return "key_cell.tag() == Tag::Float && same_float(key_cell, " + float_literal(std::bit_cast<double>(key.value)) + ")";
+    case KeyKind::List: return "key_cell.tag() == Tag::Lis";
+    case KeyKind::Fun:
+      return "key_cell.tag() == Tag::Str && rt::functor_word(key_cell) == mosa::pack_functor(" + atom() + ", " +
              std::to_string(key.arity) + ")";
+    case KeyKind::Any:
+    case KeyKind::None:
+    case KeyKind::Var:
+      assert(false);
+      std::abort();
   }
+  std::abort();
 }
 
 std::string states_array(std::string_view name, const std::vector<std::uint32_t>& clauses) {
@@ -89,8 +97,13 @@ std::string spec_literal(UnitTables& tables, const IndexKey& key, std::size_t of
     case KeyKind::Fun:
       return "rt::DispatchSpec{rt::DispatchKind::Fun, " + std::to_string(key.arity) + ", " + slot() + ", 0, " + span +
              "}";
-    default: return "rt::DispatchSpec{rt::DispatchKind::List, 0, 0, 0, " + span + "}";
+    case KeyKind::Any:
+    case KeyKind::None:
+    case KeyKind::Var:
+      assert(false);
+      std::abort();
   }
+  std::abort();
 }
 
 // 8 キー以上の述語向けに、連結状態列 kKeyStates と DispatchSpec 配列を tables.dispatches に登録して添字を返す。
@@ -125,10 +138,10 @@ std::string small_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const
              std::string{other_arg} + ");\n";
     big_leader = big_leader || bucket.key.kind == KeyKind::Big;
   }
-  std::string out = arrays + "  const Cell first = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
-  out += "  if (rt::unbound(first)) return " + std::string{call} + "kAll);\n";
+  std::string out = arrays + "  const Cell key_cell = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
+  out += "  if (rt::unbound(key_cell)) return " + std::string{call} + "kAll);\n";
   // Big の鍵の枝が無い述語に書くと、使わない変数の警告になる。
-  if (big_leader) out += "  const std::uint64_t first_big_key = first.tag() == Tag::Big ? rt::big_key_of(first) : 0;\n";
+  if (big_leader) out += "  const std::uint64_t key_big_key = key_cell.tag() == Tag::Big ? rt::big_key_of(key_cell) : 0;\n";
   out += tests;
   return out + (has_other ? "  return " + std::string{call} + "kOther);\n}\n\n" : "  return rt::fail(m);\n}\n\n");
 }
@@ -136,9 +149,9 @@ std::string small_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const
 std::string table_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const std::vector<KeyBucket>& buckets,
                                 std::string_view call, std::string_view other_arg) {
   const std::size_t index = register_dispatch(tables, buckets);
-  std::string out = "  const Cell first = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
-  out += "  if (rt::unbound(first)) return " + std::string{call} + "kAll);\n";
-  out += "  return " + std::string{call} + "rt::lookup_dispatch(m, r, " + std::to_string(index) + ", first), " +
+  std::string out = "  const Cell key_cell = rt::deref(rt::arg(r, frame, " + std::to_string(key_arg) + "));\n";
+  out += "  if (rt::unbound(key_cell)) return " + std::string{call} + "kAll);\n";
+  out += "  return " + std::string{call} + "rt::lookup_dispatch(m, r, " + std::to_string(index) + ", key_cell), " +
          std::string{other_arg} + ");\n}\n\n";
   return out;
 }

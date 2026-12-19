@@ -353,11 +353,13 @@ bool native_eligible(const Impl& machine, const Predicate& predicate) {
 // push_alternative に達する述語か（ADR 0031, 0032）。判別引数 key_arg が選べないか、key_arg で鍵を持たない節が
 // 2 節以上あるときだけ真になる。mem/2 や next_to/3 は [] で 0 候補即失敗するため偽となり、レジスタ渡しと末尾ループを使う。
 bool always_pushes_choice(const Predicate& predicate) {
+  assert(predicate.live == predicate.clauses.size());
   if (predicate.clauses.size() < 2) return false;
   const std::optional<std::uint16_t> key_arg = select_dispatch_arg(predicate);
   if (!key_arg) return true;
   std::size_t keyless = 0;
   for (const Clause& clause : predicate.clauses) {
+    assert(!clause.dead());
     if (!clause_arg_key(clause, *key_arg) && ++keyless >= 2) return true;
   }
   return false;
@@ -578,11 +580,11 @@ void interpret_clause(Machine::Impl& machine, const Regs& regs, std::uint32_t en
 }
 
 std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs, std::uint32_t table,
-                                               Cell first) {
+                                               Cell key_cell) {
   if (regs.unit == nullptr || table >= regs.unit->dispatches.size()) return {};
   const NativeDispatch& dispatch = regs.unit->dispatches[table];
   if (dispatch.slots.empty()) return {};
-  const IndexKey key = first_key(machine, first);
+  const IndexKey key = first_key(machine, key_cell);
   std::size_t pos = IndexKeyHash{}(key) & dispatch.mask;
   while (dispatch.slots[pos].key.kind != KeyKind::Any) {
     if (dispatch.slots[pos].key == key) return dispatch.slots[pos].states;

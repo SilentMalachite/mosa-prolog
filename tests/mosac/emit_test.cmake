@@ -200,7 +200,7 @@ elseif(CASE STREQUAL "bigint")
     "negated=type_error(callable,(true,123456789012345678901234567890))\n")
   # IR のまま動いても同じ答えになるので、Big の定数と鍵が生成コードに出て、どの述語も IR に回っていないことも見る。
   file(READ "${out_dir}/u0.cpp" bigint_source)
-  foreach(want "rt::put_big(" "rt::big_key_of(first)")
+  foreach(want "rt::put_big(" "rt::big_key_of(key_cell)")
     string(FIND "${bigint_source}" "${want}" bigint_at)
     if(bigint_at EQUAL -1)
       message(FATAL_ERROR "bigint: ${want} is not in the generated code")

@@ -1,5 +1,5 @@
 // 計画 Task 4、ADR 0009。モジュールの静的述語から翻訳単位の C++ を組み立てる。
-// 述語ごとに、節の関数（emit_head.cpp、emit_body.cpp、emit_inline.cpp、emit_control.cpp）、第1引数で節を選ぶ関数（emit_dispatch.cpp）、状態の switch、
+// 述語ごとに、節の関数（emit_head.cpp、emit_body.cpp、emit_inline.cpp、emit_control.cpp）、判別引数で節を選ぶ関数（emit_dispatch.cpp）、状態の switch、
 // 生成関数 p_名前_アリティを出し、最後にアトムと呼び先と NativeEntry の表と unit() を置く。
 // 生成関数を出す述語は install_unit と同じ native_eligible で選び、指紋も同じ clause_fingerprint で出す。
 
@@ -38,7 +38,7 @@ void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc
   run(m, r, frame, first);
 }
 
-// 第1引数の選び方は key_selects（index.cpp）と同じ。NaN どうしは等しく、0.0 と -0.0 は別の鍵（iso-notes 7.2.2）。
+// 判別引数の浮動小数比較は key_selects（index.cpp）と同じ。NaN どうしは等しく、0.0 と -0.0 は別の鍵（iso-notes 7.2.2）。
 [[maybe_unused]] bool same_float(Cell cell, double value) {
   const double actual = std::bit_cast<double>(*rt::cell_words(cell));
   if (actual != actual || value != value) return actual != actual && value != value;

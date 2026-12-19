@@ -267,12 +267,8 @@ void propagate_throw(Impl& machine, Cell ball) {
     const Entry top = std::move(machine.stack.back());
     machine.stack.pop_back();
     prune_catch_log(machine);
-    if (top.pick == Pick::Capture) {
-      assert(top.aux != nullptr);
-      restore_capture(machine, top);
-    }
+    if (top.pick == Pick::Capture) restore_capture(machine, top);
     if (top.pick == Pick::CallCleanup) {
-      assert(top.aux != nullptr);
       throw_through_cleanup(machine, top, copy);
       return;
     }

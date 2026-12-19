@@ -1,6 +1,6 @@
 #pragma once
 
-// 翻訳器の内部。emit.cpp（単位と述語）、emit_dispatch.cpp（第1引数の振り分け）、emit_head.cpp（節の変数、頭部、項の組み立て）、
+// 翻訳器の内部。emit.cpp（単位と述語）、emit_dispatch.cpp（判別引数の振り分け）、emit_head.cpp（節の変数、頭部、項の組み立て）、
 // emit_body.cpp（本体の並びと再開の状態）、emit_inline.cpp（算術・基本組み込みのインライン化）、emit_control.cpp（制御構文）が共有する。
 // 生成コードの名前は native_units.cpp の手書きに合わせる。
 
@@ -38,7 +38,7 @@ struct UnitTables {
   [[nodiscard]] std::size_t call(std::uint32_t module, std::string_view name, std::uint16_t arity);
 };
 
-// 第1引数の異なる鍵がこれ以上の述語は、直列 if ではなく UnitState::dispatches で引く（ADR 0009 改訂）。
+// 判別引数の異なる鍵がこれ以上の述語は、直列 if ではなく UnitState::dispatches で引く（ADR 0009 改訂、ADR 0032）。
 inline constexpr std::size_t kDispatchTableMinKeys = 8;
 
 // 節の変数（スロット）ごとの状態。値は生成コードの局所変数 v<スロット> に入る。

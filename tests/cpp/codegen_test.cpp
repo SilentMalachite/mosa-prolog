@@ -405,7 +405,7 @@ void table_dispatch_emitted() {
   check(has(result.source, "kKeyStates{"), "table dispatch emits kKeyStates");
   check(has(result.source, "rt::DispatchSpec"), "table dispatch emits DispatchSpec");
   check(has(result.source, "kDispatches"), "table dispatch emits kDispatches");
-  check(has(result.source, "rt::lookup_dispatch(m, r, 0, first), kOther)"), "table dispatch calls lookup_dispatch");
+  check(has(result.source, "rt::lookup_dispatch(m, r, 0, key_cell), kOther)"), "table dispatch calls lookup_dispatch");
   check(!has(result.source, "kKey0"), "table dispatch does not emit kKey0");
   check(!has_double_underscore(result.source), "table dispatch has no double underscore");
 }

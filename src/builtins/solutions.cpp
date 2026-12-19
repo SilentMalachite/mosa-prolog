@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -546,7 +547,10 @@ void start_collect(Impl& machine, const Compiled& compiled, std::shared_ptr<Coll
   launch(machine, compiled.term, at, boundary, compiled.env, module);
 }
 
-Collecting& collecting(Entry& entry) { return static_cast<Collecting&>(*entry.aux->collect); }
+Collecting& collecting(Entry& entry) {
+  assert(entry.aux != nullptr && entry.aux->collect != nullptr);
+  return static_cast<Collecting&>(*entry.aux->collect);
+}
 
 }  // namespace
 
@@ -562,6 +566,7 @@ void collect_step(Impl& machine, std::size_t entry) {
 }
 
 void finish_collect(Impl& machine) {
+  assert(machine.stack.back().aux != nullptr && machine.stack.back().aux->collect != nullptr);
   const CollectRef held = std::move(machine.stack.back().aux->collect);
   apply_catches(machine, machine.stack.back());
   machine.stack.pop_back();

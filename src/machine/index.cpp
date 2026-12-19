@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -211,9 +212,11 @@ std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index) 
 }
 
 std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate) {
+  assert(predicate.live == predicate.clauses.size());
   for (std::uint16_t arg = 0; arg < predicate.arity; ++arg) {
     if (wraps_arg(predicate, arg)) continue;
     for (const Clause& clause : predicate.clauses) {
+      assert(!clause.dead());
       if (clause_arg_key(clause, arg)) return arg;
     }
   }

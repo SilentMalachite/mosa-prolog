@@ -63,6 +63,25 @@ std::uint32_t pop_native_span(Entry& top, bool& last) {
   return state;
 }
 
+// 選択点作成時点で解決済みの定義先 PredKey を刻印し、aux == nullptr のまま欄名で構築する（ADR 0031, 0032）。
+Entry make_native_choice(const Impl& machine, const rt::Regs& regs, std::uint64_t frame, rt::NativeProc proc,
+                         std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) noexcept {
+  Entry entry;
+  entry.pick = Pick::Native;
+  entry.pred_arity = machine.native_pred.arity;
+  entry.pred_module = machine.native_pred.module;
+  entry.pred_name = machine.native_pred.name;
+  entry.heap_mark = machine.heap.size();
+  entry.trail_mark = machine.trail.slots.size();
+  entry.redo_goal = frame;
+  entry.cut = regs.cut;
+  entry.native = proc;
+  entry.native_unit = regs.unit;
+  entry.native_states = states;
+  entry.native_other = other;
+  return entry;
+}
+
 }  // namespace
 
 bool redo_native(Impl& machine) {
@@ -127,25 +146,6 @@ std::uint64_t resume_frame(Machine::Impl& machine, const Regs& regs, NativeProc 
     words[kNativeVars + vars.size()] = regs.unit != nullptr ? static_cast<std::uint64_t>(regs.unit->slot) : ~std::uint64_t{0};
   }
   return at;
-}
-
-// 選択点作成時点で解決済みの定義先 PredKey を刻印し、aux == nullptr のまま欄名で構築する（ADR 0031, 0032）。
-Entry make_native_choice(const Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,
-                         std::span<const std::uint32_t> states, std::span<const std::uint32_t> other) noexcept {
-  Entry entry;
-  entry.pick = Pick::Native;
-  entry.pred_arity = machine.native_pred.arity;
-  entry.pred_module = machine.native_pred.module;
-  entry.pred_name = machine.native_pred.name;
-  entry.heap_mark = machine.heap.size();
-  entry.trail_mark = machine.trail.slots.size();
-  entry.redo_goal = frame;
-  entry.cut = regs.cut;
-  entry.native = proc;
-  entry.native_unit = regs.unit;
-  entry.native_states = states;
-  entry.native_other = other;
-  return entry;
 }
 
 std::uint64_t push_alternative(Machine::Impl& machine, const Regs& regs, std::uint64_t frame, NativeProc proc,

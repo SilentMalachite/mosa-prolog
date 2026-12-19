@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -81,6 +82,7 @@ std::uint64_t copy_frame(Impl& machine, std::uint64_t original, std::uint64_t ex
 bool undo_box(Impl& machine, std::size_t box_index, PortAction action) {
   if (action != PortAction::Fail && action != PortAction::Retry) return false;
   trim_stack(machine, box_index + 1);
+  assert(machine.stack[box_index].aux != nullptr);
   machine.stack[box_index].aux->cond_ok = action == PortAction::Retry;
   machine.failed = true;
   return true;
@@ -90,6 +92,7 @@ bool undo_box(Impl& machine, std::size_t box_index, PortAction action) {
 // 選択点のやり直しが有効に戻すはずだった catch/3 は、ここで有効に戻す。箱の中のゴールにまた入るからである。
 bool reopen_box(Impl& machine, std::size_t box_index) {
   Entry& box = machine.stack[box_index];
+  assert(box.aux != nullptr);
   box.aux->cond_ok = false;
   box.aux->armed = true;
   note_open(machine, box_index);
@@ -128,7 +131,10 @@ bool redo_box(Impl& machine) {
     const Entry& next = machine.stack.back();
     restore_state(machine, next.heap_mark, next.trail_mark, next.extras_mark);
   }
-  for (const std::size_t index : boxes) machine.stack[index].aux->armed = true;
+  for (const std::size_t index : boxes) {
+    assert(machine.stack[index].aux != nullptr);
+    machine.stack[index].aux->armed = true;
+  }
   // 表は下から順なので、添字の小さい（外の）箱から積む。
   std::vector<std::size_t> rising = boxes;
   std::sort(rising.begin(), rising.end());
@@ -146,6 +152,7 @@ bool redo_box(Impl& machine) {
 // 例外のポートの f は armed を外さずに番兵ごと切るので、ここへは来ない。
 bool fail_box(Impl& machine) {
   const std::size_t box_index = machine.stack.size() - 1;
+  assert(machine.stack.back().aux != nullptr);
   if (machine.stack.back().aux->cond_ok) return reopen_box(machine, box_index);
   // 失敗のポートの r は、上に切る物が無いのでその場で開き直す。a は真を返してバックトラックを止める。偽を返すと
   // 下の選択点へ進み、外の箱の失敗のポートを書いてコマンドを読むか、問い合わせを失敗で返す。
@@ -167,8 +174,9 @@ std::size_t open_depth(Impl& machine) {
   std::vector<OpenBox>& boxes = machine.debug.open_boxes;
   while (!boxes.empty()) {
     const OpenBox& top = boxes.back();
-    if (box_at(machine, top.index, top.number) && machine.stack[top.index].aux->armed) {
-      return machine.stack[top.index].cursor + 1;
+    if (box_at(machine, top.index, top.number)) {
+      assert(machine.stack[top.index].aux != nullptr);
+      if (machine.stack[top.index].aux->armed) return machine.stack[top.index].cursor + 1;
     }
     boxes.pop_back();
   }
@@ -281,6 +289,7 @@ void exit_box(Impl& machine, std::size_t extra_index) {
     trim_stack(machine, box_index);
     return;
   }
+  assert(machine.stack[box_index].aux != nullptr);
   machine.stack[box_index].aux->armed = false;
   push_redo(machine, box_index, number);
 }
@@ -307,8 +316,12 @@ PortAction throw_box(Impl& machine, std::size_t box_index, const ExportedTerm& b
   if (action != PortAction::Fail && action != PortAction::Retry) return action;
   // 巻き戻しを止める。r は番兵を残して開き直しの印を付け、run_loop のバックトラックが番兵に着いて箱を開き直す。
   // f は番兵ごと切って失敗させる。失敗のポートは出さない（計画の設計との違い 6）。上の枠は巻き戻しが外し終えている。
-  if (action == PortAction::Retry) machine.stack[box_index].aux->cond_ok = true;
-  else trim_stack(machine, box_index);
+  if (action == PortAction::Retry) {
+    assert(machine.stack[box_index].aux != nullptr);
+    machine.stack[box_index].aux->cond_ok = true;
+  } else {
+    trim_stack(machine, box_index);
+  }
   machine.exception = false;
   machine.failed = true;
   machine.ip = kNoFrame;

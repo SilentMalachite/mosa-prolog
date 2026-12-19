@@ -11,6 +11,7 @@
 
 #include "../machine/internal.hpp"
 
+#include <cassert>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,6 +80,7 @@ bool prepare_with(Impl& machine, const Goal& goal, Sink& sink, Compiled& compile
 }
 
 Cell captured_value(Impl& machine, const Entry& entry) {
+  assert(entry.aux != nullptr);
   const std::string& bytes = machine.streams[entry.cursor].bytes;
   if (entry.aux->sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
   const CodeText codes = decode_codes(bytes);
@@ -110,6 +112,7 @@ bool builtin_with_output_to(Impl& machine, const Goal& goal) {
   const auto at = push_extra(machine, std::move(done));
   // メモリを開けた後でだけその所有を記録する。確保の途中で停止したら元の流れに戻すだけでよい。
   if (sink.kind != SinkKind::Stream) sink.index = push_memory(machine);
+  assert(machine.stack.back().aux != nullptr);
   machine.stack.back().cursor = sink.index;
   machine.stack.back().aux->sink_kind = sink.kind;
   machine.current_out = sink.index;
@@ -123,6 +126,7 @@ void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
   trim_stack(machine, index + 1);
   if (!machine.pending_cleanups.empty()) return;
   const Entry& entry = machine.stack.back();
+  assert(entry.aux != nullptr);
   if (entry.aux->sink_kind != SinkKind::Stream &&
       !do_unify(machine, entry.aux->pattern, captured_value(machine, entry))) {
     machine.failed = true;
@@ -133,6 +137,7 @@ void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
 }
 
 void restore_capture(Impl& machine, const Entry& entry) noexcept {
+  assert(entry.aux != nullptr);
   restore_output(machine, entry.next);
   if (entry.aux->sink_kind == SinkKind::Stream) return;
   // ハンドルを持ち出せるのでスロットは再利用しない。中身だけを手放す。

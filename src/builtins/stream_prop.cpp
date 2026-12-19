@@ -32,6 +32,7 @@
 #include "../machine/internal.hpp"
 
 #include <array>
+#include <cassert>
 #include <span>
 #include <string>
 #include <string_view>
@@ -531,6 +532,7 @@ void run_stream_property(Impl& machine, const Goal& goal) {
 bool redo_stream_prop(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::StreamGen) return false;
   Entry& top = machine.stack.back();
+  assert(top.aux != nullptr);
   apply_catches(machine, top);
   const Goal goal = read_goal(machine, top.redo_goal);
   const IdList candidates = std::move(top.aux->candidates);

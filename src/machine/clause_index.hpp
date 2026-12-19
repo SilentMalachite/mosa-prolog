@@ -24,7 +24,7 @@ inline constexpr std::size_t kIndexMinClauses = 8;
 // 浮動小数点数もビット列で比べるので、NaN の鍵でも等しさが反射的になる。Big は値でなく
 // big_key の指紋（ADR 0025）なので、鍵の違う節を飛ばせるだけで、鍵が等しくても値が等しいとは限らない。合うかは頭の
 // 単一化が決める。kind が Int と分けるので、同じビットの整数の鍵とも等しくならない。
-// 走査の鍵（Entry::key）では、Any は全部の節（第1引数が未束縛）、None は鍵の無い節だけ（鍵の型でない値に束縛）。
+// 走査の鍵（entry_key: Entry の key_kind / key_arity / key_value）では、Any は全部の節（第1引数が未束縛）、None は鍵の無い節だけ（鍵の型でない値に束縛）。
 // どちらも節の鍵（clause_key）には現れないので、組を引いても見つからない。kind を後ろに置いて 16 バイトに収める。
 struct IndexKey {
   std::uint64_t value = 0;
@@ -91,8 +91,9 @@ struct Predicate;
 [[nodiscard]] std::optional<IndexKey> clause_key(const Clause& clause);
 // 節の第 index 引数の頭鍵（index == 0 は clause_key と同じ、ADR 0032）。鍵の無い引数（Var・Anon・範囲外）は nullopt。
 [[nodiscard]] std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index);
-// 生成コードが振り分けに使う判別引数の位置（0 <= key_arg < arity、ADR 0032）。meta_predicate 修飾対象を除き、
-// 少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置を返す（無ければ nullopt）。
+// 生成コードが振り分けに使う判別引数の位置（0 <= key_arg < arity、ADR 0032）。死んだ節を持たない静的述語
+// （native_eligible を通過した述語）を前提とし、meta_predicate 修飾対象を除いて少なくとも 1 節が非変数の頭鍵を
+// 持つ最初の引数位置を返す（無ければ nullopt）。
 [[nodiscard]] std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate);
 // 鍵 key の走査が節を候補にするか。Any はどの節も、ほかは鍵の等しい節と鍵の無い節を選ぶ。
 [[nodiscard]] bool key_selects(const Clause& clause, const IndexKey& key);

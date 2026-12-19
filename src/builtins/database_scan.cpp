@@ -9,6 +9,7 @@
 #include "database_internal.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -288,6 +289,7 @@ bool redo_clause_scan(Impl& machine) {
 bool redo_pred_gen(Impl& machine) {
   if (machine.stack.empty() || machine.stack.back().pick != Pick::PredGen) return false;
   Entry& top = machine.stack.back();
+  assert(top.aux != nullptr);
   apply_catches(machine, top);
   const auto at = top.redo_goal;
   const auto next = top.next;

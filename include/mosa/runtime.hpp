@@ -288,11 +288,11 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
                                              NativeProc proc, std::span<const std::uint32_t> states,
                                              std::span<const std::uint32_t> other = {});  // cut = regs.cut
 [[nodiscard]] std::span<const std::uint32_t> lookup_dispatch(const Machine::Impl& machine, const Regs& regs,
-                                                             std::uint32_t table, Cell first);
+                                                             std::uint32_t table, Cell key_cell);
 void cut_to(Machine::Impl& machine, std::size_t barrier);
 // cut_to が setup_call_cleanup/3 の後始末を外して積んだか。積んだら生成コードは続きを次の歩みへ回す（ADR 0016）。
 [[nodiscard]] bool cleanup_pending(const Machine::Impl& machine);
-// Big のセルの索引の鍵（節の鍵と同じ big_key、ADR 0025）。生成コードの第1引数の選び方が、タグを確かめてから呼ぶ
+// Big のセルの索引の鍵（節の鍵と同じ big_key、ADR 0025）。生成コードの判別引数の振り分けが、タグを確かめてから呼ぶ
 [[nodiscard]] std::uint64_t big_key_of(Cell cell);
 void proceed(Machine::Impl& machine, std::uint64_t cont);
 void fail(Machine::Impl& machine);

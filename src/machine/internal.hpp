@@ -59,7 +59,7 @@ struct NativeCall {
   const UnitState* unit = nullptr;
 };
 
-// 第1引数の高速振り分け表の1スロット（ADR 0009 の改訂）。空きスロットは key.kind == KeyKind::Any。
+// 判別引数の高速振り分け表の1スロット（ADR 0009 改訂、ADR 0032）。空きスロットは key.kind == KeyKind::Any。
 struct DispatchSlot {
   IndexKey key;
   std::span<const std::uint32_t> states;
@@ -127,7 +127,8 @@ struct LgtIo;
 // cleanup の ^^ はクエリの中で走る。Skip のときは利用者手続きのままにする。
 enum class SuiteSuper { Skip, Ok, No };
 
-// 直前に数えた要素数。容量は倍々に伸びるため、未使用分を含めると上限に達する位置が大きくずれる。
+// 直前に数えた要素数（再計上点の間は push_frame がピークを保持し、GC・問い合わせ破棄・上限判定等で現在の長さへ数え直す）。
+// 容量は倍々に伸びるため、未使用分を含めると上限に達する位置が大きくずれる。
 struct CountedVectors {
   std::size_t stack = 0;
   std::size_t extras = 0;
@@ -525,6 +526,7 @@ static_assert(rt::kRegFrame != kNoFrame);
 // floor より前の REF を候補ごとに戻す。節の匿名は外側の選択点より新しい。
 [[nodiscard]] bool unify_visible(Impl& machine, std::size_t floor, Cell left, Cell right);
 void enter_clause(Impl& machine, const Predicate& predicate, std::size_t index, std::uint64_t goal, std::size_t cut);
+// 死んだ節を持たない静的述語（native_eligible を通過した述語）がどの実引数でも常に選択点を積むか（ADR 0031, 0032）。
 [[nodiscard]] bool always_pushes_choice(const Predicate& predicate);
 [[nodiscard]] std::uint64_t spill_native_regs(Impl& machine, std::size_t cut);
 inline void clear_native_call(Impl& machine) {

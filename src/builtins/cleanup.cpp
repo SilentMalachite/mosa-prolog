@@ -13,6 +13,7 @@
 #include "../machine/internal.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <exception>
 #include <optional>
@@ -173,6 +174,7 @@ void unwind_aborted(Impl& machine, std::size_t floor) {
     machine.stack.pop_back();
     prune_catch_log(machine);
     restore_state(machine, entry.heap_mark, entry.trail_mark, entry.extras_mark);
+    assert(entry.aux != nullptr);
     const std::array<PendingCleanup, 1> one{PendingCleanup{entry.aux->pattern, entry.aux->module}};
     run_aborted(machine, one);
   }
@@ -218,6 +220,7 @@ void settle_cleanups(Impl& machine) {
 }
 
 void throw_through_cleanup(Impl& machine, const Entry& entry, const ExportedTerm& ball) {
+  assert(entry.aux != nullptr);
   restore_state(machine, entry.heap_mark, entry.trail_mark, entry.extras_mark);
   const Cell again = structure(machine, "throw", std::array<Cell, 1>{import_term(machine, ball)});
   const std::uint64_t rethrow = frame_of(machine, again, kNoFrame, entry.aux->module);
