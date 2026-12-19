@@ -24,20 +24,13 @@
 #include <utility>
 #include <vector>
 
-namespace mosa_gen::mlists {
-mosa::rt::NativeUnit unit(std::string_view source);
-}
-namespace mosa_gen::mcslim {
-mosa::rt::NativeUnit unit(std::string_view source);
-}
+namespace mosa_gen::mlists { mosa::rt::NativeUnit unit(std::string_view source); }
+namespace mosa_gen::mcslim { mosa::rt::NativeUnit unit(std::string_view source); }
 
 namespace {
 
-using mosa::Cell;
-using mosa::Machine;
-using mosa::Tag;
+using mosa::Cell, mosa::Machine, mosa::Tag, mosa_test::check;
 namespace rt = mosa::rt;
-using mosa_test::check;
 
 static_assert(sizeof(mosa::Entry) <= 160);
 static_assert(!std::is_copy_constructible_v<mosa::Entry>);
@@ -64,18 +57,16 @@ std::string read_text(const std::filesystem::path& path) {
 
 std::vector<std::string> collect_answers(Machine& machine, std::string_view query) {
   std::vector<std::string> out;
-  for (mosa::Stop stop = machine.query(query); stop.kind == mosa::StopKind::Success; stop = machine.next()) {
+  for (mosa::Stop stop = machine.query(query); stop.kind == mosa::StopKind::Success; stop = machine.next())
     out.push_back(mosa::format_answer(machine, stop));
-  }
   return out;
 }
 
 // 解ごとに答えと「まだ解があるか（Stop::more）」を並べる。生成コードとインタプリタで選択点の残り方まで比べる（ADR 0032 改訂）。
 std::vector<std::string> collect_answers_more(Machine& machine, std::string_view query) {
   std::vector<std::string> out;
-  for (mosa::Stop stop = machine.query(query); stop.kind == mosa::StopKind::Success; stop = machine.next()) {
+  for (mosa::Stop stop = machine.query(query); stop.kind == mosa::StopKind::Success; stop = machine.next())
     out.push_back(mosa::format_answer(machine, stop) + (stop.more ? " ;" : " ."));
-  }
   return out;
 }
 
@@ -96,9 +87,7 @@ void first_of(Machine::Impl& m, rt::Regs& r, std::uint64_t frame, rt::NativeProc
   const std::uint32_t first = from_states ? states.front() : other.front();
   const auto next_states = from_states ? states.subspan(1) : states;
   const auto next_other = from_states ? other : other.subspan(1);
-  if (!next_states.empty() || !next_other.empty()) {
-    frame = rt::push_alternative(m, r, frame, proc, next_states, next_other);
-  }
+  if (!next_states.empty() || !next_other.empty()) frame = rt::push_alternative(m, r, frame, proc, next_states, next_other);
   run(m, r, frame, first);
 }
 
@@ -328,8 +317,7 @@ void check_dispatch_codegen_non_first_arg() {
       ":- meta_predicate wrap0(0, +).\nwrap0(true, a).\nwrap0(fail, b).\n"
       ":- meta_predicate wrap_all(0, :).\nwrap_all(true, a).\nwrap_all(fail, b).\n"
       "tbl(_, _, k0, 1).\ntbl(_, _, k1, 3).\ntbl(_, _, k2, 4).\ntbl(_, _, k3, 5).\n"
-      "tbl(_, _, k4, 6).\ntbl(_, _, k5, 7).\ntbl(_, _, k6, 8).\ntbl(_, _, k7, 9).\n"
-      "mixk(_, a, 1).\nmixk(_, _, 2).\nmixk(_, b, 3).\n";
+      "tbl(_, _, k4, 6).\ntbl(_, _, k5, 7).\ntbl(_, _, k6, 8).\ntbl(_, _, k7, 9).\n";
   auto machine = Machine::create();
   check(machine->load_program(src).ok, "load non-first dispatch codegen program");
   auto& impl = mosa::engine_impl(*machine);
@@ -342,7 +330,6 @@ void check_dispatch_codegen_non_first_arg() {
   const auto* w0 = find("wrap0", 2);
   const auto* wa = find("wrap_all", 2);
   const auto* tb = find("tbl", 4);
-  const auto* mk = find("mixk", 3);
   check(mem && mosa::select_dispatch_arg(*mem) == 1 && !mosa::always_pushes_choice(*mem), "mem/2 key_arg == 1");
   check(ro && mosa::select_dispatch_arg(*ro) == 2 && !mosa::always_pushes_choice(*ro), "right_of/3 key_arg == 2");
   check(nt && mosa::select_dispatch_arg(*nt) == 2 && !mosa::always_pushes_choice(*nt), "next_to/3 key_arg == 2");
@@ -351,8 +338,6 @@ void check_dispatch_codegen_non_first_arg() {
   check(wa && !mosa::select_dispatch_arg(*wa).has_value() && mosa::always_pushes_choice(*wa),
         "all meta-wrapped args yield nullopt key_arg and always_pushes_choice");
   check(tb && mosa::select_dispatch_arg(*tb) == 2 && !mosa::always_pushes_choice(*tb), "tbl/4 key_arg == 2");
-  check(mk && mosa::select_dispatch_arg(*mk) == 1 && mosa::always_pushes_choice(*mk),
-        "keyless clause on key_arg >= 1 makes every call take all clauses (always_pushes_choice)");
 
   const auto emitted = mosa::codegen::emit_module(*machine, impl.user_module, "t");
   check(has(emitted.source, "void pmem_2_step(") &&
@@ -370,22 +355,93 @@ void check_dispatch_codegen_non_first_arg() {
             has(call_body(emitted.source, "ptbl_4"), "rt::lookup_dispatch(m, r, 0, key_cell).empty()) return rt::fail(m);") &&
             has(call_body(emitted.source, "ptbl_4"), "kAll);") && !has(call_body(emitted.source, "ptbl_4"), "kOther"),
         "ptbl_4_call only fails fast on a missing key and otherwise takes all clauses");
-  check(!has(call_body(emitted.source, "pmixk_3"), "key_cell") && !has(call_body(emitted.source, "pmem_2"), "kKey0"),
-        "key_arg >= 1 never narrows candidates (no key tests with a keyless clause, no per-key arrays)");
+  check(!has(call_body(emitted.source, "pmem_2"), "kKey0"), "key_arg >= 1 emits no per-key arrays");
+}
+
+// テスト 2a-2: arg >= 1 に鍵なし節があれば後続の全節鍵あり引数へ進み、全引数に鍵なし節があれば nullopt になること、
+// および < 8 キーの Big 直列ガード（guard_dispatch_body）が key_big_key（rt::big_key_of）を発出することを検証。
+void check_dispatch_codegen_skip_and_guard() {
+  constexpr std::string_view src =
+      "mixk(_, a, 1).\nmixk(_, _, 2).\nmixk(_, b, 3).\n"
+      "openk(_, a, _).\nopenk(_, _, 2).\n"
+      "gbig(_, 100000000000000000000, R) :- R = pos.\n"
+      "gbig(_, -100000000000000000000, R) :- R = neg.\n";
+  auto machine = Machine::create();
+  check(machine->load_program(src).ok, "load skip and big-guard codegen program");
+  auto& impl = mosa::engine_impl(*machine);
+  const auto find = [&](std::string_view name, std::uint16_t arity) -> const mosa::Predicate* {
+    return mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern(name), arity});
+  };
+  const auto* mk = find("mixk", 3);
+  const auto* ok = find("openk", 3);
+  const auto* gb = find("gbig", 3);
+  check(mk && mosa::select_dispatch_arg(*mk) == 2 && !mosa::always_pushes_choice(*mk),
+        "keyless clause on arg 1 skips to keyless-free arg 2");
+  check(ok && !mosa::select_dispatch_arg(*ok).has_value() && mosa::always_pushes_choice(*ok),
+        "keyless clauses on every arg yield nullopt key_arg and always_pushes_choice");
+  check(gb && mosa::select_dispatch_arg(*gb) == 1 && !mosa::always_pushes_choice(*gb), "gbig/3 key_arg == 1");
+  const auto emitted = mosa::codegen::emit_module(*machine, impl.user_module, "t2");
+  check(has(call_body(emitted.source, "pmixk_3"), "const Cell key_cell = rt::deref(rt::arg(r, frame, 2));") &&
+            !has(call_body(emitted.source, "pmixk_3"), "kKey0"),
+        "pmixk_3_call guards on arg 2 without narrowing");
+  check(!has(call_body(emitted.source, "popenk_3"), "key_cell"),
+        "popenk_3_call emits no key test when every arg has a keyless clause");
+  check(has(call_body(emitted.source, "pgbig_3"), "rt::big_key_of(key_cell)") &&
+            !has(call_body(emitted.source, "pgbig_3"), "kKey0"),
+        "pgbig_3_call (< 8 keys) emits key_big_key serial guard without kKey0");
 }
 
 constinit rt::UnitTag kCallerTag{};
-constexpr std::array<rt::NativeCallee, 6> kRealCalls{
-    rt::NativeCallee{"lists", "member", 2},
-    rt::NativeCallee{"cslim", "mem", 2},
-    rt::NativeCallee{"cslim", "right_of", 3},
-    rt::NativeCallee{"cslim", "next_to", 3},
-    rt::NativeCallee{"cslim", "gflt", 3},
-    rt::NativeCallee{"cslim", "gtbl", 4},
+constexpr std::array<rt::NativeCallee, 8> kRealCalls{
+    rt::NativeCallee{"lists", "member", 2},    rt::NativeCallee{"cslim", "mem", 2},
+    rt::NativeCallee{"cslim", "right_of", 3},  rt::NativeCallee{"cslim", "next_to", 3},
+    rt::NativeCallee{"cslim", "gflt", 3},      rt::NativeCallee{"cslim", "gtbl", 4},
+    rt::NativeCallee{"cslim", "gmix", 4},      rt::NativeCallee{"cslim", "skip2", 3},
 };
 
+template <typename MakeArgs>
+void assert_zero_alloc_fail(mosa::Impl& impl, const rt::Regs& regs, std::uint32_t callee, MakeArgs make_args,
+                            std::string_view label) {
+  mosa::collect_garbage(impl);
+  const std::vector<Cell> args = make_args();
+  const std::size_t heap_before = impl.heap.size();
+  rt::call_goal(impl, regs, callee, args, mosa::kNoFrame, 0);
+  check(impl.native_reg_active && impl.ip == rt::kRegFrame && impl.heap.size() == heap_before,
+        std::string{label} + ": staged in kRegFrame without prefers_heap spill");
+  const mosa::Stop stop = mosa::run_loop(impl);
+  check(stop.kind == mosa::StopKind::Failure && impl.heap.size() == heap_before && impl.stack.empty(),
+        std::string{label} + ": fails with 0 heap words and 0 choice points");
+  mosa::drop_run(impl);
+}
+
+// < 8 キー直列ガード（gmix/4 の全 KeyKind と skip2/3 の後続引数スキップ）でのヒープ確保 0・選択点 0 即失敗を検証。
+void check_zero_choice_serial_guard(mosa::Impl& impl, const rt::Regs& regs) {
+  const auto fail_gmix = [&](auto make_key, std::string_view label) {
+    assert_zero_alloc_fail(
+        impl, regs, 6,
+        [&] { return std::vector<Cell>{impl.heap.fresh_ref(), impl.heap.fresh_ref(), make_key(), impl.heap.fresh_ref()}; },
+        label);
+  };
+  static constexpr std::array<std::uint64_t, 2> kNegBig{0x6bc75e2d63100000ULL, 5ULL};
+  const std::array<Cell, 3> three_ints{rt::small_int(1), rt::small_int(2), rt::small_int(3)};
+  fail_gmix([&impl] { return impl.heap.atom(impl.atoms.intern("beta")); }, "cslim:gmix(A, B, beta, R)");
+  fail_gmix([] { return rt::small_int(99); }, "cslim:gmix(A, B, 99, R)");
+  fail_gmix([&impl] { return impl.heap.integer(-(std::int64_t{1} << 62)); }, "cslim:gmix(A, B, -2^62, R)");
+  fail_gmix([&impl] { return rt::put_big(rt::alloc(impl, 3), true, kNegBig); }, "cslim:gmix(A, B, -10^20, R)");
+  fail_gmix([&impl] { return impl.heap.floating(std::numeric_limits<double>::quiet_NaN()); }, "cslim:gmix(A, B, NaN, R)");
+  fail_gmix([&impl] { return impl.heap.structure(impl.atoms.intern("g"), std::array<Cell, 1>{rt::small_int(1)}); },
+            "cslim:gmix(A, B, g(1), R)");
+  fail_gmix([&impl, &three_ints] { return impl.heap.structure(impl.atoms.intern("f"), three_ints); },
+            "cslim:gmix(A, B, f(1,2,3), R)");
+  assert_zero_alloc_fail(
+      impl, regs, 7,
+      [&] { return std::vector<Cell>{impl.heap.fresh_ref(), impl.heap.atom(impl.atoms.intern("a")),
+                                     impl.heap.atom(impl.atoms.intern("nope"))}; },
+      "cslim:skip2(X, a, nope)");
+}
+
 // テスト 2b: ビルド時に mosac が生成した本物の C++ 関数（lists:member/2、cslim:mem/2・right_of/3・next_to/3・
-// gflt/3・gtbl/4）にどの鍵にも合わない値（[]、NaN 等）を渡したとき、ヒープ確保 0・レジスタスピル 0・選択点 0 で
+// gflt/3・gtbl/4・gmix/4・skip2/3）にどの鍵にも合わない値を渡したとき、ヒープ確保 0・レジスタスピル 0・選択点 0 で
 // 即失敗することを確認する。誤って鍵に合うと全節を候補にして push_alternative がスピルするので、ヒープが伸びて検出できる。
 void check_zero_choice_immediate_fail_on_nil() {
   const std::string lists_src = read_text(std::filesystem::path{MOSA_SOURCE_DIR} / "lib" / "lists.pl");
@@ -404,42 +460,41 @@ void check_zero_choice_immediate_fail_on_nil() {
   const auto* tbl2 = find_cslim("tbl2", 4);
   const auto* gflt = find_cslim("gflt", 3);
   const auto* gtbl = find_cslim("gtbl", 4);
+  const auto* gmix = find_cslim("gmix", 4);
+  const auto* skip2 = find_cslim("skip2", 3);
   check(mix1 != nullptr && mix1->native != nullptr && mix1->native_prefers_heap,
-        "cslim:mix1/3 with 2 keyless clauses on arg 1 sets native_prefers_heap");
+        "cslim:mix1/3 with keyless clauses on all args sets native_prefers_heap");
   check(tbl2 != nullptr && tbl2->native != nullptr && tbl2->native_prefers_heap,
-        "cslim:tbl2/4 with 1 keyless clause on arg 2 takes all clauses and sets native_prefers_heap");
-  check(gflt != nullptr && gflt->native != nullptr && !gflt->native_prefers_heap && gtbl != nullptr &&
-            gtbl->native != nullptr && !gtbl->native_prefers_heap,
-        "cslim:gflt/3 and gtbl/4 without keyless clauses keep !native_prefers_heap");
+        "cslim:tbl2/4 with keyless clauses on all args sets native_prefers_heap");
+  check(gflt && gflt->native && !gflt->native_prefers_heap && gtbl && gtbl->native && !gtbl->native_prefers_heap &&
+            gmix && gmix->native && !gmix->native_prefers_heap && skip2 && skip2->native && !skip2->native_prefers_heap,
+        "cslim:gflt/3, gtbl/4, gmix/4, and skip2/3 keep !native_prefers_heap");
 
   const rt::Regs regs = rt::regs(impl, kCallerTag);
-  const auto assert_zero_alloc_fail = [&](std::uint32_t callee, std::size_t arity, std::size_t key_pos, auto make_key,
-                                          std::string_view label) {
-    mosa::collect_garbage(impl);
-    std::vector<Cell> args;
-    for (std::size_t i = 0; i < arity; ++i) args.push_back(i == key_pos ? make_key() : impl.heap.fresh_ref());
-    const std::size_t heap_before = impl.heap.size();
-    rt::call_goal(impl, regs, callee, args, mosa::kNoFrame, 0);
-    check(impl.native_reg_active && impl.ip == rt::kRegFrame && impl.heap.size() == heap_before,
-          std::string{label} + ": staged in kRegFrame without prefers_heap spill");
-    const mosa::Stop stop = mosa::run_loop(impl);
-    check(stop.kind == mosa::StopKind::Failure && impl.heap.size() == heap_before && impl.stack.empty(),
-          std::string{label} + ": fails with 0 heap words and 0 choice points");
-    mosa::drop_run(impl);
+  const auto fail_at = [&](std::uint32_t callee, std::size_t arity, std::size_t key_pos, auto make_key,
+                           std::string_view label) {
+    assert_zero_alloc_fail(
+        impl, regs, callee,
+        [&] {
+          std::vector<Cell> args;
+          for (std::size_t i = 0; i < arity; ++i) args.push_back(i == key_pos ? make_key() : impl.heap.fresh_ref());
+          return args;
+        },
+        label);
   };
   const auto nil = [&impl] { return impl.heap.atom(impl.atoms.intern("[]")); };
   const auto flt = [&impl](double value) { return [&impl, value] { return impl.heap.floating(value); }; };
   const double qnan = std::numeric_limits<double>::quiet_NaN();
-  assert_zero_alloc_fail(0, 2, 1, nil, "lists:member(X, [])");
-  assert_zero_alloc_fail(1, 2, 1, nil, "cslim:mem(X, [])");
-  assert_zero_alloc_fail(2, 3, 2, nil, "cslim:right_of(A, B, [])");
-  assert_zero_alloc_fail(3, 3, 2, nil, "cslim:next_to(A, B, [])");
-  assert_zero_alloc_fail(4, 3, 1, flt(qnan), "cslim:gflt(A, NaN, R)");
-  assert_zero_alloc_fail(4, 3, 1, flt(2.5), "cslim:gflt(A, 2.5, R)");
-  assert_zero_alloc_fail(5, 4, 2, flt(-qnan), "cslim:gtbl(A, B, -NaN, R)");
-  assert_zero_alloc_fail(5, 4, 2, [] { return rt::small_int(99); }, "cslim:gtbl(A, B, 99, R)");
-  assert_zero_alloc_fail(5, 4, 2, [&impl] { return impl.heap.atom(impl.atoms.intern("beta")); },
-                         "cslim:gtbl(A, B, beta, R)");
+  fail_at(0, 2, 1, nil, "lists:member(X, [])");
+  fail_at(1, 2, 1, nil, "cslim:mem(X, [])");
+  fail_at(2, 3, 2, nil, "cslim:right_of(A, B, [])");
+  fail_at(3, 3, 2, nil, "cslim:next_to(A, B, [])");
+  fail_at(4, 3, 1, flt(qnan), "cslim:gflt(A, NaN, R)");
+  fail_at(4, 3, 1, flt(2.5), "cslim:gflt(A, 2.5, R)");
+  fail_at(5, 4, 2, flt(-qnan), "cslim:gtbl(A, B, -NaN, R)");
+  fail_at(5, 4, 2, [] { return rt::small_int(99); }, "cslim:gtbl(A, B, 99, R)");
+  fail_at(5, 4, 2, [&impl] { return impl.heap.atom(impl.atoms.intern("beta")); }, "cslim:gtbl(A, B, beta, R)");
+  check_zero_choice_serial_guard(impl, regs);
 }
 
 // NaN の浮動小数セルを非第 1 引数（鍵なし節を持つ key_arg = 1 の kflt と key_arg = 2 の ktbl_all）へ渡したとき、
@@ -481,35 +536,26 @@ void check_non_first_nan_dispatch(Machine& native_m, Machine& interp_m) {
 
 // 生成コードとインタプリタで、答えの順と各答えの後に選択点が残るか（Stop::more）を比べる問い合わせ。
 constexpr auto kOrderQueries = std::to_array<std::string_view>({
-    "right_of(X, Y, [a, b, c]).",              "next_to(X, Y, [a, b, c]).",
-    "mix1(x, a, R).",                          "mix1(x, b, R).",
-    "mix1(x, [], R).",                         "mix1(x, K, R).",
-    "tbl2(x, y, k0, R).",                      "tbl2(x, y, k5, R).",
-    "tbl2(x, y, [], R).",                      "tbl2(x, y, K, R).",
-    "wrap0(user_ok, a).",                      "wrap0(user_ok, b).",
-    "wrap0(user_ok, []).",                     "wrap0(user_ok, K).",
-    "kint(x, -7, R).",                         "kint(x, 42, R).",
-    "kint(x, 4611686018427387903, R).",        "kint(x, -4611686018427387904, R).",
-    "kint(x, 99, R).",                         "kint(x, K, R).",
-    "kbig(x, 100000000000000000000, R).",      "kbig(x, -100000000000000000000, R).",
-    "kbig(x, 999999999999999999999, R).",      "kbig(x, K, R).",
-    "kflt(x, 0.0, R).",                        "kflt(x, -0.0, R).",
-    "kflt(x, 1.5, R).",                        "kflt(x, 2.5, R).",
-    "kflt(x, K, R).",                          "kfun(x, y, f(1), R).",
-    "kfun(x, y, f(2), R).",                    "kfun(x, y, f(a, b), R).",
-    "kfun(x, y, g(9), R).",                    "kfun(x, y, h(1), R).",
-    "kfun(x, y, K, R).",                       "ktbl_all(x, y, alpha, R).",
-    "ktbl_all(x, y, 42, R).",                  "ktbl_all(x, y, 4611686018427387903, R).",
-    "ktbl_all(x, y, 100000000000000000000, R).", "ktbl_all(x, y, 0.0, R).",
-    "ktbl_all(x, y, -0.0, R).",                "ktbl_all(x, y, [h], R).",
-    "ktbl_all(x, y, [t], R).",                 "ktbl_all(x, y, f(1), R).",
-    "ktbl_all(x, y, f(1, 2), R).",             "ktbl_all(x, y, K, R).",
-    "gflt(x, 0.0, R).",                        "gflt(x, -0.0, R).",
-    "gflt(x, 2.5, R).",                        "gflt(x, K, R).",
-    "gtbl(x, y, alpha, R).",                   "gtbl(x, y, [t], R).",
-    "gtbl(x, y, beta, R).",                    "gtbl(x, y, K, R).",
-    "kacc(1, [], Y).",                         "kacc(1, [a, b], Y).",
-    "mem(X, [a, b]).",                         "mem(b, [a, b]).",
+    "right_of(X, Y, [a, b, c]).", "next_to(X, Y, [a, b, c]).", "mix1(x, a, R).", "mix1(x, b, R).",
+    "mix1(x, [], R).", "mix1(x, K, R).", "tbl2(x, y, k0, R).", "tbl2(x, y, k5, R).",
+    "tbl2(x, y, [], R).", "tbl2(x, y, K, R).", "wrap0(user_ok, a).", "wrap0(user_ok, b).",
+    "wrap0(user_ok, []).", "wrap0(user_ok, K).", "kint(x, -7, R).", "kint(x, 42, R).",
+    "kint(x, 4611686018427387903, R).", "kint(x, -4611686018427387904, R).", "kint(x, 99, R).", "kint(x, K, R).",
+    "kbig(x, 100000000000000000000, R).", "kbig(x, -100000000000000000000, R).",
+    "kbig(x, 999999999999999999999, R).", "kbig(x, K, R).", "kflt(x, 0.0, R).", "kflt(x, -0.0, R).",
+    "kflt(x, 1.5, R).", "kflt(x, 2.5, R).", "kflt(x, K, R).", "kfun(x, y, f(1), R).",
+    "kfun(x, y, f(2), R).", "kfun(x, y, f(a, b), R).", "kfun(x, y, g(9), R).", "kfun(x, y, h(1), R).",
+    "kfun(x, y, K, R).", "ktbl_all(x, y, alpha, R).", "ktbl_all(x, y, 42, R).", "ktbl_all(x, y, 4611686018427387903, R).",
+    "ktbl_all(x, y, 100000000000000000000, R).", "ktbl_all(x, y, 0.0, R).", "ktbl_all(x, y, -0.0, R).",
+    "ktbl_all(x, y, [h], R).", "ktbl_all(x, y, [t], R).", "ktbl_all(x, y, f(1), R).",
+    "ktbl_all(x, y, f(1, 2), R).", "ktbl_all(x, y, K, R).", "gflt(x, 0.0, R).", "gflt(x, -0.0, R).",
+    "gflt(x, 2.5, R).", "gflt(x, K, R).", "gtbl(x, y, alpha, R).", "gtbl(x, y, [t], R).",
+    "gtbl(x, y, beta, R).", "gtbl(x, y, K, R).", "gmix(x, y, alpha, R).", "gmix(x, y, -7, R).",
+    "gmix(x, y, 4611686018427387903, R).", "gmix(x, y, 100000000000000000000, R).",
+    "gmix(x, y, -100000000000000000000, R).", "gmix(x, y, [h], R).", "gmix(x, y, [t], R).",
+    "gmix(x, y, f(1), R).", "gmix(x, y, f(1, 2), R).", "gmix(x, y, K, R).",
+    "skip2(x, a, R).", "skip2(x, c, R).", "skip2(x, a, k2).", "skip2(x, a, nope).", "skip2(x, K, R).",
+    "kacc(1, [], Y).", "kacc(1, [a, b], Y).", "mem(X, [a, b]).", "mem(b, [a, b]).",
 });
 
 // テスト 2c: 本物の mosac 生成単位（cslim.pl）を bundle_library で同梱して native != nullptr を検証し、key_arg = 1, 2 の
@@ -524,9 +570,9 @@ void check_non_first_dispatch_order_and_table() {
   auto interp_m = Machine::create();
   check(interp_m->load_program(cslim_src).ok && interp_m->load_program("user_ok.\n").ok, "load interpreted cslim");
 
-  constexpr std::array<std::pair<std::string_view, std::uint16_t>, 14> kPreds{{
-      {"mem", 2},  {"right_of", 3}, {"next_to", 3}, {"mix1", 3}, {"tbl2", 4},     {"wrap0", 2}, {"kint", 3},
-      {"kbig", 3}, {"kflt", 3},     {"kfun", 4},    {"ktbl_all", 4}, {"gflt", 3}, {"gtbl", 4},  {"kacc", 3},
+  constexpr std::array<std::pair<std::string_view, std::uint16_t>, 16> kPreds{{
+      {"mem", 2},  {"right_of", 3}, {"next_to", 3},  {"mix1", 3}, {"tbl2", 4},  {"wrap0", 2}, {"kint", 3}, {"kbig", 3},
+      {"kflt", 3}, {"kfun", 4},     {"ktbl_all", 4}, {"gflt", 3}, {"gmix", 4},  {"gtbl", 4},  {"skip2", 3}, {"kacc", 3},
   }};
   auto& native_impl = mosa::engine_impl(*native_m);
   auto& interp_impl = mosa::engine_impl(*interp_m);
@@ -689,6 +735,7 @@ int main() {
   check_stale_peak_recount_interp();
   check_stale_peak_recount_native();
   check_dispatch_codegen_non_first_arg();
+  check_dispatch_codegen_skip_and_guard();
   check_zero_choice_immediate_fail_on_nil();
   check_non_first_dispatch_order_and_table();
   check_entry_aux_control_and_solutions();

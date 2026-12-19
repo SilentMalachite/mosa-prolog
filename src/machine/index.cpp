@@ -215,10 +215,14 @@ std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate) {
   assert(predicate.live == predicate.clauses.size());
   for (std::uint16_t arg = 0; arg < predicate.arity; ++arg) {
     if (wraps_arg(predicate, arg)) continue;
+    bool has_key = false;
+    bool has_keyless = false;
     for (const Clause& clause : predicate.clauses) {
       assert(!clause.dead());
-      if (clause_arg_key(clause, arg)) return arg;
+      if (clause_arg_key(clause, arg)) has_key = true;
+      else has_keyless = true;
     }
+    if (has_key && (arg == 0 || !has_keyless)) return arg;
   }
   return std::nullopt;
 }

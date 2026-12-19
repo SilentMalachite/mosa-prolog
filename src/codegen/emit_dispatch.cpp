@@ -1,8 +1,8 @@
 // ADR 0009 改訂、ADR 0032。生成コードの判別引数（key_arg）による節の振り分け（状態 0）を出す。
-// meta_predicate 修飾対象外のうち少なくとも 1 節が非変数の頭鍵を持つ最初の引数位置 key_arg を選び、1 パス O(C) で
-// 全節・鍵なし節・キー別バケット（初出順）を集める。ユニークキー数 < 8 は直列 if、>= 8 は UnitState::dispatches の
-// オープンアドレス表を使う。key_arg == 0 はキー固有節と鍵なし節を 2 本の span で遅延マージし、key_arg >= 1 は
-// 0 候補のときだけ即失敗して、それ以外はインタプリタと同じ全節を候補にする（ADR 0032 改訂）。
+// meta_predicate 修飾対象外のうち、第 1 引数なら少なくとも 1 節、第 2 引数以降なら全節が非変数の頭鍵を持つ最初の引数位置
+// key_arg を選び、1 パス O(C) で全節・鍵なし節・キー別バケット（初出順）を集める。ユニークキー数 < 8 は直列 if、>= 8 は
+// UnitState::dispatches のオープンアドレス表を使う。key_arg == 0 はキー固有節と鍵なし節を 2 本の span で遅延マージし、
+// key_arg >= 1（鍵なし節なし）は 0 候補のときだけ即失敗して、それ以外はインタプリタと同じ全節を候補にする（ADR 0032 改訂）。
 
 #include "emit_state.hpp"
 
@@ -183,7 +183,7 @@ std::string guard_dispatch_body(UnitTables& tables, std::uint16_t key_arg, const
 }  // namespace
 
 // 状態 0。判別引数が未束縛なら全部の節。key_arg == 0 で束縛済みなら鍵の合う節と鍵の無い節（key_selects と同じ規則）、
-// key_arg >= 1 なら鍵なし節があれば全節、無ければ鍵が合うときだけ全節（ADR 0032 改訂）。
+// key_arg >= 1（select_dispatch_arg により鍵なし節なし）なら鍵が合うときだけ全節、合わなければ即失敗（ADR 0032 改訂）。
 std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const std::string& proc,
                           bool has_tail_loop) {
   const auto& clauses = predicate.clauses;
@@ -207,7 +207,7 @@ std::string dispatch_text(UnitTables& tables, const Predicate& predicate, const 
   }
   const bool has_other = !other.empty();
   if (*key_arg != 0) {
-    if (has_other) return out + "  return " + call + "kAll);\n}\n\n";
+    assert(!has_other);
     return out + guard_dispatch_body(tables, *key_arg, buckets, call);
   }
   if (has_other) out += states_array("kOther", other);

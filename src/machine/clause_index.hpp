@@ -91,9 +91,9 @@ struct Predicate;
 [[nodiscard]] std::optional<IndexKey> clause_key(const Clause& clause);
 // 節の第 index 引数の頭鍵（index == 0 は clause_key と同じ、ADR 0032）。鍵の無い引数（Var・Anon・範囲外）は nullopt。
 [[nodiscard]] std::optional<IndexKey> clause_arg_key(const Clause& clause, std::size_t index);
-// 生成コードが振り分けに使う判別引数の位置（0 <= key_arg < arity、ADR 0032）。死んだ節を持たない静的述語
-// （native_eligible を通過した述語）を前提とし、meta_predicate 修飾対象を除いて少なくとも 1 節が非変数の頭鍵を
-// 持つ最初の引数位置を返す（無ければ nullopt）。
+// 生成コードが振り分けに使う判別引数の位置（0 <= key_arg < arity、ADR 0032 改訂）。死んだ節を持たない静的述語
+// （native_eligible を通過した述語）を前提とし、meta_predicate 修飾対象を除いて、arg == 0 なら少なくとも 1 節が
+// 非変数の頭鍵を持ち、arg >= 1 なら全節が非変数の頭鍵を持つ（鍵なし節が無い）最初の引数位置を返す（無ければ nullopt）。
 [[nodiscard]] std::optional<std::uint16_t> select_dispatch_arg(const Predicate& predicate);
 // 鍵 key の走査が節を候補にするか。Any はどの節も、ほかは鍵の等しい節と鍵の無い節を選ぶ。
 [[nodiscard]] bool key_selects(const Clause& clause, const IndexKey& key);
