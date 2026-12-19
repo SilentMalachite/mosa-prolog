@@ -570,7 +570,11 @@ void check_non_first_dispatch_order_and_table() {
   auto interp_m = Machine::create();
   check(interp_m->load_program(cslim_src).ok && interp_m->load_program("user_ok.\n").ok, "load interpreted cslim");
 
-  constexpr std::array<std::pair<std::string_view, std::uint16_t>, 16> kPreds{{
+  struct PredSpec {
+    std::string_view name;
+    std::uint16_t arity;
+  };
+  constexpr std::array<PredSpec, 16> kPreds{{
       {"mem", 2},  {"right_of", 3}, {"next_to", 3},  {"mix1", 3}, {"tbl2", 4},  {"wrap0", 2}, {"kint", 3}, {"kbig", 3},
       {"kflt", 3}, {"kfun", 4},     {"ktbl_all", 4}, {"gflt", 3}, {"gmix", 4},  {"gtbl", 4},  {"skip2", 3}, {"kacc", 3},
   }};
