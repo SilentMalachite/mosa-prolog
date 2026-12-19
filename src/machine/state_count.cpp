@@ -1,6 +1,6 @@
-// ADR 0010 の改訂 3（レビュー M17）。ヒープの外の実行の状態を Heap::state に語で数える。選択点のスタック、extras、
-// scan_log は現在の要素数を、env と実行時に訳したゴールは 1 つずつを数え、歩みごとの安全点（gc.cpp）が
-// 上限に数える。ゴールの木と env を作る関数と、extras に枠を積む関数もここに置き、数え忘れる道を作らない。
+// ADR 0010 の改訂 3・改訂 5、ADR 0032。ヒープの外の実行の状態を Heap::state に語で数える。選択点のスタック、
+// extras、scan_log は再計上点（GC・問い合わせ破棄・保持語や組表の上限検査等）の間はピーク要素数を保持して再計上点で
+// 現在の要素数へ数え直し、env・実行時に訳したゴール・EntryAux は生成と破棄のたびに 1 つずつ数える。
 
 #include "internal.hpp"
 
@@ -127,6 +127,7 @@ void recount_vectors(Impl& machine) {
 void give_back_vectors(Impl& machine) {
   give_back(machine.stack);
   give_back(machine.extras);
+  prune_scan_log(machine);
   give_back(machine.scan_log);
   // 開いている箱の表は数えない。行はスタックの添字の昇順に並ぶので、今のスタックより上の行（抜けた箱、切った箱）を
   // 捨てれば、行はスタックの Entry より多くならず、1 行は Entry より小さい。だから表は数えたスタックより小さく収まる。
