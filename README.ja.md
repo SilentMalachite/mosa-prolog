@@ -75,27 +75,27 @@ OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` の
 
 ## パフォーマンス
 
-Apple M1 Max（macOS 27.2.1、Apple Clang 21.0.0、Release ビルド）で、`mosa` 0.5.5 開発版（フェーズB）と `SWI-Prolog 11.0.1`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
+Apple M1 Max（macOS 27.3、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.6`（ADR 0032 適用版）と `SWI-Prolog 11.0.3`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。
 
 | ベンチマーク | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 114 | 146 | 2263 |
-| `queens` | 161 | 134 | 1966 |
-| `zebra` | 731 | 239 | 1597 |
-| `tak` | 111 | 79 | 1076 |
-| `deriv` | 110 | 91 | 737 |
-| `crypt` | 45 | 89 | 950 |
-| `bigint` | 2166 | 74 | 2195 |
+| `nrev` | 156 | 141 | 2212 |
+| `queens` | 143 | 132 | 1959 |
+| `zebra` | 678 | 230 | 1611 |
+| `tak` | 76 | 73 | 1109 |
+| `deriv` | 83 | 90 | 801 |
+| `crypt` | 58 | 85 | 954 |
+| `bigint` | 2185 | 74 | 2148 |
 
-`mosac` は起動が速く（`nrev` `N=1` で 5 ms 対 25 ms）、`crypt`（45 ms 対 89 ms、2.0 倍）と `nrev`（114 ms 対 146 ms、1.3 倍）で `swipl -O` を上回り、`queens`・`deriv`・`tak` でも近い水準である一方、`zebra` では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
+`mosac` は起動が速く（`nrev` `N=1` で 4 ms 対 22 ms）、`crypt`（58 ms 対 85 ms、1.5 倍）と `deriv`（83 ms 対 90 ms、1.1 倍）で `swipl -O` を上回り、`tak`（76 ms 対 73 ms、1.0 倍）で並び、`queens`・`nrev` でも約 1 割差に収まる一方、`zebra` では WAM ベースの `swipl -O` が高速で、`bigint` は外部依存ゼロの自前実装と GMP の差が表れています。詳細な計測条件、GC メモリ安定性、v0.5.2 ディスパッチ計測、再現手順は [ベンチマーク](docs/bench.ja.md) を参照してください。
 
 ## ドキュメント
 
 - [マニュアル](docs/manual/ja/README.md)（[English](docs/manual/en/README.md)） — 入門、日本語での記述、`mosac`、デバッガ、リファレンス
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
-- [ベンチマーク](docs/bench.ja.md) — 最大 21.3 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
-- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,435/7,435）
+- [ベンチマーク](docs/bench.ja.md) — 最大 17.0 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
+- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,453/7,453）
 
 ## ライセンス
 

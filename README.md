@@ -72,27 +72,27 @@ Use `macos-clang`, `linux-gcc`, `linux-clang`, or `windows-msvc` for your OS. Ex
 
 ## Performance
 
-Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.2.1, Apple Clang 21.0.0, Release), comparing `mosa` (Phase B development build for 0.5.5) with `SWI-Prolog 11.0.1` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).
+Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.3, Apple Clang 21.0.0, Release), comparing `mosa 0.5.6` (with ADR 0032) with `SWI-Prolog 11.0.3` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).
 
 | Benchmark | `mosac` (ms) | `swipl -O` (ms) | `mosa` (ms) |
 | --- | ---: | ---: | ---: |
-| `nrev` | 114 | 146 | 2263 |
-| `queens` | 161 | 134 | 1966 |
-| `zebra` | 731 | 239 | 1597 |
-| `tak` | 111 | 79 | 1076 |
-| `deriv` | 110 | 91 | 737 |
-| `crypt` | 45 | 89 | 950 |
-| `bigint` | 2166 | 74 | 2195 |
+| `nrev` | 156 | 141 | 2212 |
+| `queens` | 143 | 132 | 1959 |
+| `zebra` | 678 | 230 | 1611 |
+| `tak` | 76 | 73 | 1109 |
+| `deriv` | 83 | 90 | 801 |
+| `crypt` | 58 | 85 | 954 |
+| `bigint` | 2185 | 74 | 2148 |
 
-`mosac` starts quickly (`5 ms` vs. `25 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`45 ms` vs. `89 ms`, `2.0×`) and `nrev` (`114 ms` vs. `146 ms`, `1.3×`), and stays close on `queens`, `deriv`, and `tak`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
+`mosac` starts quickly (`4 ms` vs. `22 ms` for `swipl -O` on `nrev` `N=1`), beats `swipl -O` on `crypt` (`58 ms` vs. `85 ms`, `1.5×`) and `deriv` (`83 ms` vs. `90 ms`, `1.1×`), matches it on `tak` (`76 ms` vs. `73 ms`, `1.0×`), and stays within ~10% on `queens` and `nrev`, while `swipl -O` is faster on `zebra` and `bigint` reflects GMP vs. Mosa's zero-dependency implementation; see [Benchmarks](docs/bench.md) for methodology, GC memory stability, v0.5.2 dispatch scaling, and reproduction steps.
 
 ## Documentation
 
 - [Manual](docs/manual/en/README.md) ([日本語](docs/manual/ja/README.md)) — tutorial, Japanese support, `mosac`, debugger, and reference
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
-- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 21.3× speedup) and GC memory stability
-- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,435/7,435)
+- [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 17.0× speedup) and GC memory stability
+- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,453/7,453)
 
 ## License
 
