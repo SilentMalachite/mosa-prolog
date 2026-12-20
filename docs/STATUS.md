@@ -1,7 +1,7 @@
 # Status
 
 - **Phase:** 0–14 done (all planned phases complete).
-- **Release:** `mosa 0.5.8` (2026-12-20, preparing; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
+- **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
 - **Last done:** Fixed MSVC C4244 in `choice_slim_test.cpp` and bumped version/docs to `0.5.8`.
