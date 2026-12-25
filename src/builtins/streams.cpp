@@ -156,28 +156,6 @@ bool create_empty(const std::filesystem::path& path) {
   return static_cast<bool>(output);
 }
 
-// 追記は末尾から書く。開いた時点の位置を、バイト列を一度歩いて残す。
-void note_end(Stream& stream) {
-  stream.cursor = stream.bytes.size();
-  if (stream.data == Stream::Data::Binary) {
-    stream.char_no = stream.bytes.size();
-    return;
-  }
-  std::size_t index = 0;
-  while (index < stream.bytes.size()) {
-    const std::size_t width = text_char_width(stream.bytes, index);
-    const bool newline = width == 1 && stream.bytes[index] == '\n';
-    index += width;
-    stream.char_no += 1;
-    if (newline) {
-      stream.line += 1;
-      stream.line_pos = 1;
-    } else {
-      stream.line_pos += 1;
-    }
-  }
-}
-
 Stream standard_stream(Stream::Mode mode, std::string alias) {
   Stream stream;
   stream.kind = Stream::Kind::Standard;
@@ -287,11 +265,20 @@ bool fill_choice(Impl& machine, const Goal& goal, const WalkedList& walked, Open
   return false;
 }
 
-void bind_new(Impl& machine, const Goal& goal, Cell slot, Stream stream) {
-  const auto index = machine.streams.size();
-  machine.streams.push_back(std::move(stream));
+Cell make_stream_term(Impl& machine, std::size_t index) {
   const std::array<Cell, 1> args{machine.heap.integer(static_cast<std::int64_t>(index))};
-  const Cell term = machine.heap.structure(machine.atoms.intern("$stream"), args);
+  return machine.heap.structure(machine.atoms.intern("$stream"), args);
+}
+
+void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, const OpenChoice& choice, Stream stream) {
+  // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。
+  // 失敗した open が消すと、その別名の誤りが existence_error から domain_error に変わる。
+  if (choice.has_alias) {
+    for (Stream& old : machine.streams) {
+      if (old.closed && old.alias == choice.alias) old.alias.reset();
+    }
+  }
+  machine.streams.push_back(std::move(stream));
   if (!do_unify(machine, slot, term)) machine.failed = true;
   else machine.ip = goal.cont;
 }
@@ -333,21 +320,72 @@ bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesyst
   return false;
 }
 
-bool fill_write(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made) {
+bool same_open_reader(const Stream& stream, const std::filesystem::path& path) {
+  if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Read || !stream.source) {
+    return false;
+  }
+  std::error_code code;
+  return std::filesystem::equivalent(path, path_from_utf8(stream.path), code) && !code;
+}
+
+// write で既存ファイルを切り詰める前に、同じファイルを遅延読込中の開いた read ストリームがあれば
+// 残りのバイトをメモリへ先読みして読み取り口を閉じる。予算超過なら切り詰める前に ResourceLimit で止まる。
+bool drain_open_readers(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
+                        std::size_t heap_mark) {
+  std::error_code code;
+  if (std::filesystem::is_directory(path, code) && !code) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
+  }
+  if (!std::filesystem::exists(path, code) || code) return false;
+  bool has_reader = false;
+  for (const Stream& stream : machine.streams) {
+    if (same_open_reader(stream, path)) {
+      has_reader = true;
+      break;
+    }
+  }
+  if (!has_reader) return false;
+  // 書き込み権限が無いファイルでは create_empty が失敗して切り詰めないため、読み手も触らず拒否する。
+  {
+    std::ofstream probe(path, std::ios::binary | std::ios::app);
+    if (!probe) {
+      machine.heap.truncate(heap_mark);
+      return refuse_file(machine, goal, source);
+    }
+  }
+  for (Stream& stream : machine.streams) {
+    if (!same_open_reader(stream, path)) continue;
+    while (pull_stream(machine, stream)) {}
+    stream.source.reset();
+  }
+  return false;
+}
+
+bool fill_write(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made,
+                std::size_t heap_mark) {
   if (made.mode == Stream::Mode::Write) {
-    if (!create_empty(path)) return refuse_file(machine, goal, source);
+    if (!create_empty(path)) {
+      machine.heap.truncate(heap_mark);
+      return refuse_file(machine, goal, source);
+    }
     return false;
   }
   const FileLoadResult loaded = load_bytes(path, stream_byte_budget(machine));
   if (loaded.status == FileLoad::TooBig) throw ResourceLimit("heap_limit");
-  if (loaded.status == FileLoad::Denied) return refuse_file(machine, goal, source);
+  if (loaded.status == FileLoad::Denied) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
+  }
   // 読んだ中身はファイルと同じなので、保存はその続きから書く。
   if (loaded.status == FileLoad::Ok) {
     made.bytes = loaded.bytes;
     made.on_disk = made.bytes.size();
+  } else if (!create_empty(path)) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
   }
-  else if (!create_empty(path)) return refuse_file(machine, goal, source);
-  note_end(made);
+  seek_stream_end(made);
   return false;
 }
 
@@ -410,24 +448,25 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   const auto path = path_from_utf8(made.path);
   if (choice.mode == Stream::Mode::Read) {
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
-  } else {
-    if (take_alias(machine, goal, choice)) return;
-    // Write + bom(true) は既存ファイルを切り詰める前に 3 バイトの予算を確かめる。
-    if (choice.data == Stream::Data::Text && choice.mode == Stream::Mode::Write &&
-        choice.bom.value_or(false) && stream_byte_budget(machine) < 3) {
-      throw ResourceLimit("heap_limit");
-    }
-    if (fill_write(machine, goal, source, path, made)) return;
+    prepare_bom(machine, choice, made);
+    const Cell term = make_stream_term(machine, machine.streams.size());
+    commit_open(machine, goal, slot, term, choice, std::move(made));
+    return;
   }
+  if (take_alias(machine, goal, choice)) return;
+  // 既存ファイルを切り詰める（または新規作成する）前に '$stream'(N) の 2 語を先行確保する。
+  // 上限到達時は create_empty より前に ResourceLimit で止まり、既存ファイルを 0 バイトに破壊しない。
+  const std::size_t heap_mark = machine.heap.size();
+  const Cell term = make_stream_term(machine, machine.streams.size());
+  if (choice.mode == Stream::Mode::Write && drain_open_readers(machine, goal, source, path, heap_mark)) return;
+  // Write + bom(true) は既存ファイルを切り詰める前に 3 バイトの予算を確かめる。
+  if (choice.data == Stream::Data::Text && choice.mode == Stream::Mode::Write &&
+      choice.bom.value_or(false) && stream_byte_budget(machine) < 3) {
+    throw ResourceLimit("heap_limit");
+  }
+  if (fill_write(machine, goal, source, path, made, heap_mark)) return;
   prepare_bom(machine, choice, made);
-  // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。
-  // 失敗した open が消すと、その別名の誤りが existence_error から domain_error に変わる。
-  if (choice.has_alias) {
-    for (Stream& old : machine.streams) {
-      if (old.closed && old.alias == choice.alias) old.alias.reset();
-    }
-  }
-  bind_new(machine, goal, slot, std::move(made));
+  commit_open(machine, goal, slot, term, choice, std::move(made));
 }
 
 void run_open(Impl& machine, const Goal& goal) {
@@ -496,10 +535,37 @@ void run_open_string(Impl& machine, const Goal& goal) {
   made.mode = Stream::Mode::Read;
   made.reposition = true;
   made.bytes = std::move(bytes);
-  bind_new(machine, goal, goal.arg(machine, 1), std::move(made));
+  const Cell term = make_stream_term(machine, machine.streams.size());
+  commit_open(machine, goal, goal.arg(machine, 1), term, OpenChoice{}, std::move(made));
 }
 
 }  // namespace
+
+// 追記の初期位置と、set_stream_position 後の追記書き込み時の末尾復帰。再計算のため行・文字番号を頭から数え直す。
+void seek_stream_end(Stream& stream) {
+  stream.cursor = stream.bytes.size();
+  stream.past_end = false;
+  stream.line = 1;
+  stream.line_pos = 1;
+  if (stream.data == Stream::Data::Binary) {
+    stream.char_no = stream.bytes.size();
+    return;
+  }
+  stream.char_no = 0;
+  std::size_t index = stream.bom_bytes;
+  while (index < stream.bytes.size()) {
+    const std::size_t width = text_char_width(stream.bytes, index);
+    const bool newline = width == 1 && stream.bytes[index] == '\n';
+    index += width;
+    stream.char_no += 1;
+    if (newline) {
+      stream.line += 1;
+      stream.line_pos = 1;
+    } else {
+      stream.line_pos += 1;
+    }
+  }
+}
 
 bool pull_stream(const Impl& machine, Stream& stream) {
   if (stream.mode != Stream::Mode::Read) return false;

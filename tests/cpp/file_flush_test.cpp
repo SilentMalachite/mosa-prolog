@@ -427,6 +427,131 @@ void check_halt_settles_same_file() {
   mosa_test::check(run.code == 0 && holds(file, "aaaacc"), "rm08: halt rewrites whole, got " + shown(file));
 }
 
+// BUG-13A。複数の append ストリームが同じファイルへ追記保存しても、他の append ストリームを trunc 化させず全追記を残す。
+void check_multi_append_no_trunc() {
+  const auto path = tmp_path("bug13_multi_append.txt");
+  put_file(path, "INIT\n");
+  {
+    auto machine = mosa::Machine::create();
+    const auto first = machine->query("open('" + path + "', append, _, [alias(b13_s1)]), open('" + path +
+                                      "', append, _, [alias(b13_s2)]), write(b13_s1, 'TX1\\nTX2\\n'), close(b13_s1), "
+                                      "open('" + path + "', append, S3), write(S3, 'TX3\\n'), close(S3).");
+    mosa_test::check(first.kind == mosa::StopKind::Success, "bug13a: first appends");
+    std::ofstream(mosa::path_from_utf8(path), std::ios::binary | std::ios::app) << "EXT\n";
+    const auto tail = machine->query("write(b13_s2, 'tail\\n'), close(b13_s2).");
+    mosa_test::check(tail.kind == mosa::StopKind::Success, "bug13a: second append close");
+    mosa_test::check(holds(path, "INIT\nTX1\nTX2\nTX3\nEXT\ntail\n"),
+                     "bug13a: multi append close keeps all writes, got " + shown(path));
+  }
+  const auto halt_path = tmp_path("bug13_multi_append_halt.txt");
+  put_file(halt_path, "HEAD\n");
+  const auto halted = batch({"-g", "open('" + halt_path + "', append, S1), open('" + halt_path +
+                                       "', append, S2), write(S1, 'SAVED\\n'), close(S1), write(S2, 'z\\n'), halt."});
+  mosa_test::check(halted.code == 0 && holds(halt_path, "HEAD\nSAVED\nz\n"),
+                   "bug13a: halt append keeps closed append, got " + shown(halt_path));
+  put_file(halt_path, "HEAD\n");
+  const auto both = batch({"-g", "open('" + halt_path + "', append, S1), open('" + halt_path +
+                                     "', append, S2), write(S1, 'a\\n'), write(S2, 'b\\n'), halt."});
+  mosa_test::check(both.code == 0 && holds(halt_path, "HEAD\na\nb\n"),
+                   "bug13a: halt keeps both open appends, got " + shown(halt_path));
+}
+
+// BUG-13B（1）。open(F, write, S) がヒープ上限で失敗しても、既存ファイルを 0 バイトへ切り詰めて破壊しない。
+void check_failed_write_open_keeps_file() {
+  const auto path = tmp_path("bug13_oom_keep.txt");
+  for (const std::string pred : {"try_open", "try_open_bom"}) {
+    bool saw_limit = false;
+    for (std::size_t leave = 0; leave <= 48; ++leave) {
+      auto machine = mosa::Machine::create(16384);
+      mosa_test::check(machine->load_program("try_open(F) :- open(F, write, S), close(S).\n"
+                                             "try_open_bom(F) :- open(F, write, S, [bom(true)]), close(S).\n").ok,
+                       "bug13b: load " + pred);
+      put_file(path, "important");
+      const std::size_t room = machine->heap().limit() - machine->heap().size();
+      const std::size_t hold = room > leave ? room - leave : 0;
+      machine->heap().hold(hold);
+      bool threw = false;
+      try {
+        (void)machine->query(pred + "('" + path + "').");
+      } catch (const mosa::ResourceLimit&) {
+        threw = true;
+        saw_limit = true;
+      }
+      machine->heap().release(hold);
+      if (threw) {
+        mosa_test::check(holds(path, "important"),
+                         "bug13b: " + pred + " keeps file on heap_limit (leave=" + std::to_string(leave) + "), got " +
+                             shown(path));
+      }
+    }
+    mosa_test::check(saw_limit, "bug13b: hit heap_limit in " + pred);
+  }
+}
+
+// BUG-13B（2）。同一ファイルを遅延読込中の read ストリームがある状態で write を開いても、未読バイトが消えない。
+void check_write_open_preserves_open_reader() {
+  const auto path = tmp_path("bug13_reader_keep.txt");
+  std::string expected;
+  expected.reserve(1000);
+  for (int i = 0; i < 100; ++i) expected += "0123456789";
+  const std::string helpers =
+      "read_codes(S, Cs) :- get_code(S, C), ( C =:= -1 -> Cs = [] ; Cs = [C|R], read_codes(S, R) ).\n"
+      "read_bytes(S, Bs) :- get_byte(S, B), ( B =:= -1 -> Bs = [] ; Bs = [B|R], read_bytes(S, R) ).\n";
+  put_file(path, expected);
+  {
+    auto machine = mosa::Machine::create();
+    mosa_test::check(machine->load_program(helpers).ok, "bug13b: load reader helpers");
+    const auto text = machine->query("open('" + path + "', read, _, [alias(r_in)]), "
+                                     "open('" + path + "', write, W), write(W, replaced), close(W), "
+                                     "get_char(r_in, C0), C0 == '0', read_codes(r_in, Rest), close(r_in), "
+                                     "atom_codes(Got, [48|Rest]), Got == '" + expected + "'.");
+    mosa_test::check(text.kind == mosa::StopKind::Success && holds(path, "replaced"),
+                     "bug13b: text reader keeps unread bytes after write open");
+  }
+  put_file(path, expected);
+  {
+    auto machine = mosa::Machine::create();
+    mosa_test::check(machine->load_program(helpers).ok, "bug13b: load binary reader helpers");
+    const auto bin = machine->query("open('" + path + "', read, _, [type(binary), alias(rb_in)]), open('" + path +
+                                    "', write, WB), close(WB), read_bytes(rb_in, Bs), get_byte(rb_in, Eof), "
+                                    "close(rb_in), Eof =:= -1, atom_codes(Got, Bs), Got == '" + expected + "'.");
+    mosa_test::check(bin.kind == mosa::StopKind::Success,
+                     "bug13b: binary reader keeps unread bytes after write open");
+  }
+}
+
+// BUG-13C。append ストリームで set_stream_position 後に書き込んでも、POSIX O_APPEND と同じく末尾追記となり外部追記を切らない。
+void check_append_seek_writes_at_end() {
+  const auto path = tmp_path("bug13_append_seek.txt");
+  const std::string ext = std::string(67, 'e') + "\n";
+  put_file(path, "0123456789\n");
+  {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path + "', append, _, [alias(app_s)]), "
+                                       "stream_property(app_s, reposition(true)), "
+                                       "stream_property(app_s, position(stream_position(11, 2, 1))).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "bug13c: text append reposition property");
+    std::ofstream(mosa::path_from_utf8(path), std::ios::binary | std::ios::app) << ext;
+    const auto wrote = machine->query("set_stream_position(app_s, stream_position(0, 1, 1)), put_char(app_s, 'X'), "
+                                      "write(app_s, 'Y\\n'), close(app_s).");
+    mosa_test::check(wrote.kind == mosa::StopKind::Success, "bug13c: text append write after seek");
+    mosa_test::check(holds(path, "0123456789\n" + ext + "XY\n"),
+                     "bug13c: text append keeps external tail, got " + shown(path));
+  }
+  put_file(path, "0123456789\n");
+  {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path + "', append, _, [type(binary), reposition(true), alias(app_b)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "bug13c: binary append open");
+    std::ofstream(mosa::path_from_utf8(path), std::ios::binary | std::ios::app) << ext;
+    const auto wrote = machine->query("set_stream_position(app_b, stream_position(0, 1, 1)), put_byte(app_b, 90), "
+                                      "close(app_b).");
+    mosa_test::check(wrote.kind == mosa::StopKind::Success, "bug13c: binary append write after seek");
+    mosa_test::check(holds(path, "0123456789\n" + ext + "Z"),
+                     "bug13c: binary append keeps external tail, got " + shown(path));
+  }
+}
+
 int main() {
   check_nul_path();
   check_external_append();
@@ -447,5 +572,9 @@ int main() {
   check_reader_close_keeps_edits();
   check_save_writes_only_the_rest();
   check_halt_settles_same_file();
+  check_multi_append_no_trunc();
+  check_failed_write_open_keeps_file();
+  check_write_open_preserves_open_reader();
+  check_append_seek_writes_at_end();
   return mosa_test::failures();
 }

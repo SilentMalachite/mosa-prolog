@@ -72,9 +72,17 @@ inline void drop_consumed(Stream& stream) {
 // REPL が標準入力から直接読んだ行も read/1 と同じ文字単位で数える。
 void note_input(Stream& stream, std::string_view slice);
 
-// 書き込みの前、cursor を末尾までに収めた後に呼ぶ。cursor から後ろはファイルと違ってくる。
+// 追記ストリームの位置を現在の bytes 末尾へ戻す（定義は streams.cpp）。
+void seek_stream_end(Stream& stream);
+
+// 書き込みの前、cursor を末尾までに収めた後に呼ぶ。
+// 追記（Mode::Append）は POSIX O_APPEND と同じく、位置移動の後でも常に末尾へ戻して追記し、保存済み領域の上書きにしない。
 inline void note_edit(Stream& stream) {
   stream.unsaved = true;
+  if (stream.mode == Stream::Mode::Append) {
+    if (stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    return;
+  }
   if (stream.cursor < stream.on_disk) {
     stream.overwrite = true;
     stream.on_disk = stream.cursor;

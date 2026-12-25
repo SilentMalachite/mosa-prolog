@@ -120,12 +120,14 @@ bool same_file(const Stream& left, const Stream& right) {
 // 読む流れは何も書かないので、同じファイルへ書いて放置した流れの中身を消してはいけない。
 // halt の保存（flush_open_files）はどれも同じ時に起きるので、書きかけは捨てずに on_disk だけを 0 にする（drop が偽）。
 // 後に保存する流れが全体を書き、続きだけを相手の文の上に足さない（レビュー R-M08）。
-void settle_same_file(Impl& machine, std::size_t index, bool drop) {
+void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_append) {
   const Stream& saved = machine.streams[index];
   if (saved.kind != Stream::Kind::File || saved.mode == Stream::Mode::Read) return;
   for (std::size_t other = 0; other < machine.streams.size(); ++other) {
     Stream& stream = machine.streams[other];
     if (other == index || stream.closed || stream.kind != Stream::Kind::File) continue;
+    // 純粋な末尾追記（std::ios::app）は既存の先頭を切り詰めないため、他の純粋追記ストリームの追記基準位置と未保存分を保つ。
+    if (pure_append && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
     // 戻す物の無い流れは、ファイルを比べずに飛ばす（same_file はファイルシステムに尋ねる）。
     if (stream.mode == Stream::Mode::Read || (!stream.unsaved && stream.on_disk == 0 &&
                                              stream.mode != Stream::Mode::Append)) continue;
@@ -145,11 +147,13 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
     return true;
   }
   if (stream.kind != Stream::Kind::File || !stream.unsaved) return true;
+  // save_file 後に stream.overwrite を下ろす前に、今回の保存が純粋な末尾追記であったかを記録する。
+  const bool pure_append = stream.mode == Stream::Mode::Append && !stream.overwrite;
   if (!save_file(stream)) return false;
   stream.on_disk = stream.bytes.size();
   stream.overwrite = false;
   stream.unsaved = false;
-  settle_same_file(machine, index, drop);
+  settle_same_file(machine, index, drop, pure_append);
   return true;
 }
 
