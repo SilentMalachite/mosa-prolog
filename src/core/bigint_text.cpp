@@ -113,7 +113,7 @@ std::optional<double> to_double(const BigInt& value) {
   return value.negative() ? -magnitude : magnitude;
 }
 
-// 仮数を 53 ビットの整数に取り出せば、値は仮数 × 2^(指数 − 53) で正確に表せる。整数値なので右シフトは 0 だけを落とす。
+// 仮数を 53 ビットの正の整数に取り出し、仮数 × 2^(指数 − 53) を作る。負の値も絶対値で右シフトするので 0 方向へ切り捨てる。
 BigInt from_integral_double(double value) {
   // NaN や ±Inf を ldexp から int64 へ写すと未定義動作（[conv.fpint]）になるため、0 と同じく入口で返す。
   if (!std::isfinite(value) || value == 0.0) return BigInt{};

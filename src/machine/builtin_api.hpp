@@ -5,6 +5,7 @@
 // builtin_* および単機能直結の run_*（run_phrase / run_subsumes_term / run_dcg_translate 等）は
 // 名前検査を省略しており、builtin_dispatch.cpp の事前 intern 済みテーブル経由でのみ呼び出す。
 
+#include "../core/utf8.hpp"
 #include "internal.hpp"
 
 #include <cstdint>
@@ -105,7 +106,6 @@ struct WalkedList {
 };
 
 [[nodiscard]] CodeText decode_codes(std::string_view text);
-void append_utf8_code(std::string& text, char32_t code);
 [[nodiscard]] WalkedList walk_list(const Impl& machine, Cell list);
 [[nodiscard]] Cell list_from_cells(Impl& machine, const std::vector<Cell>& items);
 [[nodiscard]] bool one_char_atom(const Impl& machine, Cell cell, char32_t& code);

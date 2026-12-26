@@ -38,7 +38,7 @@ void trim(Limbs& limbs);
 [[nodiscard]] Limbs subtract_magnitude(LimbSpan a, LimbSpan b);  // 前提 a ≥ b
 void multiply_add_small(Limbs& limbs, std::uint32_t factor, std::uint32_t addend);
 [[nodiscard]] ShiftedLimbs shift_right_magnitude(LimbSpan a, std::uint64_t bits);
-// 商をその場に残し（正規化して）、余りを返す。前提 divisor ≠ 0。
+// 商をその場に残し（正規化して）、余りを返す。前提 divisor ≠ 0（0 は std::abort()）。
 [[nodiscard]] std::uint32_t divide_small(Limbs& limbs, std::uint32_t divisor);
 
 }  // namespace mosa

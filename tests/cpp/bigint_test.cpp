@@ -2,21 +2,18 @@
 // 計画のタスク 2 の 11 の検査。各検査の中の追加の行は、境界（0 の符号、INT64_MIN、語の境目の繰り上がり、
 // Algorithm D の足し戻し、上位の 0 の語の正規化）を押さえる。
 
+#include "abort_probe.hpp"
 #include "core/bigint_limbs.hpp"
 #include "harness.hpp"
 #include "mosa/bigint.hpp"
-#include "mosa/exe_path.hpp"
 #include "mosa/path_text.hpp"
-#include "mosa/process.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -305,6 +302,8 @@ void check_from_double() {
   const double largest = std::numeric_limits<double>::max();
   const BigInt exact = mosa::from_integral_double(largest);
   mosa_test::check(exact == pow2(1024) - pow2(971) && mosa::to_double(exact) == largest, "from_double largest");
+  mosa_test::check(mosa::from_integral_double(-largest) == -exact && mosa::from_integral_double(0x1p63) == pow2(63),
+                   "from_double negative largest and 2^63 boundary");
 }
 
 void check_karatsuba() {
@@ -357,45 +356,30 @@ void check_key() {
 int run_abort_probe(std::string_view mode) {
   if (mode == "--abort-div-small-zero" || mode == "--abort-div-small-empty-zero") {
     mosa::Limbs limbs = mode == "--abort-div-small-zero" ? mosa::Limbs{42} : mosa::Limbs{};
+    mosa_test::enter_abort_probe();
     const std::uint32_t rem = mosa::divide_small(limbs, 0);
-    std::cerr << "RETURNED:" << rem << '\n';
+    std::cerr << mosa_test::kAbortReturnedMarker << ':' << rem << '\n';
     return 0;
   }
-  mosa::BigQuotient got;
-  if (mode == "--abort-div-zero-truncate") {
-    got = mosa::divide_truncate(BigInt(42), BigInt(0));
-  } else if (mode == "--abort-div-zero-truncate-zero") {
-    got = mosa::divide_truncate(BigInt(0), BigInt(0));
-  } else if (mode == "--abort-div-zero-floor") {
-    got = mosa::divide_floor(BigInt(-42), BigInt(0));
-  } else if (mode == "--abort-div-zero-big") {
-    got = mosa::divide_truncate(pow2(100), BigInt(0));
-  } else {
-    return 2;
+  if (mode == "--abort-div-zero-truncate" || mode == "--abort-div-zero-truncate-zero" ||
+      mode == "--abort-div-zero-floor" || mode == "--abort-div-zero-big") {
+    const BigInt zero(0);
+    const BigInt lhs = mode == "--abort-div-zero-truncate"        ? BigInt(42)
+                       : mode == "--abort-div-zero-truncate-zero" ? BigInt(0)
+                       : mode == "--abort-div-zero-floor"         ? BigInt(-42)
+                                                                  : pow2(100);
+    mosa_test::enter_abort_probe();
+    const mosa::BigQuotient got =
+        mode == "--abort-div-zero-floor" ? mosa::divide_floor(lhs, zero) : mosa::divide_truncate(lhs, zero);
+    std::cerr << mosa_test::kAbortReturnedMarker << ':' << got.quotient.is_zero() << ':' << got.remainder.is_zero()
+              << '\n';
+    return 0;
   }
-  std::cerr << "RETURNED:" << got.quotient.is_zero() << ':' << got.remainder.is_zero() << '\n';
-  return 0;
-}
-
-bool is_clean_abort(const std::optional<int>& status, std::string_view log) {
-  if (!status || *status == 0 || *status == 2) return false;
-  // POSIX の SIGSEGV/SIGFPE と Windows のアクセス違反・整数 0 除算は UB 由来の墜落なので拒む。
-  if (*status == 139 || *status == 136) return false;
-  if (*status == static_cast<int>(0xC0000005U) || *status == static_cast<int>(0xC0000094U)) return false;
-  return log.find("RETURNED") == std::string_view::npos &&
-         log.find("UndefinedBehaviorSanitizer") == std::string_view::npos &&
-         log.find("runtime error:") == std::string_view::npos &&
-         log.find("SEGV") == std::string_view::npos &&
-         log.find("FPE") == std::string_view::npos &&
-         log.find("buffer-overflow") == std::string_view::npos;
+  return 2;
 }
 
 void check_div_zero_aborts() {
-  const auto self = mosa::executable_path();
-  mosa_test::check(self.has_value(), "div_zero: executable_path is available");
-  if (!self) return;
   const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "bigint_abort";
-  std::filesystem::create_directories(dir);
   constexpr std::array<std::string_view, 6> kModes{{
       "--abort-div-zero-truncate",
       "--abort-div-zero-truncate-zero",
@@ -404,16 +388,7 @@ void check_div_zero_aborts() {
       "--abort-div-small-zero",
       "--abort-div-small-empty-zero",
   }};
-  for (const std::string_view mode : kModes) {
-    const std::filesystem::path log = dir / (std::string{mode.substr(2)} + ".log");
-    std::error_code ec;
-    std::filesystem::remove(log, ec);
-    const std::array<std::string, 2> args{mosa::utf8_from_path(*self), std::string{mode}};
-    const std::optional<int> status = mosa::run_process(args, log);
-    std::ifstream in(log, std::ios::binary);
-    const std::string out((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    mosa_test::check(is_clean_abort(status, out), "div_zero clean abort: " + std::string{mode});
-  }
+  mosa_test::check_abort_modes("div_zero", dir, kModes);
 }
 
 void check_nonfinite_double() {
@@ -425,9 +400,14 @@ void check_nonfinite_double() {
     const BigInt result = mosa::from_integral_double(value);
     mosa_test::check(result.is_zero() && !result.negative(), "from_double nonfinite yields canonical zero");
   }
-  const BigInt neg_half = mosa::from_integral_double(-0.5);
-  mosa_test::check(mosa::from_integral_double(0.5).is_zero() && neg_half.is_zero() && !neg_half.negative() &&
-                       mosa::from_integral_double(3.75) == BigInt(3) &&
+  const double sub = std::numeric_limits<double>::denorm_min();
+  const double normal_min = std::numeric_limits<double>::min();
+  const std::array<double, 6> tiny{{0.5, -0.5, sub, -sub, normal_min, -normal_min}};
+  for (const double value : tiny) {
+    const BigInt result = mosa::from_integral_double(value);
+    mosa_test::check(result.is_zero() && !result.negative(), "from_double tiny value yields canonical zero");
+  }
+  mosa_test::check(mosa::from_integral_double(3.75) == BigInt(3) &&
                        mosa::from_integral_double(-3.75) == BigInt(-3),
                    "from_double fractional truncates toward zero");
 }

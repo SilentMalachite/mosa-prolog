@@ -63,7 +63,11 @@ std::optional<Cell> radix_problem(Impl& machine, Cell value, Cell radix, Cell le
 // int64 は BigInt を作らずに to_chars で書く。最小の整数も 2 進で符号と 64 桁に収まる。どちらも英字は小文字で、
 // 負なら '-' が先なので、Big と int64 で字面の形がそろう。to_chars が書けなかったときは nullopt（届く入力は無い）。
 std::optional<std::string> radix_text(const Impl& machine, Cell value, int radix) {
-  if (value.tag() == Tag::Big) return to_text(machine.heap.big_value(value), static_cast<unsigned>(radix));
+  if (value.tag() == Tag::Big) {
+    std::string text = to_text(machine.heap.big_value(value), static_cast<unsigned>(radix));
+    if (text.empty()) return std::nullopt;
+    return text;
+  }
   std::array<char, 65> buffer{};
   const std::int64_t number = machine.heap.integer_value(value);
   const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), number, radix);

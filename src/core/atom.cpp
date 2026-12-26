@@ -2,6 +2,7 @@
 
 // ResourceLimit の宣言だけが要る（intern の上限）。Heap 本体は使わない。
 #include "mosa/heap.hpp"
+#include "utf8.hpp"
 
 #include <cstdlib>
 #include <limits>
@@ -13,8 +14,17 @@ namespace {
 
 bool is_scalar(char32_t code) { return code <= 0x10FFFFU && (code < 0xD800U || code > 0xDFFFU); }
 
-void append_utf8(std::string& text, char32_t code) {
-  // 文字は常に 1 つの Unicode スカラ値（SPEC 第 4 節）。非スカラ値から不正 UTF-8 の原子を作らないよう Release でも止める。
+bool all_ascii(std::string_view text) {
+  for (const char ch : text) {
+    if (static_cast<unsigned char>(ch) >= 0x80U) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+void append_utf8_code(std::string& text, char32_t code) {
+  // 文字は常に 1 つの Unicode スカラ値（SPEC 第 4 節）。非スカラ値から不正 UTF-8 を作らないよう Release でも止める。
   if (!is_scalar(code)) [[unlikely]] std::abort();
   const auto push = [&text](unsigned int byte) {
     text.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
@@ -39,15 +49,6 @@ void append_utf8(std::string& text, char32_t code) {
   push(0x80U | ((static_cast<unsigned int>(code) >> 6) & 0x3FU));
   push(0x80U | (static_cast<unsigned int>(code) & 0x3FU));
 }
-
-bool all_ascii(std::string_view text) {
-  for (const char ch : text) {
-    if (static_cast<unsigned char>(ch) >= 0x80U) return false;
-  }
-  return true;
-}
-
-}  // namespace
 
 AtomTable::AtomTable() {
   // 0 番は使わない。最初の intern が 1 になる。
@@ -106,7 +107,7 @@ std::uint32_t AtomTable::intern(std::string_view text) {
 
 std::uint32_t AtomTable::intern_char(char32_t code) {
   std::string text;
-  append_utf8(text, code);
+  append_utf8_code(text, code);
   return intern(text);
 }
 

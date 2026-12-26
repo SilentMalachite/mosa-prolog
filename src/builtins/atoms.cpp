@@ -366,31 +366,6 @@ CodeText decode_codes(std::string_view text) {
   return out;
 }
 
-void append_utf8_code(std::string& text, char32_t code) {
-  const auto push = [&text](unsigned int byte) {
-    text.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
-  };
-  if (code <= 0x7FU) {
-    push(static_cast<unsigned int>(code));
-    return;
-  }
-  if (code <= 0x7FFU) {
-    push(0xC0U | static_cast<unsigned int>(code >> 6));
-    push(0x80U | (static_cast<unsigned int>(code) & 0x3FU));
-    return;
-  }
-  if (code <= 0xFFFFU) {
-    push(0xE0U | static_cast<unsigned int>(code >> 12));
-    push(0x80U | ((static_cast<unsigned int>(code) >> 6) & 0x3FU));
-    push(0x80U | (static_cast<unsigned int>(code) & 0x3FU));
-    return;
-  }
-  push(0xF0U | static_cast<unsigned int>(code >> 18));
-  push(0x80U | ((static_cast<unsigned int>(code) >> 12) & 0x3FU));
-  push(0x80U | ((static_cast<unsigned int>(code) >> 6) & 0x3FU));
-  push(0x80U | (static_cast<unsigned int>(code) & 0x3FU));
-}
-
 WalkedList walk_list(const Impl& machine, Cell list) {
   WalkedList walked;
   Cell cursor = machine.heap.deref(list);

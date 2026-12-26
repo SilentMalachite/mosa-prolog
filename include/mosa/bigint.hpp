@@ -73,7 +73,7 @@ struct BigQuotient {
 // 数字だけ（符号、'_'、接頭辞なし）。radix は 2〜36。空の字面、範囲外の radix、数字でない字は nullopt。
 [[nodiscard]] std::optional<BigInt> parse_magnitude(std::string_view digits, unsigned radix);
 [[nodiscard]] std::optional<double> to_double(const BigInt& value);  // 最近接偶数。範囲外は nullopt
-[[nodiscard]] BigInt from_integral_double(double value);             // 前提: 有限で整数値（NaN と ±Inf は 0）
+[[nodiscard]] BigInt from_integral_double(double value);             // 有限なら小数部を 0 方向へ切り捨て。NaN と ±Inf は 0
 // src/core/fnv.hpp の式。magnitude は正規形（最後の語が 0 でない、ADR 0025 の Box）でなければならない。同じ値でも
 // 0 の語を後ろに持つと別の鍵になる。呼び手はヒープか IR の語を渡し、どちらも正規形を保つ（レビュー N-03）。
 [[nodiscard]] std::uint64_t big_key(bool negative, std::span<const std::uint64_t> magnitude);

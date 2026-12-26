@@ -13,11 +13,17 @@
 #include <vector>
 
 #if defined(_WIN32)
+#include <cstdlib>
+#if defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #include <windows.h>
 #else
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern "C" char** environ;
@@ -219,6 +225,20 @@ std::optional<int> run_process(std::span<const std::string> argv, const std::fil
 // wait_for は DWORD の終了コードをそのまま int にするので、NTSTATUS のエラーは負の値で来る。
 bool exited_abnormally(int code) { return static_cast<std::uint32_t>(code) >= 0xC0000000U; }
 
+void prepare_abort_probe() {
+  // 意図した std::abort() で WER（WerFault.exe）や Debug CRT のモーダルダイアログが出ないよう抑止する。
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  _set_abort_behavior(0U, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#if defined(_DEBUG)
+  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+}
+
+bool exited_by_abort(int code) { return code == 3 || static_cast<std::uint32_t>(code) == 0x40000015U; }
+
 // FILE_FLAG_OPEN_REPARSE_POINT は記号リンクを辿らずリンクそのものを開く（POSIX の O_NOFOLLOW）。付けないと CREATE_NEW は
 // 先の無いリンクを辿って先にファイルを作った（CI の windows で見た）。
 bool create_private_file(const std::filesystem::path& path) {
@@ -297,6 +317,14 @@ std::optional<int> run_process(std::span<const std::string> argv, const std::fil
 }
 
 bool exited_abnormally(int code) { return code > 128; }
+
+void prepare_abort_probe() {
+  // 意図した std::abort() でコアダンプを書き出さないよう上限を 0 に落とす。
+  const rlimit zero{0, 0};
+  if (setrlimit(RLIMIT_CORE, &zero) != 0) return;
+}
+
+bool exited_by_abort(int code) { return code == 128 + SIGABRT; }
 
 bool create_private_file(const std::filesystem::path& path) {
   const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);

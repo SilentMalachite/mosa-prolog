@@ -4,6 +4,7 @@
 // テスト: tests/cpp/toolchain_test.cpp
 #include "mosa/toolchain.hpp"
 
+#include "../core/utf8.hpp"
 #include "mosa/exe_path.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/process.hpp"
@@ -224,25 +225,6 @@ struct Captured {
   std::string text;
 };
 
-void append_utf8(std::string& out, std::uint32_t code) {
-  const auto unit = [&](std::uint32_t value) { out.push_back(static_cast<char>(value)); };
-  if (code < 0x80) {
-    unit(code);
-  } else if (code < 0x800) {
-    unit(0xC0 | code >> 6);
-    unit(0x80 | (code & 0x3F));
-  } else if (code < 0x10000) {
-    unit(0xE0 | code >> 12);
-    unit(0x80 | (code >> 6 & 0x3F));
-    unit(0x80 | (code & 0x3F));
-  } else {
-    unit(0xF0 | code >> 18);
-    unit(0x80 | (code >> 12 & 0x3F));
-    unit(0x80 | (code >> 6 & 0x3F));
-    unit(0x80 | (code & 0x3F));
-  }
-}
-
 // 同時に動く mosac どうしで名前がぶつからないよう、時刻と乱数と回数を混ぜる。
 // 一時の場所が取れなければ nullopt。作業場所に相対の名前で書き散らさない。
 std::optional<std::filesystem::path> scratch_file(std::string_view extension) {
@@ -345,7 +327,7 @@ std::string utf8_from_utf16le(std::string_view bytes) {
     } else if (code >= 0xD800 && code < 0xE000) {
       code = 0xFFFD;
     }
-    append_utf8(out, code);
+    append_utf8_code(out, static_cast<char32_t>(code));
   }
   return out;
 }

@@ -4,6 +4,8 @@
 // tests/cpp/windows_process_test.ps1（windows_ctrl_c）
 #include "mosa/console.hpp"
 
+#include "../core/utf8.hpp"
+
 #include <cstdio>
 #include <iostream>
 #include <utility>
@@ -17,9 +19,6 @@
 #endif
 
 namespace mosa {
-
-// 定義は src/builtins/atoms.cpp。符号化を二つ持たない。
-void append_utf8_code(std::string& text, char32_t code);
 
 namespace {
 

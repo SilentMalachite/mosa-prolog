@@ -28,6 +28,13 @@ namespace mosa {
 // Windows は NTSTATUS のエラー（0xC0000000 以上。アクセス違反など）。
 [[nodiscard]] bool exited_abnormally(int code);
 
+// 意図的に std::abort() を踏む試験の子プロセスで、クラッシュダイアログ・WER・コアダンプを抑止する。
+void prepare_abort_probe();
+
+// run_process の終了コードが std::abort() による終了か。POSIX は 128 + SIGABRT、Windows は prepare_abort_probe()
+// の下の UCRT 終了コード 3 または STATUS_FATAL_APP_EXIT（0x40000015）。アクセス違反や 0 除算・通常終了は偽。
+[[nodiscard]] bool exited_by_abort(int code);
+
 // 親の環境の写し。set の名前は値を差し替え（無ければ後ろに足し）、unset の名前は除く。名前と値は UTF-8。
 // Windows の名前は大文字と小文字を区別しないので、そこでは ASCII の大小を同じに見る。
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> environment_with(
