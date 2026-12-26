@@ -74,7 +74,11 @@ int run_probe(std::string_view mode) {
     std::abort();
   }
   if (mode == "--probe-throw") {
-    return mosa_test::invoke_abort_target([] { throw std::runtime_error("unexpected exception"); });
+    // MSVC /O2 /W4 /WX がテンプレート展開後の正常復帰経路へ C4702 を出さないよう、最適化で畳めない条件経由で投げる。
+    const volatile bool should_throw = true;
+    return mosa_test::invoke_abort_target([&] {
+      if (should_throw) throw std::runtime_error("unexpected exception");
+    });
   }
   if (mode == "--probe-returned") {
     return mosa_test::invoke_abort_target([] {});

@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Finished Wave 2 Task 4 Low fixes (`--probe-returned`, `subtract_magnitude` guards).
+- **Last done:** Completed Wave 2 Task 4 (BUG-02) incl. final-review MSVC C4702 guard in atom_test.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 298/298 (9 deep-stack tests run outside the sandbox), diff 7,455/7,455.
 - **Sanitizers:** Debug ASan/UBSan `atom*`, `bigint*` (5/5) passed on latest; 10/10 on Task 4 scope.
