@@ -63,6 +63,8 @@ struct Project {
   std::vector<ProjectFile> files;
   std::vector<std::string> libraries;
   std::vector<std::string> source_only;
+  // 翻訳中に読み込んだ原文の正規化パス一覧。build や emit が構成ソース自身を上書きするのを防ぐ（BUG-14）。
+  std::vector<std::string> source_files;
 };
 
 // path はコマンド行に書いたままのパスで、根のファイルの診断の頭になる。宣言だけを実行して読み（計画 Task 5）、

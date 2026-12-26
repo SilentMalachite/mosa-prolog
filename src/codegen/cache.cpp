@@ -107,6 +107,36 @@ bool older_than_a_day(const std::filesystem::path& path) {
   return !error && std::filesystem::file_time_type::clock::now() - written > std::chrono::hours{24};
 }
 
+std::string ascii_lower_str(std::string text) {
+  for (char& unit : text) unit = (unit >= 'A' && unit <= 'Z') ? static_cast<char>(unit - 'A' + 'a') : unit;
+  return text;
+}
+
+bool has_shebang(const std::filesystem::path& path) {
+  std::ifstream in{path, std::ios::binary};
+  std::array<char, 2> head{};
+  in.read(head.data(), static_cast<std::streamsize>(head.size()));
+  return in.gcount() == 2 && head[0] == '#' && head[1] == '!';
+}
+
+// -o が明示されていても、原文や設定・スクリプトと分かる拡張子や代表名を持つ非実行ファイルは保護する。
+bool protected_path_name(const std::filesystem::path& path) {
+  const std::string name = ascii_lower_str(utf8_from_path(path.filename()));
+  if (name == "cmakelists.txt" || name == "makefile") return true;
+  const std::string ext = ascii_lower_str(utf8_from_path(path.extension()));
+  constexpr std::array<std::string_view, 19> kProtected{
+      ".pl", ".lgt", ".pro", ".cpp", ".hpp", ".cc",   ".cxx", ".c",   ".h", ".cmake",
+      ".sh", ".py",  ".bat", ".cmd", ".ps1", ".json", ".md",  ".yml", ".yaml"};
+  return std::ranges::find(kProtected, ext) != kProtected.end();
+}
+
+bool protected_non_executable(const std::filesystem::path& target, const std::filesystem::path& place,
+                              bool explicit_output) {
+  if (has_executable_magic_or_empty(place)) return false;
+  if (!explicit_output) return true;
+  return has_shebang(place) || protected_path_name(target) || protected_path_name(place);
+}
+
 }  // namespace
 
 // 16 進 8 桁。時刻と乱数と回数を混ぜる。CMake の深いオブジェクトのパスに足されるので短くし（Windows のパスの長さ）、
@@ -200,6 +230,94 @@ bool cache_root_usable() {
   if (!std::filesystem::is_symlink(std::filesystem::symlink_status(cache_root(), error))) return true;
   std::cerr << mosac_message("mosac_cache_symlink", {utf8_from_path(cache_root())}) << '\n';
   return false;
+}
+
+bool cache_root_cleanable() {
+  if (!cache_root_usable()) return false;
+  std::error_code error;
+  const std::filesystem::path root = cache_root();
+  const auto status = std::filesystem::symlink_status(root, error);
+  // --clean で通常ファイルを誤って消さないよう、既存なら実ディレクトリのみ許可する（BUG-14C）。
+  if (std::filesystem::exists(status) && !std::filesystem::is_directory(status)) {
+    report_write_error(root, std::make_error_code(std::errc::not_a_directory));
+    return false;
+  }
+  return true;
+}
+
+bool same_file(const std::filesystem::path& left, const std::filesystem::path& right) {
+  std::error_code error;
+  const bool same = std::filesystem::equivalent(left, right, error);
+  return !error && same;
+}
+
+std::filesystem::path install_place(const std::filesystem::path& target) {
+  std::error_code error;
+  if (!std::filesystem::is_symlink(std::filesystem::symlink_status(target, error))) return target;
+  if (const auto resolved = std::filesystem::canonical(target, error); !error) return resolved;
+  const std::filesystem::path link = std::filesystem::read_symlink(target, error);
+  if (error) return target;
+  return link.is_absolute() ? link : target.parent_path() / link;
+}
+
+// 既存の通常ファイルが空またはネイティブ実行ファイルでなければ、手書きスクリプト等の誤上書きを防ぐため偽を返す。
+bool has_executable_magic_or_empty(const std::filesystem::path& path) {
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(path, error);
+  if (error || !std::filesystem::is_regular_file(status)) return true;
+  const auto size = std::filesystem::file_size(path, error);
+  if (!error && size == 0) return true;
+  std::ifstream in{path, std::ios::binary};
+  if (!in) return false;
+  std::array<char, 4> head{};
+  in.read(head.data(), static_cast<std::streamsize>(head.size()));
+  if (in.gcount() == 0 && !in.bad()) return true;
+  if (in.gcount() < 4) return false;
+  const auto b0 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[0]));
+  const auto b1 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[1]));
+  const auto b2 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[2]));
+  const auto b3 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[3]));
+  // Windows PE 実行ファイルは先頭 "MZ" かつ DOS ヘッダ（64 バイト）以上を持つ。
+  if (b0 == 0x4DU && b1 == 0x5AU) return !error && size >= 64;
+  const std::uint32_t magic = (b0 << 24U) | (b1 << 16U) | (b2 << 8U) | b3;
+  return magic == 0x7F454C46U || magic == 0xFEEDFACEU || magic == 0xFEEDFACFU || magic == 0xCEFAEDFEU ||
+         magic == 0xCFFAEDFEU || magic == 0xCAFEBABEU || magic == 0xBEBAFECAU || magic == 0xCAFEBABFU ||
+         magic == 0xBFBAFECAU;
+}
+
+bool check_build_output(const std::filesystem::path& target, bool explicit_output,
+                        std::span<const std::string> source_files) {
+  const std::filesystem::path place = install_place(target);
+  for (const std::string& src : source_files) {
+    const std::filesystem::path src_path = path_from_utf8(src);
+    if (same_file(target, src_path) || same_file(place, src_path)) {
+      std::cerr << mosac_message("mosac_output_is_source", {utf8_from_path(target)}) << '\n';
+      return false;
+    }
+  }
+  if (protected_non_executable(target, place, explicit_output)) {
+    std::cerr << mosac_message("mosac_output_not_executable", {utf8_from_path(target)}) << '\n';
+    return false;
+  }
+  return true;
+}
+
+bool can_emit_target(const std::filesystem::path& target, std::string_view file_name,
+                     std::span<const std::string> source_files) {
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(target, error);
+  if (!std::filesystem::exists(status)) return true;
+  if (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) return false;
+  for (const std::string& src : source_files) {
+    if (same_file(target, path_from_utf8(src))) return false;
+  }
+  // 巨大ファイルでもメモリを使わないよう、先頭の生成マーカー長（最大 9 バイト）だけを読む。
+  const std::string_view want = file_name == "CMakeLists.txt" ? "# mosac " : "// mosac ";
+  std::ifstream in{target, std::ios::binary};
+  if (!in) return false;
+  std::array<char, 9> head{};
+  in.read(head.data(), static_cast<std::streamsize>(want.size()));
+  return std::string_view{head.data(), static_cast<std::size_t>(in.gcount())} == want;
 }
 
 std::optional<std::filesystem::path> current_dir(const std::filesystem::path& entry) {

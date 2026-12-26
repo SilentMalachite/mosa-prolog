@@ -331,7 +331,7 @@ Built build_translated(const BuildRequest& request, const Project& project, cons
   if (const auto hit = cache_hit(entry, *key, exe_name)) {
     sweep_stale(entry);
     if (request.verbose) std::cerr << mosac_message("mosac_cache_hit", {utf8_from_path(*hit)}) << '\n';
-    return Built{0, *hit / "bin" / exe_name};
+    return Built{0, *hit / "bin" / exe_name, project.source_files};
   }
   const auto work = stage(entry, *key, project.files);
   if (!work) return {};
@@ -342,7 +342,7 @@ Built build_translated(const BuildRequest& request, const Project& project, cons
     mark_failed(job.dir);
     return {};
   }
-  return Built{0, *placed / "bin" / exe_name};
+  return Built{0, *placed / "bin" / exe_name, project.source_files};
 }
 
 std::string_view install_hint(HostOs os) {
@@ -355,6 +355,17 @@ std::string_view install_hint(HostOs os) {
       return "toolchain_hint_windows";
   }
   return "toolchain_hint_linux";
+}
+
+bool clean_cache_root() {
+  if (!cache_root_cleanable()) return false;
+  const std::filesystem::path root = cache_root();
+  if (!plain(root, std::filesystem::file_type::directory)) return true;
+  std::error_code error;
+  std::filesystem::remove_all(root, error);
+  if (!error) return true;
+  report_write_error(root, error);
+  return false;
 }
 
 }  // namespace
@@ -429,6 +440,9 @@ Built build_cached(const BuildRequest& request) {
     std::cerr << project.diagnostic << '\n';
     return {};
   }
+  // 翻訳で読み込んだ構成ソース・非実行ファイルの保護と、--clean 時の記号リンク拒否をコンパイラ探索前に行う（BUG-14）。
+  if (request.output && !check_build_output(*request.output, request.explicit_output, project.source_files)) return {};
+  if (request.clean && !cache_root_cleanable()) return {};
   const ToolchainQuery query{request.cxx};
   const auto toolchain = find_toolchain(query);
   if (!toolchain) {
@@ -441,14 +455,7 @@ Built build_cached(const BuildRequest& request) {
   }
   // --clean は実行時ライブラリより先に消す。--runtime-source はそれを .mosac-cache/runtime/ に作るので、後で消すと
   // 作ったばかりの物を消し、結ぶときに無くなる（最終レビュー）。
-  if (request.clean) {
-    std::error_code error;
-    std::filesystem::remove_all(cache_root(), error);
-    if (error) {
-      report_write_error(cache_root(), error);
-      return {};
-    }
-  }
+  if (request.clean && !clean_cache_root()) return {};
   // 見つからない理由（置き場所が無い、ABI が合わない、源から作れない）は runtime_layout が出し終えている。
   const auto runtime = runtime_layout(request, *toolchain);
   if (!runtime) return {};

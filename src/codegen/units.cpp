@@ -100,6 +100,11 @@ void add_file(Entry& entry, std::string key, std::string text) {
   entry.spaces.emplace_back();
 }
 
+void note_source_file(Project& project, const std::string& key) {
+  if (key.empty()) return;
+  if (std::ranges::find(project.source_files, key) == project.source_files.end()) project.source_files.push_back(key);
+}
+
 // .pl: 翻訳のときに開いたファイルのうちプログラムの物を埋め込み、モジュールごとの単位を出す。ライブラリは同梱の一覧へ。
 void plan_pl(Machine& machine, const TranslationLog& log, std::size_t number, Project& project, Entry& entry,
              std::vector<Library>& libraries) {
@@ -109,6 +114,7 @@ void plan_pl(Machine& machine, const TranslationLog& log, std::size_t number, Pr
   std::vector<std::size_t> files;  // entry の添字 → log.files の添字
   for (std::size_t index = 0; index < log.files.size(); ++index) {
     const TranslationLog::File& file = log.files[index];
+    note_source_file(project, file.key);
     if (file.library) {
       libraries.push_back(Library{library_name(keys[index]), file.text});
       continue;
@@ -149,7 +155,9 @@ bool catalog_libraries(std::vector<Library>& libraries, std::string& fatal) {
 Entry translate_one(const std::filesystem::path& file, std::size_t number, Project& project,
                     std::vector<Library>& libraries) {
   Entry entry;
-  const std::string key = cwd_key(utf8_from_path(canonical_key(file)));
+  const std::string canonical = utf8_from_path(canonical_key(file));
+  note_source_file(project, canonical);
+  const std::string key = cwd_key(canonical);
   const DiffSource source = diff_source(file);
   if (source.error.empty() && !source.loads) {
     add_file(entry, key, source.source);
@@ -183,7 +191,7 @@ std::string array_text(std::string_view type, std::string_view name, std::size_t
 }
 
 std::string units_main(const std::vector<Entry>& entries, const std::vector<Library>& libraries) {
-  std::string out = "// mosatest --diff の実行ファイルの入口（計画 Task 11）。手で直さない。\n\n";
+  std::string out = "// mosac が出した mosatest --diff の実行ファイルの入口（計画 Task 11）。手で直さない。\n\n";
   for (const Entry& entry : entries) {
     for (const std::string& space : entry.spaces) {
       if (!space.empty()) out += "#include \"" + space + ".hpp\"\n";

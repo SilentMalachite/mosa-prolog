@@ -58,6 +58,18 @@ std::string message(std::string_view key, std::vector<std::string> args = {}) {
   return mosa::codegen::mosac_message(key, std::move(args));
 }
 
+// 1 ファイルも書き始める前に全出力予定パスを事前走査し、手書きファイルや記号リンクを保護する（BUG-14B）。
+bool check_emit_targets(const std::filesystem::path& out, const mosa::codegen::Project& project) {
+  for (const mosa::codegen::ProjectFile& file : project.files) {
+    const std::filesystem::path target = out / mosa::path_from_utf8(file.name);
+    if (!mosa::codegen::can_emit_target(target, file.name, project.source_files)) {
+      std::cerr << message("mosac_emit_refused", {mosa::utf8_from_path(target)}) << '\n';
+      return false;
+    }
+  }
+  return true;
+}
+
 // 失敗した書き出しのパスを返す。途中まで書いた目録は残るが、次の emit が上書きする。
 std::optional<std::string> write_files(const std::filesystem::path& out, const std::vector<mosa::codegen::ProjectFile>& files) {
   std::error_code error;
@@ -65,6 +77,10 @@ std::optional<std::string> write_files(const std::filesystem::path& out, const s
   if (error) return mosa::utf8_from_path(out);
   for (const mosa::codegen::ProjectFile& file : files) {
     const std::filesystem::path target = out / mosa::path_from_utf8(file.name);
+    std::error_code sym_error;
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(target, sym_error))) {
+      return mosa::utf8_from_path(target);
+    }
     std::ofstream stream{target, std::ios::binary};
     stream << file.text;
     // 小さいファイルはバッファに残り、書けないことが close で初めて分かる。デストラクタの close は結果を返さない。
@@ -96,7 +112,9 @@ int run_emit(const std::vector<std::string>& args) {
     std::cerr << project.diagnostic << '\n';
     return 1;
   }
-  if (const auto failed = write_files(mosa::path_from_utf8(parsed->out), project.files)) {
+  const std::filesystem::path out = mosa::path_from_utf8(parsed->out);
+  if (!check_emit_targets(out, project)) return 1;
+  if (const auto failed = write_files(out, project.files)) {
     std::cerr << message("mosac_cannot_write", {*failed}) << '\n';
     return 1;
   }
@@ -176,14 +194,6 @@ std::optional<BuildArgs> parse_build(const std::vector<std::string>& args, bool 
   return parsed;
 }
 
-// 2 つのパスが同じファイルを指すか。片方でも無ければ違うとみなす（equivalent は両方が無いときだけ誤りを返す）。
-// 記号リンクや ./hello と hello の違いも、ファイルそのもので比べる。
-bool same_file(const std::filesystem::path& left, const std::filesystem::path& right) {
-  std::error_code error;
-  const bool same = std::filesystem::equivalent(left, right, error);
-  return !error && same;
-}
-
 // 語幹が . か ..（..pl、...pl）なら、どの出力の名前にもならない。build はディレクトリへ写そうとして失敗し、dist は
 // 書庫に . と .. の項目を作った。作る前に止める（レビュー M-39）。
 bool dot_stem(const std::string& source, const std::string& stem) {
@@ -192,24 +202,13 @@ bool dot_stem(const std::string& source, const std::string& stem) {
   return true;
 }
 
-// -o が記号リンクなら、前（上書きの写しがリンクを辿った）と同じくリンクの先を替える。先が無ければリンクの中身の
-// パス（相対ならリンクのディレクトリから）を先とする。
-std::filesystem::path install_place(const std::filesystem::path& target) {
-  std::error_code error;
-  if (!std::filesystem::is_symlink(std::filesystem::symlink_status(target, error))) return target;
-  if (const auto resolved = std::filesystem::canonical(target, error); !error) return resolved;
-  const std::filesystem::path link = std::filesystem::read_symlink(target, error);
-  if (error) return target;
-  return link.is_absolute() ? link : target.parent_path() / link;
-}
-
 // -o へは隣に写してから名前を替え、いつも新しいファイルにする（レビュー M-44）。前は上書きで写したので inode が同じまま
 // 中身が替わり、macOS は一度動かした実行ファイルを、作り直した後に SIGKILL（Code Signature Invalid）で殺した（同時に
 // 作ったときに出た）。ファイルでない -o（FIFO、デバイス、ディレクトリ）は置き換えず、前と同じく copy_file に誤りに
 // させる。隣に一時のファイルを置けない（ディレクトリに書けない、名前に .tmp-* を足すと長すぎる）ときも前と同じく
 // 上書きで写す。
 bool install_exe(const std::filesystem::path& built, const std::filesystem::path& target) {
-  const std::filesystem::path place = install_place(target);
+  const std::filesystem::path place = mosa::codegen::install_place(target);
   std::error_code error;
   std::error_code ignored;
   const std::filesystem::file_status status = std::filesystem::symlink_status(place, ignored);
@@ -230,7 +229,7 @@ bool install_exe(const std::filesystem::path& built, const std::filesystem::path
 // mosac build app.pl [-o app] [--interactive]。-o が無ければ原文の語幹を今の場所に作る。中間物はいつも .mosac-cache に
 // 残すので --keep は run だけが受ける。--interactive は build だけが受け（作った物を利用者が動かす）、run は受けない。
 int run_build(const std::vector<std::string>& args) {
-  const auto parsed = parse_build(args, false);
+  auto parsed = parse_build(args, false);
   if (!parsed) {
     std::cerr << message("mosac_usage") << '\n';
     return 1;
@@ -240,12 +239,18 @@ int run_build(const std::vector<std::string>& args) {
   const std::string out = parsed->out.empty() ? stem : parsed->out;
   const std::filesystem::path target = mosa::codegen::with_exe_suffix(mosa::path_from_utf8(out));
   // 翻訳とコンパイルの前に止める。拡張子の無い原文 hello の語幹は hello そのもので、写すと原文が消える。
-  if (same_file(target, mosa::path_from_utf8(parsed->request.source))) {
+  const std::filesystem::path source_path = mosa::path_from_utf8(parsed->request.source);
+  const std::filesystem::path place = mosa::codegen::install_place(target);
+  if (mosa::codegen::same_file(target, source_path) || mosa::codegen::same_file(place, source_path)) {
     std::cerr << message("mosac_output_is_source", {mosa::utf8_from_path(target)}) << '\n';
     return 1;
   }
+  parsed->request.output = target;
+  parsed->request.explicit_output = !parsed->out.empty();
   const mosa::codegen::Built built = mosa::codegen::build_cached(parsed->request);
   if (built.code != 0) return built.code;
+  // コンパイル中に配置先へ原文やスクリプトが置かれた場合も上書きしない。
+  if (!mosa::codegen::check_build_output(target, parsed->request.explicit_output, built.source_files)) return 1;
   return install_exe(built.exe, target) ? 0 : 1;
 }
 

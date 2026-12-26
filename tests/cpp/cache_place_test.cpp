@@ -6,6 +6,7 @@
 #include "harness.hpp"
 
 #include "codegen/build.hpp"
+#include "mosa/path_text.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -199,6 +200,67 @@ void symlink_current(const fs::path& root) {
   mosa_test::check(read_file(root / "pointer") == decoy.filename().string(), "symlink: the link's target is kept");
 }
 
+// BUG-14A。ELF / Mach-O 4 種 / Universal / 64B 以上 PE / 空ファイルは許可し、短すぎる MZ やスクリプト・Prolog 原文は拒否する。
+void executable_magic_and_output_guards(const fs::path& root) {
+  fs::create_directories(root);
+  mosa_test::check(mosa::codegen::has_executable_magic_or_empty(root / "missing"), "missing file is allowed");
+  write_file(root / "empty", "");
+  mosa_test::check(mosa::codegen::has_executable_magic_or_empty(root / "empty"), "empty file is allowed");
+  const std::vector<std::pair<std::string, std::string>> magics{
+      {"elf", std::string("\x7f""ELF", 4)},
+      {"macho32_be", std::string("\xfe\xed\xfa\xce", 4)},
+      {"macho64_be", std::string("\xfe\xed\xfa\xcf", 4)},
+      {"macho32_le", std::string("\xce\xfa\xed\xfe", 4)},
+      {"macho64_le", std::string("\xcf\xfa\xed\xfe", 4)},
+      {"fat_be", std::string("\xca\xfe\xba\xbe", 4)},
+      {"pe64", std::string("MZ") + std::string(62, '\0')},
+  };
+  for (const auto& [name, bytes] : magics) {
+    const fs::path file = root / name;
+    write_file(file, bytes);
+    mosa_test::check(mosa::codegen::has_executable_magic_or_empty(file), name + ": native executable magic allowed");
+    mosa_test::check(mosa::codegen::check_build_output(file, false, {}), name + ": implicit rebuild allowed");
+  }
+  write_file(root / "short_mz", "MZ");
+  write_file(root / "script", "#!/bin/sh\necho hi\n");
+  write_file(root / "plain", "p(1).\n");
+  write_file(root / "other.pl", "q(2).\n");
+  mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "short_mz"), "2B MZ is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "script", false, {}), "implicit script is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "script", true, {}), "explicit shebang script is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", false, {}), "implicit text is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "other.pl", true, {}), "explicit .pl file is rejected");
+  const std::vector<std::string> sources{mosa::utf8_from_path(root / "elf")};
+  mosa_test::check(!mosa::codegen::check_build_output(root / "elf", true, sources),
+                   "source file is always refused even with executable magic");
+}
+
+// BUG-14B。emit 対象は未存在または対応マーカー付きの生成物のみ許可し、手書き・壊れた記号リンク・原文・種別不一致を拒否する。
+void emit_target_guards(const fs::path& root) {
+  fs::create_directories(root);
+  mosa_test::check(mosa::codegen::can_emit_target(root / "new.cpp", "new.cpp", {}), "new file can be emitted");
+  write_file(root / "CMakeLists.txt", "# mosac が出した\ncmake_minimum_required(VERSION 3.25)\n");
+  write_file(root / "u0.cpp", "// mosac が単位 a.pl のモジュール user から出した\n");
+  write_file(root / "u0.hpp", "// mosac が単位 a.pl のモジュール user から出した\n#pragma once\n");
+  write_file(root / "hand.cpp", "int main() {}\n");
+  write_file(root / "wrong_cmake", "// mosac wrong prefix for cmake\n");
+  mosa_test::check(mosa::codegen::can_emit_target(root / "CMakeLists.txt", "CMakeLists.txt", {}),
+                   "generated CMakeLists.txt allowed");
+  mosa_test::check(mosa::codegen::can_emit_target(root / "u0.cpp", "u0.cpp", {}), "generated .cpp allowed");
+  mosa_test::check(mosa::codegen::can_emit_target(root / "u0.hpp", "u0.hpp", {}), "generated .hpp allowed");
+  mosa_test::check(!mosa::codegen::can_emit_target(root / "hand.cpp", "hand.cpp", {}), "hand-written .cpp refused");
+  mosa_test::check(!mosa::codegen::can_emit_target(root / "wrong_cmake", "CMakeLists.txt", {}),
+                   "CMakeLists.txt with // mosac prefix refused");
+  const std::vector<std::string> sources{mosa::utf8_from_path(root / "u0.cpp")};
+  mosa_test::check(!mosa::codegen::can_emit_target(root / "u0.cpp", "u0.cpp", sources), "source file refused in emit");
+  std::error_code error;
+  fs::create_symlink(root / "does_not_exist", root / "broken.cpp", error);
+  if (!error) {
+    mosa_test::check(!mosa::codegen::can_emit_target(root / "broken.cpp", "broken.cpp", {}),
+                     "broken symlink refused in emit");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -216,6 +278,8 @@ int main() {
   invalid_current(root, "w-zzzzzzzz", "not_hex");
   invalid_current(root, "w-0000aaaa", "missing");
   symlink_current(root);
+  executable_magic_and_output_guards(root / "guards");
+  emit_target_guards(root / "emit_guards");
   fs::remove_all(root);
   return mosa_test::failures();
 }

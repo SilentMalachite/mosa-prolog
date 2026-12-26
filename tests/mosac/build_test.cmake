@@ -79,6 +79,18 @@ if(CASE STREQUAL "build_hello")
   if(NOT code EQUAL 0 OR NOT out STREQUAL "こんにちは\n")
     fail("run the built executable")
   endif()
+  # BUG-14A3。-o 無しで生成済み実行バイナリを上書き再ビルドする 2 回目は無警告で成功する。
+  file(COPY_FILE "${SRC}/hello.pl" "${WORK}/hello.pl")
+  mosac(build hello.pl)
+  if(NOT code EQUAL 0 OR NOT err STREQUAL "")
+    fail("rebuild over generated executable without -o")
+  endif()
+  execute_process(COMMAND "${WORK}/hello${EXE_SUFFIX}"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 60 ENCODING UTF-8)
+  string(REPLACE "\r\n" "\n" out "${out}")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "こんにちは\n")
+    fail("run rebuilt executable without -o")
+  endif()
   # R11。作業用ディレクトリと同じ名前を持つ実行ファイルも保存でき、再利用できる。
   file(COPY_FILE "${SRC}/hello.pl" "${WORK}/build.pl")
   mosac(build build.pl -o demo --verbose)

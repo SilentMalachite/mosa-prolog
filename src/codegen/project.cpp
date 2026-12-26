@@ -249,6 +249,14 @@ std::string call_warning_text(Impl& machine, const TranslationLog& log, std::str
   return joined(call_warnings(machine, log, display_names(log, path)));
 }
 
+std::vector<std::string> collect_source_files(const TranslationLog& log) {
+  std::vector<std::string> out;
+  for (const TranslationLog::File& file : log.files) {
+    if (!file.key.empty()) out.push_back(file.key);
+  }
+  return out;
+}
+
 Project build_project(Machine& machine, const TranslationLog& log, std::string_view path,
                       const ProjectOptions& options) {
   const Impl& impl = engine_impl(machine);
@@ -258,6 +266,7 @@ Project build_project(Machine& machine, const TranslationLog& log, std::string_v
   const std::vector<PredKey> interpreted = opaque_preds(log);
   Project project;
   project.ok = true;
+  project.source_files = collect_source_files(log);
   for (std::size_t index = 0; index < plan.units.size(); ++index) {
     const UnitPlan& unit = plan.units[index];
     const std::string space = program_unit(index);
@@ -284,6 +293,7 @@ Project build_library(Machine& machine, const TranslationLog& log, std::string_v
   const EmitResult emitted = emit_module(machine, *module, "library(" + name + ")", opaque_preds(log), false);
   Project project;
   project.ok = true;
+  project.source_files = collect_source_files(log);
   project.files.push_back(ProjectFile{name + ".cpp", emitted.source});
   return project;
 }

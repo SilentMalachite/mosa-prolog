@@ -398,7 +398,8 @@ std::string source_text(const Impl& machine, std::uint32_t module, std::string_v
 std::string header_text(const Impl& machine, std::uint32_t module, std::string_view unit_name, const UnitText& text,
                         std::string_view space_name) {
   const std::string space = unit_space(machine, module, space_name);
-  std::string out = "#pragma once\n\n" + banner(machine, module, unit_name) + "\n#include \"mosa/runtime.hpp\"\n\n";
+  // mosac emit の上書き保護が 1 行目の生成マーカー（// mosac ）で判別できるよう、バナーを先頭行に置く（BUG-14B）。
+  std::string out = banner(machine, module, unit_name) + "\n#pragma once\n\n#include \"mosa/runtime.hpp\"\n\n";
   out += "namespace " + space + " {\n\n// 埋め込む原文を受け取り、rt::install_unit に渡す単位を返す。\n";
   out += "[[nodiscard]] mosa::rt::NativeUnit unit(std::string_view source);\n" + text.forward;
   return out + "\n}  // namespace " + space + "\n";
