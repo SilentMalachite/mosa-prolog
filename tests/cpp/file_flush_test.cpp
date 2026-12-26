@@ -2,16 +2,20 @@
 // mosa（run_session）、埋め込み（Machine）、halt の各経路で確かめる。閉じた流れと読み込みの流れは書き戻さない。
 
 #include "harness.hpp"
+#include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/repl.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -635,6 +639,97 @@ void check_failed_write_open_keeps_readers() {
                    "p201: readers keep open source and read external append after failed write open");
 }
 
+// BUG-13B（P1-03）。A の先読み中に外部が A を改名し B を A へ差し替えても、同一ハンドルで切り詰めるため
+// B の開いている read ストリームの未読データが 0 バイトへ消失しない。
+void check_write_open_no_toctou_swap() {
+  const auto path_a = tmp_path("bug13_p103_a.bin");
+  const auto path_b = tmp_path("bug13_p103_b.bin");
+  const auto path_old = tmp_path("bug13_p103_old.bin");
+  const std::string big_a(32 * 1024 * 1024, 'A');
+  const std::string data_b(30000, 'Z');
+  for (int round = 0; round < 3; ++round) {
+    put_file(path_a, big_a);
+    put_file(path_b, data_b);
+    fresh(path_old);
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path_a + "', read, _, [type(binary), alias(p103_ra)]), "
+                                       "open('" + path_b + "', read, _, [type(binary), alias(p103_rb)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "p103: open A and B");
+    std::atomic<bool> start{false};
+    std::thread swapper([&] {
+      while (!start.load(std::memory_order_acquire)) {}
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::error_code ec;
+      std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
+      if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
+    });
+    start.store(true, std::memory_order_release);
+    const auto wrote = machine->query("open('" + path_a + "', write, W, [type(binary)]), close(W).");
+    swapper.join();
+    mosa_test::check(wrote.kind == mosa::StopKind::Success, "p103: write open A succeeds");
+    const auto read_b = machine->query("get_byte(p103_rb, B), B =:= 90, close(p103_ra), close(p103_rb).");
+    mosa_test::check(read_b.kind == mosa::StopKind::Success,
+                     "p103: B reader keeps unread bytes despite concurrent swap (round " + std::to_string(round) + ")");
+  }
+  fresh(path_a);
+  fresh(path_b);
+  fresh(path_old);
+}
+
+// BUG-13B（P2-02）。テキスト read（BOM 判定で先頭 3 バイト保持）に対し write の open が heap_limit で失敗しても、
+// 既存ストリームの bytes に一時先読みメモリ容量（1 MiB 超）が残存しない。
+void check_failed_write_open_no_capacity_leak() {
+  const auto path = tmp_path("bug13_p202_cap.txt");
+  put_file(path, "abc" + std::string(2 * 1024 * 1024, 'x'));
+  auto machine = mosa::Machine::create(131072);
+  const auto opened = machine->query("open('" + path + "', read, _, [alias(p202_r)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p202: open text reader");
+  bool threw = false;
+  try {
+    (void)machine->query("open('" + path + "', write, W), close(W).");
+  } catch (const mosa::ResourceLimit&) {
+    threw = true;
+  }
+  mosa_test::check(threw, "p202: write open hits heap_limit");
+  const auto& stream = mosa::engine_impl(*machine).streams[3];
+  mosa_test::check(stream.bytes == "abc", "p202: bom prefix preserved");
+  mosa_test::check(stream.bytes.capacity() <= 4096,
+                   "p202: reader buffer capacity must not leak, got " + std::to_string(stream.bytes.capacity()));
+  const auto read_next = machine->query("get_char(p202_r, A), get_char(p202_r, B), get_char(p202_r, C), "
+                                        "get_char(p202_r, D), [A,B,C,D] == [a,b,c,x], close(p202_r).");
+  mosa_test::check(read_next.kind == mosa::StopKind::Success, "p202: reader continues normally after failed open");
+  fresh(path);
+}
+
+// BUG-13B（P1-03 決定的検査）。WriteTargetHandle で A を開いた直後に A を改名し B を A へ差し替えても、
+// truncate_to_zero() は開いたハンドル（元 A）だけを切り詰め、差し替えた B を傷つけない。
+void check_handle_truncates_same_entity() {
+  const auto path_a = tmp_path("bug13_p103_det_a.bin");
+  const auto path_b = tmp_path("bug13_p103_det_b.bin");
+  const auto path_old = tmp_path("bug13_p103_det_old.bin");
+  put_file(path_a, std::string(4096, 'A'));
+  put_file(path_b, std::string(4096, 'Z'));
+  fresh(path_old);
+  auto read_b = mosa::ReadFileHandle::open(mosa::path_from_utf8(path_b));
+  auto target = mosa::WriteTargetHandle::open(mosa::path_from_utf8(path_a));
+  mosa_test::check(read_b.status == mosa::OpenReadStatus::Ok && target.has_value(), "p103 det: open handles");
+  std::error_code ec;
+  std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
+  if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
+  if (!ec && target) {
+    mosa_test::check(target->truncate_to_zero(), "p103 det: truncate original handle");
+    target->close();
+    mosa_test::check(holds(path_old, ""), "p103 det: original A is truncated to 0 bytes");
+    mosa_test::check(holds(path_a, std::string(4096, 'Z')), "p103 det: swapped B stays intact");
+    char byte = 0;
+    mosa_test::check(read_b.handle->read_at(0, std::span<char>{&byte, 1}) == 1 && byte == 'Z',
+                     "p103 det: B handle still reads Z");
+  }
+  fresh(path_a);
+  fresh(path_b);
+  fresh(path_old);
+}
+
 int main() {
   check_nul_path();
   check_external_append();
@@ -661,5 +756,8 @@ int main() {
   check_append_seek_writes_at_end();
   check_write_open_tracks_file_identity();
   check_failed_write_open_keeps_readers();
+  check_write_open_no_toctou_swap();
+  check_failed_write_open_no_capacity_leak();
+  check_handle_truncates_same_entity();
   return mosa_test::failures();
 }

@@ -25,3 +25,25 @@ file(REMOVE "${fifo}")
 if(NOT code EQUAL 0)
   message(FATAL_ERROR "stream_fifo failed (code=${code}): out=[${out}] err=[${err}]")
 endif()
+
+# BUG-13B (P1-03 後半)。FIFO の read open 完了前にパスを通常ファイルへ差し替えても、
+# fstat(fd) で FIFO と判定されるため後続の write open が FIFO を先読みして停止しない。
+set(fifo2 "${WORK}/p1_03_fifo")
+set(fifo_keep "${WORK}/p1_03_fifo_keep")
+set(reg "${WORK}/p1_03_reg")
+file(REMOVE "${fifo2}" "${fifo_keep}" "${reg}")
+file(WRITE "${reg}" "regular-data")
+
+execute_process(
+  COMMAND /bin/sh -c "fifo=\"$1\"; keep=\"$2\"; reg=\"$3\"; mosa=\"$4\"; mkfifo \"$fifo\" || exit 2; ln \"$fifo\" \"$keep\" || exit 3; \"$mosa\" -g \"open('$fifo', read, R, [type(binary)]), open('$fifo', write, W, [type(binary)]), close(W), close(R), halt.\" & pid=$!; sleep 0.1; mv \"$reg\" \"$fifo\" || exit 4; exec 3<>\"$keep\"; wait \"$pid\"; rc=$?; exec 3>&-; exit $rc"
+    -- "${fifo2}" "${fifo_keep}" "${reg}" "${MOSA}"
+  TIMEOUT 5
+  RESULT_VARIABLE code2
+  OUTPUT_VARIABLE out2
+  ERROR_VARIABLE err2)
+
+file(REMOVE "${fifo2}" "${fifo_keep}" "${reg}")
+
+if(NOT code2 EQUAL 0)
+  message(FATAL_ERROR "stream_fifo swap failed (code=${code2}): out=[${out2}] err=[${err2}]")
+endif()

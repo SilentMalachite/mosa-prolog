@@ -303,21 +303,16 @@ bool refuse_file(Impl& machine, const Goal& goal, Cell source) {
   return true;
 }
 
-// 読みは読み取り口を開くだけで、中身は読む述語が pull_stream で必要な分だけ足す。開けない理由の出し方は
-// 全体を読んでいたときと同じ（ディレクトリは permission_error、無ければ existence_error）。
+// 読みは OS ハンドルを開くだけで、中身は読む述語が pull_stream で必要な分だけ足す。
+// 開いたハンドル自身の fstat / GetFileInformationByHandle でディレクトリ判定と実体 ID 取得を行う（TOCTOU 防止）。
 bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made) {
-  std::error_code kind;
-  if (std::filesystem::is_directory(path, kind) && !kind) return refuse_file(machine, goal, source);
-  auto input = std::make_unique<std::ifstream>(path, std::ios::binary);
-  if (!*input) {
-    std::error_code code;
-    const bool there = std::filesystem::exists(path, code) && !code;
-    if (there) return refuse_file(machine, goal, source);
+  ReadFileHandle::Opened opened = ReadFileHandle::open(path);
+  if (opened.status == OpenReadStatus::Denied) return refuse_file(machine, goal, source);
+  if (opened.status == OpenReadStatus::Missing) {
     raise_formal(machine, formal_existence(machine, "source_sink", source), goal.name, goal.arity);
     return true;
   }
-  made.source = std::move(input);
-  made.file_id = regular_file_identity(path);
+  made.source = std::move(opened.handle);
   return false;
 }
 
@@ -325,87 +320,88 @@ bool same_open_reader(const Stream& stream, const FileIdentity& target) {
   if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Read || !stream.source) {
     return false;
   }
-  return stream.file_id.has_value() && *stream.file_id == target;
+  const auto& id = stream.source->identity();
+  return id.has_value() && *id == target;
 }
 
-struct ReaderSnapshot {
+struct StagedReader {
   std::size_t index = 0;
-  std::size_t bytes_size = 0;
-  std::size_t pulled = 0;
+  std::string extra;
+  std::size_t new_pulled = 0;
 };
 
-// write の open が途中で失敗したとき、先読みした未読バッファとファイル位置を元へ戻す RAII ガード。
-// すべての検査と create_empty が成功した後にだけ commit() で読み取り口を閉じる。
-struct ReaderDrainGuard {
-  Impl& machine;
-  std::vector<ReaderSnapshot> saved;
-  bool committed = false;
-
-  ~ReaderDrainGuard() {
-    if (committed) return;
-    for (const ReaderSnapshot& snap : saved) {
-      Stream& stream = machine.streams[snap.index];
-      stream.bytes.resize(snap.bytes_size);
-      if (stream.bytes.empty()) std::string{}.swap(stream.bytes);
-      stream.pulled = snap.pulled;
-      if (stream.source) {
-        stream.source->clear();
-        stream.source->seekg(static_cast<std::streamoff>(snap.pulled));
-        if (!stream.source->good()) stream.source->clear();
-      }
-    }
+// 既存ストリームの bytes へ直接書き込まず一時バッファへ先読みする。失敗で例外が飛んでも
+// 既存ストリームの bytes・capacity・読み取り口が一切変質しない（P2-01・P2-02）。
+void stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
+  out.new_pulled = stream.pulled;
+  while (true) {
+    const std::size_t total = heap_byte_budget(machine.heap.limit());
+    const std::size_t base = stream_bytes_used(machine);
+    const std::size_t room = std::numeric_limits<std::size_t>::max() - base;
+    const std::size_t used = base + std::min(room, staged_bytes);
+    if (used > total) throw ResourceLimit("heap_limit");
+    const std::size_t remaining = total - used;
+    const std::size_t have = stream.bytes.size() + out.extra.size();
+    const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, have), 8 * 1024 * 1024);
+    const std::size_t take = remaining >= want ? want : remaining + 1;
+    std::string chunk(take, '\0');
+    const std::size_t got = stream.source->read_at(out.new_pulled, chunk);
+    if (got == 0) return;
+    if (got > remaining) throw ResourceLimit("heap_limit");
+    out.new_pulled += got;
+    out.extra.append(chunk.data(), got);
+    staged_bytes += got;
   }
+}
 
-  void commit() {
-    committed = true;
-    for (const ReaderSnapshot& snap : saved) {
-      machine.streams[snap.index].source.reset();
-    }
+void stage_open_readers(const Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
+                        std::size_t& staged_bytes) {
+  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
+    const Stream& stream = machine.streams[index];
+    if (!same_open_reader(stream, target)) continue;
+    StagedReader item;
+    item.index = index;
+    stage_reader(machine, stream, staged_bytes, item);
+    staged.push_back(std::move(item));
   }
-};
+}
 
-// write で既存ファイルを切り詰める前に、同じ通常ファイルを遅延読込中の開いた read ストリームがあれば
-// 残りのバイトをメモリへ先読みする。失敗時は ReaderDrainGuard が全読み手を元の状態へ戻す。
-bool prepare_open_readers(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
-                          std::size_t heap_mark, ReaderDrainGuard& guard) {
-  std::error_code code;
-  if (std::filesystem::is_directory(path, code) && !code) {
+void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) {
+  for (StagedReader& item : staged) {
+    Stream& stream = machine.streams[item.index];
+    if (stream.bytes.empty()) stream.bytes = std::move(item.extra);
+    else stream.bytes.append(item.extra);
+    stream.pulled = item.new_pulled;
+    stream.source.reset();
+  }
+}
+
+// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・予算検査・0B 切り詰めを完結させ、TOCTOU を防ぐ（P1-03）。
+bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
+                       const OpenChoice& choice, std::size_t heap_mark) {
+  const bool want_bom = choice.data == Stream::Data::Text && choice.bom.value_or(false);
+  if (want_bom && stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
+  std::optional<WriteTargetHandle> target = WriteTargetHandle::open(path);
+  if (!target) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
-  // 切り詰め対象の通常ファイル以外（存在しないパス・FIFO・デバイス等）は先読みしない。
-  const std::optional<FileIdentity> target = regular_file_identity(path);
-  if (!target) return false;
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    const Stream& stream = machine.streams[index];
-    if (!same_open_reader(stream, *target)) continue;
-    guard.saved.push_back(ReaderSnapshot{index, stream.bytes.size(), stream.pulled});
+  std::vector<StagedReader> staged;
+  std::size_t staged_bytes = 0;
+  if (target->identity()) stage_open_readers(machine, *target->identity(), staged, staged_bytes);
+  const std::size_t budget = stream_byte_budget(machine);
+  if (want_bom && (staged_bytes > budget || budget - staged_bytes < 3)) throw ResourceLimit("heap_limit");
+  if (!target->truncate_to_zero()) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
   }
-  if (guard.saved.empty()) return false;
-  // 書き込み権限が無いファイルでは create_empty が失敗して切り詰めないため、読み手も触らず拒否する。
-  {
-    std::ofstream probe(path, std::ios::binary | std::ios::app);
-    if (!probe) {
-      machine.heap.truncate(heap_mark);
-      return refuse_file(machine, goal, source);
-    }
-  }
-  for (const ReaderSnapshot& snap : guard.saved) {
-    Stream& stream = machine.streams[snap.index];
-    while (pull_stream(machine, stream)) {}
-  }
+  target->close();
+  commit_staged_readers(machine, staged);
   return false;
 }
 
-bool fill_write(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made,
-                std::size_t heap_mark) {
-  if (made.mode == Stream::Mode::Write) {
-    if (!create_empty(path)) {
-      machine.heap.truncate(heap_mark);
-      return refuse_file(machine, goal, source);
-    }
-    return false;
-  }
+bool fill_append(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made,
+                 std::size_t heap_mark) {
   const FileLoadResult loaded = load_bytes(path, stream_byte_budget(machine));
   if (loaded.status == FileLoad::TooBig) throw ResourceLimit("heap_limit");
   if (loaded.status == FileLoad::Denied) {
@@ -438,8 +434,7 @@ void pull_bom_bytes(const Impl& machine, Stream& made) {
     const std::size_t need = 3 - made.bytes.size();
     const std::size_t take = remaining >= need ? need : remaining + 1;
     std::array<char, 3> chunk{};
-    made.source->read(chunk.data(), static_cast<std::streamsize>(take));
-    const auto got = static_cast<std::size_t>(made.source->gcount());
+    const std::size_t got = made.source->read_at(made.pulled, std::span<char>{chunk.data(), take});
     if (got == 0) return;
     made.pulled += got;
     made.bytes.append(chunk.data(), got);
@@ -490,20 +485,14 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   }
   if (take_alias(machine, goal, choice)) return;
   // 既存ファイルを切り詰める（または新規作成する）前に '$stream'(N) の 2 語を先行確保する。
-  // 上限到達時は create_empty より前に ResourceLimit で止まり、既存ファイルを 0 バイトに破壊しない。
+  // 上限到達時は切り詰めより前に ResourceLimit で止まり、既存ファイルを 0 バイトに破壊しない。
   const std::size_t heap_mark = machine.heap.size();
   const Cell term = make_stream_term(machine, machine.streams.size());
-  ReaderDrainGuard guard{machine, {}, false};
-  if (choice.mode == Stream::Mode::Write && prepare_open_readers(machine, goal, source, path, heap_mark, guard)) {
+  if (choice.mode == Stream::Mode::Write) {
+    if (open_write_target(machine, goal, source, path, choice, heap_mark)) return;
+  } else if (fill_append(machine, goal, source, path, made, heap_mark)) {
     return;
   }
-  // Write + bom(true) は既存ファイルを切り詰める前に 3 バイトの予算を確かめる。
-  if (choice.data == Stream::Data::Text && choice.mode == Stream::Mode::Write &&
-      choice.bom.value_or(false) && stream_byte_budget(machine) < 3) {
-    throw ResourceLimit("heap_limit");
-  }
-  if (fill_write(machine, goal, source, path, made, heap_mark)) return;
-  guard.commit();
   prepare_bom(machine, choice, made);
   commit_open(machine, goal, slot, term, choice, std::move(made));
 }
@@ -631,16 +620,7 @@ bool pull_stream(const Impl& machine, Stream& stream) {
   const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, stream.bytes.size()), 8 * 1024 * 1024);
   const std::size_t take = remaining >= want ? want : remaining + 1;
   std::string chunk(take, '\0');
-  if (!stream.source->good()) {
-    // 短く読めて終わりの印が立った後は、読んだ分だけの位置へ置き直さないと、外で足された分を読み直さない
-    // 実装がある。置く位置は bytes ではなく pulled（splice で bytes の長さが変わるため）。
-    // 置けない相手（パイプ）は印だけ下ろしてそのまま読む。
-    stream.source->clear();
-    stream.source->seekg(static_cast<std::streamoff>(stream.pulled));
-    if (!stream.source->good()) stream.source->clear();
-  }
-  stream.source->read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-  const auto got = static_cast<std::size_t>(stream.source->gcount());
+  const std::size_t got = stream.source->read_at(stream.pulled, chunk);
   if (got == 0) return false;
   stream.pulled += got;
   stream.bytes.append(chunk.data(), got);

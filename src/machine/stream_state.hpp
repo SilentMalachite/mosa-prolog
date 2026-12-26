@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -46,12 +45,10 @@ struct Stream {
   std::size_t on_disk = 0;
   // 位置を戻して保存済みの部分を書き換えたときと、同じ機械の別の流れが保存したときは末尾追記ではない。
   bool overwrite = false;
-  // 読みのファイルは開いた読み取り口から必要な分だけ bytes へ足す（全体レビュー推奨2）。pulled は読み取り口から
-  // 読んだ累計で、bytes を書き換える splice の後でもファイルの位置を失わない（Claude のレビューの L3）。
-  std::unique_ptr<std::ifstream> source;
+  // 読みのファイルは開いた OS ハンドルから必要な分だけ bytes へ足す（全体レビュー推奨2、P1-03）。
+  // ハンドル自身が通常ファイルの実体 ID を持ち、pulled は読み取り累計位置を保つ。
+  std::unique_ptr<ReadFileHandle> source;
   std::size_t pulled = 0;
-  // 読み取り用に開いた通常ファイルの実体識別子。rename やシンボリックリンク付け替え後も同一実体を追跡する。
-  std::optional<FileIdentity> file_id;
   // 別名の無い流れは nullopt。前は "" で表したので '' が別名の無い最初の流れを指した（レビュー 2026-11-20 の H-21）。
   // 引き当て（各ファイルの find_alias）は optional の == で比べるので、別名の無い流れには当たらない。
   std::optional<std::string> alias;
