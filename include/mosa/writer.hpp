@@ -83,6 +83,7 @@ using WriteReplace = WriteCut (*)(void* context, Cell term, std::string& out, Wr
 // 入り（#. も +. も 1 つの名前）、終止符にならない（レビュー L17）。読み直しは char_conversion なしで読む。
 [[nodiscard]] std::string full_stop_after(std::string_view text);
 
+// 複合項の組を覚えて辿るので、巡回する項や共有 DAG でも有限歩で止まる。
 [[nodiscard]] bool same_term(const Heap& left_heap, Cell left, std::span<const VarName> left_names,
                              const Heap& right_heap, Cell right, std::span<const VarName> right_names);
 

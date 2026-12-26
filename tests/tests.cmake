@@ -64,6 +64,12 @@ target_include_directories(writer_test PRIVATE tests/cpp src)
 target_link_libraries(writer_test PRIVATE mosa_lib)
 add_test(NAME writer COMMAND $<TARGET_FILE:writer_test>)
 
+add_executable(term_equal_test tests/cpp/term_equal_test.cpp)
+target_include_directories(term_equal_test PRIVATE tests/cpp)
+target_link_libraries(term_equal_test PRIVATE mosa_lib)
+add_test(NAME term_equal COMMAND $<TARGET_FILE:term_equal_test>)
+set_tests_properties(term_equal PROPERTIES TIMEOUT 30)
+
 # writer の出力を golden のファイルで固定する。--write-golden を付けて動かすとファイルを書き直す。
 add_executable(writer_golden_test tests/cpp/writer_golden_test.cpp)
 target_include_directories(writer_golden_test PRIVATE tests/cpp)
