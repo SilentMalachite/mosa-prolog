@@ -51,6 +51,8 @@ struct Stream {
   std::size_t pulled = 0;
   // write モードで開いた通常ファイルの出力ハンドル（P1-04）。保存処理まで同一実体を保持する。
   std::optional<WriteTargetHandle> sink;
+  // 通常ファイルを開いた時点の実体 ID（P1-08）。write と append の混在時もパス文字列で誤認しない。
+  std::optional<FileIdentity> file_id;
   // 別名の無い流れは nullopt。前は "" で表したので '' が別名の無い最初の流れを指した（レビュー 2026-11-20 の H-21）。
   // 引き当て（各ファイルの find_alias）は optional の == で比べるので、別名の無い流れには当たらない。
   std::optional<std::string> alias;

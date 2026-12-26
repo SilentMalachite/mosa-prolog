@@ -20,7 +20,11 @@ struct FileIdentity {
   bool operator==(const FileIdentity&) const = default;
 };
 
-enum class OpenReadStatus { Ok, Missing, Denied };
+enum class OpenReadStatus { Ok, Missing, Denied, Error };
+
+enum class OpenWriteStatus { Ok, Denied, Error };
+
+enum class IdentityProbeStatus { Regular, NonRegular, Directory, Error };
 
 enum class ReadStatus { Ok, Eof, Error };
 
@@ -62,6 +66,8 @@ class ReadFileHandle {
 // 書き込み用に切り詰めずに開いた OS ファイルハンドル。切り詰めから保存まで同一の実体に対して操作する。
 class WriteTargetHandle {
  public:
+  struct Opened;
+
   WriteTargetHandle() noexcept = default;
   ~WriteTargetHandle();
   WriteTargetHandle(const WriteTargetHandle&) = delete;
@@ -69,7 +75,7 @@ class WriteTargetHandle {
   WriteTargetHandle(WriteTargetHandle&& other) noexcept;
   WriteTargetHandle& operator=(WriteTargetHandle&& other) noexcept;
 
-  [[nodiscard]] static std::optional<WriteTargetHandle> open(const std::filesystem::path& path);
+  [[nodiscard]] static Opened open(const std::filesystem::path& path);
   [[nodiscard]] const std::optional<FileIdentity>& identity() const noexcept { return identity_; }
   // 通常ファイルだけを 0 バイトへ切り詰める。非通常ファイル（FIFO 等）は切り詰めずに成功を返す。
   [[nodiscard]] bool truncate_to_zero();
@@ -86,5 +92,17 @@ class WriteTargetHandle {
   bool open_ = false;
   std::optional<FileIdentity> identity_;
 };
+
+struct WriteTargetHandle::Opened {
+  OpenWriteStatus status = OpenWriteStatus::Denied;
+  std::optional<WriteTargetHandle> handle;
+};
+
+// 削除後に再作成した append ファイルの実体識別子を非ブロッキングで取得する。通常ファイル以外や失敗時は nullopt。
+[[nodiscard]] std::optional<FileIdentity> probe_regular_identity(const std::filesystem::path& path);
+
+// テストで fstat / GetFileInformationByHandle の失敗（P1-09）を再現するためのフック。既定は nullptr。
+using IdentityProbeHook = std::optional<IdentityProbeStatus> (*)();
+IdentityProbeHook set_identity_probe_hook(IdentityProbeHook hook) noexcept;
 
 }  // namespace mosa

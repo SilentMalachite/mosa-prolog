@@ -3,7 +3,7 @@
 // open(+source_sink, +io_mode, -stream, +stream_options)
 //   instantiation_error, uninstantiation_error, type_error(atom), type_error(list),
 //   domain_error(source_sink), domain_error(io_mode), domain_error(stream_option),
-//   existence_error(source_sink), permission_error(open, source_sink)
+//   existence_error(source_sink), permission_error(open, source_sink), system_error
 // open_string(+source, -stream)
 //   source はアトムかコードのリスト。文字のリストは受けない。
 //   instantiation_error, type_error(atom), type_error(list), type_error(integer),
@@ -12,7 +12,7 @@
 // 追記は位置と保存の仕組みが元の中身を要するので、通常ファイルだけをヒープ上限のバイト予算の中で読む。
 // '$stream'(N) の N が Big なら、流れの数を越える int64 と同じく existence_error(stream)（stream_number）。
 // テスト: tests/pl/streams.pl, tests/pl/japanese.pl, tests/pl/bigint.pl, tests/cpp/stream_test.cpp,
-//   tests/cpp/stream_read_test.cpp
+//   tests/cpp/stream_read_test.cpp, tests/cpp/file_flush_test.cpp, tests/cpp/stream_open_safety_test.cpp
 
 #include "stream_internal.hpp"
 #include "mosa/console.hpp"
@@ -20,9 +20,7 @@
 
 #include <array>
 #include <filesystem>
-#include <fstream>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -81,12 +79,15 @@ struct OptionScan {
   WalkedList walked;
 };
 
-enum class FileLoad { Ok, Missing, Denied, TooBig };
-
-struct FileLoadResult {
-  FileLoad status = FileLoad::Missing;
-  std::string bytes;
-};
+// push_back 前の事前確保で毎回 size + 1 へ縮退すると O(N^2) になるため、容量不足時だけ幾何級数的に拡張する（P2-03）。
+template <typename T>
+void ensure_one_more(std::vector<T>& vec) {
+  if (vec.size() < vec.capacity()) return;
+  const std::size_t cap = vec.capacity();
+  const std::size_t max_size = vec.max_size();
+  const std::size_t grown = cap == 0 ? std::size_t{8} : (cap > max_size / 2 ? max_size : cap * 2);
+  vec.reserve(std::max(grown, vec.size() + 1));
+}
 
 // 今のヒープ（バイト換算）と開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
 std::size_t stream_bytes_used(const Impl& machine) {
@@ -108,52 +109,23 @@ std::size_t stream_byte_budget(const Impl& machine) {
   return used >= total ? 0 : total - used;
 }
 
-// 追記が元の中身を読むときだけの全体読み。通常ファイルでないもの（装置や名前付きパイプ）は終わりが無い
-// ことがあるので、ディレクトリと同じく permission_error 側へ倒す。予算を超える大きさは TooBig。
-FileLoadResult load_bytes(const std::filesystem::path& path, std::size_t byte_limit) {
-  FileLoadResult result;
-  // macOS と Linux の ifstream はディレクトリも開け、読むと空になる。ディレクトリは開けないソースとして
-  // permission_error にする（8.11.5.3 f、レビュー L5）。書き込みの create_empty は前からそうなる。
-  std::error_code kind;
-  if (std::filesystem::is_directory(path, kind) && !kind) {
-    result.status = FileLoad::Denied;
-    return result;
+// append モードの既存通常ファイルを同一ハンドルからヒープ予算内で読み切る（P1-08・P1-09）。
+bool read_all_handle(const Impl& machine, const ReadFileHandle& handle, std::string& bytes) {
+  const std::size_t budget = stream_byte_budget(machine);
+  std::size_t offset = 0;
+  while (true) {
+    if (bytes.size() > budget) throw ResourceLimit("heap_limit");
+    const std::size_t remaining = budget - bytes.size();
+    const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, bytes.size()), 8 * 1024 * 1024);
+    const std::size_t take = remaining >= want ? want : remaining + 1;
+    std::string chunk(take, '\0');
+    const ReadResult got = handle.read_at(offset, chunk);
+    if (got.status == ReadStatus::Error) return false;
+    if (got.status == ReadStatus::Eof || got.bytes == 0) return true;
+    if (got.bytes > remaining) throw ResourceLimit("heap_limit");
+    offset += got.bytes;
+    bytes.append(chunk.data(), got.bytes);
   }
-  std::error_code there_code;
-  const bool there = std::filesystem::exists(path, there_code) && !there_code;
-  if (there) {
-    std::error_code regular_code;
-    if (!std::filesystem::is_regular_file(path, regular_code) || regular_code) {
-      result.status = FileLoad::Denied;
-      return result;
-    }
-    std::error_code size_code;
-    const auto size = std::filesystem::file_size(path, size_code);
-    if (!size_code && size > byte_limit) {
-      result.status = FileLoad::TooBig;
-      return result;
-    }
-  }
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    result.status = there ? FileLoad::Denied : FileLoad::Missing;
-    return result;
-  }
-  std::ostringstream buffer;
-  buffer << input.rdbuf();
-  result.bytes = buffer.str();
-  if (result.bytes.size() > byte_limit) {
-    result.status = FileLoad::TooBig;
-    result.bytes.clear();
-    return result;
-  }
-  result.status = FileLoad::Ok;
-  return result;
-}
-
-bool create_empty(const std::filesystem::path& path) {
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  return static_cast<bool>(output);
 }
 
 Stream standard_stream(Stream::Mode mode, std::string alias) {
@@ -316,7 +288,7 @@ bool refuse_file(Impl& machine, const Goal& goal, Cell source) {
 }
 
 // 読みは OS ハンドルを開くだけで、中身は読む述語が pull_stream で必要な分だけ足す。
-// 開いたハンドル自身の fstat / GetFileInformationByHandle でディレクトリ判定と実体 ID 取得を行う（TOCTOU 防止）。
+// 開いたハンドル自身の fstat / GetFileInformationByHandle でディレクトリ・実体 ID・識別失敗を判定する（P1-03・P1-09）。
 bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made) {
   ReadFileHandle::Opened opened = ReadFileHandle::open(path);
   if (opened.status == OpenReadStatus::Denied) return refuse_file(machine, goal, source);
@@ -324,6 +296,11 @@ bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesyst
     raise_formal(machine, formal_existence(machine, "source_sink", source), goal.name, goal.arity);
     return true;
   }
+  if (opened.status == OpenReadStatus::Error || !opened.handle) {
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
+  made.file_id = opened.handle->identity();
   made.source = std::move(opened.handle);
   return false;
 }
@@ -392,21 +369,27 @@ void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noe
 
 void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made);
 
-// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・全メモリ予約・0B 切り詰めを完結させる（P1-03〜P1-06）。
+// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・全メモリ予約・0B 切り詰めを完結させる（P1-03〜P1-09）。
 // 切り詰め後はメモリ確保を一切行わずに sink 保持・先読み反映・ストリーム登録を完了する。
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
                        const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
   static_assert(std::is_nothrow_move_constructible_v<Stream>);
   const bool want_bom = choice.data == Stream::Data::Text && choice.bom.value_or(false);
   if (want_bom && stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
-  std::optional<WriteTargetHandle> target = WriteTargetHandle::open(path);
-  if (!target) {
+  WriteTargetHandle::Opened opened = WriteTargetHandle::open(path);
+  if (opened.status == OpenWriteStatus::Error) {
+    machine.heap.truncate(heap_mark);
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
+  if (opened.status != OpenWriteStatus::Ok || !opened.handle) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
+  WriteTargetHandle& target = *opened.handle;
   std::vector<StagedReader> staged;
   std::size_t staged_bytes = 0;
-  if (target->identity() && !stage_open_readers(machine, *target->identity(), staged, staged_bytes)) {
+  if (target.identity() && !stage_open_readers(machine, *target.identity(), staged, staged_bytes)) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
@@ -415,34 +398,65 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   if (want_bom && (staged_bytes > budget || budget - staged_bytes < 3)) throw ResourceLimit("heap_limit");
   // 切り詰め後のメモリ確保（std::bad_alloc）で元ファイルが 0B のまま残らないよう、BOM とベクタ枠を先に確保する。
   prepare_bom(machine, choice, made);
-  machine.streams.reserve(machine.streams.size() + 1);
-  machine.trail.slots.reserve(machine.trail.slots.size() + 1);
-  if (!target->truncate_to_zero()) {
+  ensure_one_more(machine.streams);
+  ensure_one_more(machine.trail.slots);
+  if (!target.truncate_to_zero()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
-  if (target->identity()) made.sink.emplace(std::move(*target));
-  else target->close();
+  made.file_id = target.identity();
+  if (target.identity()) made.sink.emplace(std::move(target));
+  else target.close();
   commit_staged_readers(machine, staged);
   return false;
 }
 
 bool fill_append(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made,
                  std::size_t heap_mark) {
-  const FileLoadResult loaded = load_bytes(path, stream_byte_budget(machine));
-  if (loaded.status == FileLoad::TooBig) throw ResourceLimit("heap_limit");
-  if (loaded.status == FileLoad::Denied) {
+  // 既存の FIFO や装置で ReadFileHandle::open がブロックしないよう、非通常ファイルは先に拒否する。
+  std::error_code status_code;
+  const auto status = std::filesystem::status(path, status_code);
+  if (!status_code && std::filesystem::exists(status) && !std::filesystem::is_regular_file(status)) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
-  // 読んだ中身はファイルと同じなので、保存はその続きから書く。
-  if (loaded.status == FileLoad::Ok) {
-    made.bytes = loaded.bytes;
+  ReadFileHandle::Opened opened = ReadFileHandle::open(path);
+  if (opened.status == OpenReadStatus::Denied) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
+  }
+  if (opened.status == OpenReadStatus::Error) {
+    machine.heap.truncate(heap_mark);
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
+  if (opened.status == OpenReadStatus::Ok) {
+    if (!opened.handle->identity()) {
+      machine.heap.truncate(heap_mark);
+      return refuse_file(machine, goal, source);
+    }
+    if (!read_all_handle(machine, *opened.handle, made.bytes)) {
+      machine.heap.truncate(heap_mark);
+      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+      return true;
+    }
+    made.file_id = *opened.handle->identity();
     made.on_disk = made.bytes.size();
-  } else if (!create_empty(path)) {
+    seek_stream_end(made);
+    return false;
+  }
+  WriteTargetHandle::Opened created = WriteTargetHandle::open(path);
+  if (created.status == OpenWriteStatus::Error) {
+    machine.heap.truncate(heap_mark);
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
+  if (created.status != OpenWriteStatus::Ok || !created.handle || !created.handle->identity()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
+  made.file_id = *created.handle->identity();
+  created.handle->close();
   seek_stream_end(made);
   return false;
 }
@@ -507,8 +521,8 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
     prepare_bom(machine, choice, made);
     const Cell term = make_stream_term(machine, machine.streams.size());
-    machine.streams.reserve(machine.streams.size() + 1);
-    machine.trail.slots.reserve(machine.trail.slots.size() + 1);
+    ensure_one_more(machine.streams);
+    ensure_one_more(machine.trail.slots);
     commit_open(machine, goal, slot, term, choice, std::move(made));
     return;
   }
@@ -520,8 +534,8 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   if (choice.mode == Stream::Mode::Write) {
     if (open_write_target(machine, goal, source, path, choice, made, heap_mark)) return;
   } else {
-    machine.streams.reserve(machine.streams.size() + 1);
-    machine.trail.slots.reserve(machine.trail.slots.size() + 1);
+    ensure_one_more(machine.streams);
+    ensure_one_more(machine.trail.slots);
     if (fill_append(machine, goal, source, path, made, heap_mark)) return;
     prepare_bom(machine, choice, made);
   }
@@ -595,8 +609,8 @@ void run_open_string(Impl& machine, const Goal& goal) {
   made.reposition = true;
   made.bytes = std::move(bytes);
   const Cell term = make_stream_term(machine, machine.streams.size());
-  machine.streams.reserve(machine.streams.size() + 1);
-  machine.trail.slots.reserve(machine.trail.slots.size() + 1);
+  ensure_one_more(machine.streams);
+  ensure_one_more(machine.trail.slots);
   commit_open(machine, goal, goal.arg(machine, 1), term, OpenChoice{}, std::move(made));
 }
 

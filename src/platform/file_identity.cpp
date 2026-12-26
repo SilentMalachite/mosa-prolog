@@ -1,7 +1,7 @@
 // ハンドル単位のファイル実体識別・読み取り・切り詰め・書き戻し。OS ごとの分岐は src/platform/ だけに置く。
 #include "mosa/file_identity.hpp"
 
-#include <algorithm>
+#include <atomic>
 #include <system_error>
 #include <utility>
 
@@ -21,6 +21,20 @@ namespace mosa {
 
 namespace {
 
+struct ProbeResult {
+  IdentityProbeStatus status = IdentityProbeStatus::Error;
+  FileIdentity identity{};
+};
+
+std::atomic<IdentityProbeHook> g_probe_hook{nullptr};
+
+std::optional<ProbeResult> run_probe_hook() noexcept {
+  const IdentityProbeHook hook = g_probe_hook.load(std::memory_order_acquire);
+  if (hook == nullptr) return std::nullopt;
+  if (const auto forced = hook()) return ProbeResult{*forced, {}};
+  return std::nullopt;
+}
+
 #if defined(_WIN32)
 
 constexpr DWORD kWinShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -28,32 +42,41 @@ constexpr DWORD kWinShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELE
 HANDLE to_handle(std::uintptr_t raw) noexcept { return std::bit_cast<HANDLE>(raw); }
 std::uintptr_t from_handle(HANDLE handle) noexcept { return std::bit_cast<std::uintptr_t>(handle); }
 
+// windows.h の min/max マクロ展開を避けつつ std::size_t を DWORD 上限へ丸める（P1-07）。
+DWORD clamp_dword(std::size_t count) noexcept {
+  constexpr std::size_t limit = static_cast<std::size_t>((std::numeric_limits<DWORD>::max)());
+  return static_cast<DWORD>(count < limit ? count : limit);
+}
+
 void close_raw(std::uintptr_t raw, bool& open) noexcept {
   if (!open) return;
   open = false;
   CloseHandle(to_handle(raw));
 }
 
-// 開いた HANDLE 自身から通常ファイルの実体識別子を取る（パス名の再参照を行わず TOCTOU を防ぐ）。
-std::optional<FileIdentity> regular_identity_handle(HANDLE handle, bool& is_dir) {
-  if (GetFileType(handle) != FILE_TYPE_DISK) return std::nullopt;
+// 開いた HANDLE 自身から通常・非通常・ディレクトリ・失敗の 4 状態を区別する（P1-03・P1-09）。
+ProbeResult probe_handle(HANDLE handle) {
+  if (const auto forced = run_probe_hook()) return *forced;
+  SetLastError(NO_ERROR);
+  const DWORD type = GetFileType(handle);
+  if (type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR) return {IdentityProbeStatus::Error, {}};
+  if (type != FILE_TYPE_DISK) return {IdentityProbeStatus::NonRegular, {}};
   BY_HANDLE_FILE_INFORMATION info{};
-  if (!GetFileInformationByHandle(handle, &info)) return std::nullopt;
-  is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-  if (is_dir) return std::nullopt;
+  if (!GetFileInformationByHandle(handle, &info)) return {IdentityProbeStatus::Error, {}};
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return {IdentityProbeStatus::Directory, {}};
   FILE_ID_INFO id_info{};
   if (GetFileInformationByHandleEx(handle, FileIdInfo, &id_info, sizeof(id_info))) {
     FileIdentity out;
     out.volume = static_cast<std::uint64_t>(id_info.VolumeSerialNumber);
     std::memcpy(&out.id_low, id_info.FileId.Identifier, sizeof(out.id_low));
     std::memcpy(&out.id_high, id_info.FileId.Identifier + sizeof(out.id_low), sizeof(out.id_high));
-    return out;
+    return {IdentityProbeStatus::Regular, out};
   }
   FileIdentity out;
   out.volume = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
   out.id_low = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
                static_cast<std::uint64_t>(info.nFileIndexLow);
-  return out;
+  return {IdentityProbeStatus::Regular, out};
 }
 
 bool write_at_handle(HANDLE handle, std::size_t offset, std::string_view data) {
@@ -62,9 +85,7 @@ bool write_at_handle(HANDLE handle, std::size_t offset, std::string_view data) {
   if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return false;
   std::size_t written = 0;
   while (written < data.size()) {
-    // windows.h の min/max マクロ展開を避けるため関数名を括弧で囲む（P1-07）。
-    const DWORD chunk = static_cast<DWORD>(
-        (std::min)<std::size_t>(data.size() - written, (std::numeric_limits<DWORD>::max)()));
+    const DWORD chunk = clamp_dword(data.size() - written);
     DWORD put = 0;
     if (!WriteFile(handle, data.data() + written, chunk, &put, nullptr) || put == 0) return false;
     written += static_cast<std::size_t>(put);
@@ -85,9 +106,8 @@ HANDLE open_matching_handle(const std::filesystem::path& path, const FileIdentit
   const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
-  bool is_dir = false;
-  const std::optional<FileIdentity> current = regular_identity_handle(handle, is_dir);
-  if (is_dir || !current || *current != expected) {
+  const ProbeResult probed = probe_handle(handle);
+  if (probed.status != IdentityProbeStatus::Regular || probed.identity != expected) {
     CloseHandle(handle);
     return INVALID_HANDLE_VALUE;
   }
@@ -104,16 +124,17 @@ void close_raw(std::uintptr_t raw, bool& open) noexcept {
   ::close(to_fd(raw));
 }
 
-// 開いた fd 自身から fstat で通常ファイルの実体識別子を取る（パス差し替えによる TOCTOU を防ぐ）。
-std::optional<FileIdentity> regular_identity_fd(int fd, bool& is_dir) {
+// 開いた fd 自身から fstat で通常・非通常・ディレクトリ・失敗の 4 状態を区別する（P1-03・P1-09）。
+ProbeResult probe_fd(int fd) {
+  if (const auto forced = run_probe_hook()) return *forced;
   struct stat st{};
-  if (::fstat(fd, &st) != 0) return std::nullopt;
-  is_dir = S_ISDIR(st.st_mode);
-  if (!S_ISREG(st.st_mode)) return std::nullopt;
+  if (::fstat(fd, &st) != 0) return {IdentityProbeStatus::Error, {}};
+  if (S_ISDIR(st.st_mode)) return {IdentityProbeStatus::Directory, {}};
+  if (!S_ISREG(st.st_mode)) return {IdentityProbeStatus::NonRegular, {}};
   FileIdentity out;
   out.volume = static_cast<std::uint64_t>(st.st_dev);
   out.id_low = static_cast<std::uint64_t>(st.st_ino);
-  return out;
+  return {IdentityProbeStatus::Regular, out};
 }
 
 bool pwrite_all_fd(int fd, std::size_t offset, std::string_view data) {
@@ -159,6 +180,10 @@ WriteTargetHandle& WriteTargetHandle::operator=(WriteTargetHandle&& other) noexc
 
 void WriteTargetHandle::close() noexcept { close_raw(raw_, open_); }
 
+IdentityProbeHook set_identity_probe_hook(IdentityProbeHook hook) noexcept {
+  return g_probe_hook.exchange(hook, std::memory_order_acq_rel);
+}
+
 #if defined(_WIN32)
 
 ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
@@ -169,12 +194,17 @@ ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
     const bool missing = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
     return {missing ? OpenReadStatus::Missing : OpenReadStatus::Denied, nullptr};
   }
-  bool is_dir = false;
-  const std::optional<FileIdentity> id = regular_identity_handle(handle, is_dir);
-  if (is_dir) {
+  const ProbeResult probed = probe_handle(handle);
+  if (probed.status == IdentityProbeStatus::Directory) {
     CloseHandle(handle);
     return {OpenReadStatus::Denied, nullptr};
   }
+  if (probed.status == IdentityProbeStatus::Error) {
+    CloseHandle(handle);
+    return {OpenReadStatus::Error, nullptr};
+  }
+  const std::optional<FileIdentity> id =
+      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
   return {OpenReadStatus::Ok, std::make_unique<ReadFileHandle>(PrivateTag{}, from_handle(handle), id)};
 }
 
@@ -183,8 +213,7 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
   if (buffer.empty()) return {ReadStatus::Ok, 0};
   const HANDLE handle = to_handle(raw_);
   if (!identity_) {
-    const DWORD want = static_cast<DWORD>(
-        (std::min)<std::size_t>(buffer.size(), (std::numeric_limits<DWORD>::max)()));
+    const DWORD want = clamp_dword(buffer.size());
     DWORD got = 0;
     if (!ReadFile(handle, buffer.data(), want, &got, nullptr)) {
       const DWORD err = GetLastError();
@@ -198,8 +227,7 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
   if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return {ReadStatus::Error, 0};
   std::size_t total = 0;
   while (total < buffer.size()) {
-    const DWORD want = static_cast<DWORD>(
-        (std::min)<std::size_t>(buffer.size() - total, (std::numeric_limits<DWORD>::max)()));
+    const DWORD want = clamp_dword(buffer.size() - total);
     DWORD got = 0;
     if (!ReadFile(handle, buffer.data() + total, want, &got, nullptr)) {
       if (GetLastError() == ERROR_HANDLE_EOF) break;
@@ -211,19 +239,24 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
   return total == 0 ? ReadResult{ReadStatus::Eof, 0} : ReadResult{ReadStatus::Ok, total};
 }
 
-std::optional<WriteTargetHandle> WriteTargetHandle::open(const std::filesystem::path& path) {
+WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
   // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。先読み完了後に truncate_to_zero() で同一ハンドルを切り詰める。
   // GetFileInformationByHandle / FileIdInfo 取得のため FILE_READ_ATTRIBUTES を併用する。
   const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
                                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
-  bool is_dir = false;
-  const std::optional<FileIdentity> id = regular_identity_handle(handle, is_dir);
-  if (is_dir) {
+  if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
+  const ProbeResult probed = probe_handle(handle);
+  if (probed.status == IdentityProbeStatus::Directory) {
     CloseHandle(handle);
-    return std::nullopt;
+    return {OpenWriteStatus::Denied, std::nullopt};
   }
-  return WriteTargetHandle{from_handle(handle), id};
+  if (probed.status == IdentityProbeStatus::Error) {
+    CloseHandle(handle);
+    return {OpenWriteStatus::Error, std::nullopt};
+  }
+  const std::optional<FileIdentity> id =
+      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
+  return {OpenWriteStatus::Ok, WriteTargetHandle{from_handle(handle), id}};
 }
 
 bool WriteTargetHandle::truncate_to_zero() {
@@ -260,6 +293,16 @@ bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::strin
   return ok;
 }
 
+std::optional<FileIdentity> probe_regular_identity(const std::filesystem::path& path) {
+  const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
+  const ProbeResult probed = probe_handle(handle);
+  CloseHandle(handle);
+  if (probed.status != IdentityProbeStatus::Regular) return std::nullopt;
+  return probed.identity;
+}
+
 #else
 
 ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
@@ -271,12 +314,17 @@ ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
     const bool missing = errno == ENOENT || errno == ENOTDIR;
     return {missing ? OpenReadStatus::Missing : OpenReadStatus::Denied, nullptr};
   }
-  bool is_dir = false;
-  const std::optional<FileIdentity> id = regular_identity_fd(fd, is_dir);
-  if (is_dir) {
+  const ProbeResult probed = probe_fd(fd);
+  if (probed.status == IdentityProbeStatus::Directory) {
     ::close(fd);
     return {OpenReadStatus::Denied, nullptr};
   }
+  if (probed.status == IdentityProbeStatus::Error) {
+    ::close(fd);
+    return {OpenReadStatus::Error, nullptr};
+  }
+  const std::optional<FileIdentity> id =
+      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
   return {OpenReadStatus::Ok, std::make_unique<ReadFileHandle>(PrivateTag{}, static_cast<std::uintptr_t>(fd), id)};
 }
 
@@ -306,20 +354,25 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
   return total == 0 ? ReadResult{ReadStatus::Eof, 0} : ReadResult{ReadStatus::Ok, total};
 }
 
-std::optional<WriteTargetHandle> WriteTargetHandle::open(const std::filesystem::path& path) {
+WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
   int fd = -1;
   // O_TRUNC を付けずに開き、同一 fd の fstat・先読み後に ftruncate(fd, 0) で切り詰める。
   do {
     fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
   } while (fd < 0 && errno == EINTR);
-  if (fd < 0) return std::nullopt;
-  bool is_dir = false;
-  const std::optional<FileIdentity> id = regular_identity_fd(fd, is_dir);
-  if (is_dir) {
+  if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
+  const ProbeResult probed = probe_fd(fd);
+  if (probed.status == IdentityProbeStatus::Directory) {
     ::close(fd);
-    return std::nullopt;
+    return {OpenWriteStatus::Denied, std::nullopt};
   }
-  return WriteTargetHandle{static_cast<std::uintptr_t>(fd), id};
+  if (probed.status == IdentityProbeStatus::Error) {
+    ::close(fd);
+    return {OpenWriteStatus::Error, std::nullopt};
+  }
+  const std::optional<FileIdentity> id =
+      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
+  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), id}};
 }
 
 bool WriteTargetHandle::truncate_to_zero() {
@@ -350,6 +403,18 @@ bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::strin
   if (!pwrite_all_fd(fd, on_disk, bytes.substr(on_disk))) return false;
   if (size > bytes.size()) return ftruncate_fd(fd, bytes.size());
   return true;
+}
+
+std::optional<FileIdentity> probe_regular_identity(const std::filesystem::path& path) {
+  int fd = -1;
+  do {
+    fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  if (fd < 0) return std::nullopt;
+  const ProbeResult probed = probe_fd(fd);
+  ::close(fd);
+  if (probed.status != IdentityProbeStatus::Regular) return std::nullopt;
+  return probed.identity;
 }
 
 #endif

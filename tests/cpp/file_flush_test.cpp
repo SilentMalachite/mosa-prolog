@@ -711,14 +711,16 @@ void check_handle_truncates_same_entity() {
   put_file(path_b, std::string(4096, 'Z'));
   fresh(path_old);
   auto read_b = mosa::ReadFileHandle::open(mosa::path_from_utf8(path_b));
-  auto target = mosa::WriteTargetHandle::open(mosa::path_from_utf8(path_a));
-  mosa_test::check(read_b.status == mosa::OpenReadStatus::Ok && target.has_value(), "p103 det: open handles");
+  auto opened = mosa::WriteTargetHandle::open(mosa::path_from_utf8(path_a));
+  mosa_test::check(read_b.status == mosa::OpenReadStatus::Ok && opened.status == mosa::OpenWriteStatus::Ok &&
+                       opened.handle.has_value(),
+                   "p103 det: open handles");
   std::error_code ec;
   std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
   if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
-  if (!ec && target) {
-    mosa_test::check(target->truncate_to_zero(), "p103 det: truncate original handle");
-    target->close();
+  if (!ec && opened.handle) {
+    mosa_test::check(opened.handle->truncate_to_zero(), "p103 det: truncate original handle");
+    opened.handle->close();
     mosa_test::check(holds(path_old, ""), "p103 det: original A is truncated to 0 bytes");
     mosa_test::check(holds(path_a, std::string(4096, 'Z')), "p103 det: swapped B stays intact");
     char byte = 0;

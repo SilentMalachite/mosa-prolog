@@ -101,7 +101,11 @@ bool save_file(Stream& stream) {
     std::error_code code;
     const bool missing = !std::filesystem::exists(path, code) && !code;
     const auto rest = std::string_view{stream.bytes}.substr(missing ? 0 : stream.on_disk);
-    return write_bytes(path, rest, std::ios::app);
+    if (!write_bytes(path, rest, std::ios::app)) return false;
+    if (missing) {
+      if (const auto refreshed = probe_regular_identity(path)) stream.file_id = *refreshed;
+    }
+    return true;
   }
   if (stream.sink) {
     if (stream.on_disk == 0) return stream.sink->write_all(path, stream.bytes);
@@ -112,9 +116,9 @@ bool save_file(Stream& stream) {
 }
 
 bool same_file(const Stream& left, const Stream& right) {
-  if (left.sink && right.sink && left.sink->identity() && right.sink->identity()) {
-    return *left.sink->identity() == *right.sink->identity();
-  }
+  // write・append を含む通常ファイル同士は開いた時点の実体 ID で判定する（P1-08）。
+  if (left.file_id && right.file_id) return *left.file_id == *right.file_id;
+  if (left.file_id.has_value() != right.file_id.has_value()) return false;
   if (left.path == right.path) return true;
   std::error_code code;
   return std::filesystem::equivalent(path_from_utf8(left.path), path_from_utf8(right.path), code) && !code;
