@@ -1,7 +1,8 @@
-// ハンドル単位のファイル実体識別・読み取り・切り詰め。OS ごとの分岐は src/platform/ だけに置く。
+// ハンドル単位のファイル実体識別・読み取り・切り詰め・書き戻し。OS ごとの分岐は src/platform/ だけに置く。
 #include "mosa/file_identity.hpp"
 
 #include <algorithm>
+#include <system_error>
 #include <utility>
 
 #if defined(_WIN32)
@@ -21,6 +22,8 @@ namespace mosa {
 namespace {
 
 #if defined(_WIN32)
+
+constexpr DWORD kWinShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 HANDLE to_handle(std::uintptr_t raw) noexcept { return std::bit_cast<HANDLE>(raw); }
 std::uintptr_t from_handle(HANDLE handle) noexcept { return std::bit_cast<std::uintptr_t>(handle); }
@@ -53,6 +56,44 @@ std::optional<FileIdentity> regular_identity_handle(HANDLE handle, bool& is_dir)
   return out;
 }
 
+bool write_at_handle(HANDLE handle, std::size_t offset, std::string_view data) {
+  LARGE_INTEGER pos{};
+  pos.QuadPart = static_cast<LONGLONG>(offset);
+  if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return false;
+  std::size_t written = 0;
+  while (written < data.size()) {
+    // windows.h の min/max マクロ展開を避けるため関数名を括弧で囲む（P1-07）。
+    const DWORD chunk = static_cast<DWORD>(
+        (std::min)<std::size_t>(data.size() - written, (std::numeric_limits<DWORD>::max)()));
+    DWORD put = 0;
+    if (!WriteFile(handle, data.data() + written, chunk, &put, nullptr) || put == 0) return false;
+    written += static_cast<std::size_t>(put);
+  }
+  return true;
+}
+
+bool resize_handle(HANDLE handle, std::size_t size) {
+  LARGE_INTEGER pos{};
+  pos.QuadPart = static_cast<LONGLONG>(size);
+  return SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN) != 0 && SetEndOfFile(handle) != 0;
+}
+
+// Windows では削除後の同名ディレクトリ作成（check_flush_failure）と競合しないよう保存時に開き直し、
+// 開いたハンドル自身の FileIdentity が一致するときだけ書き込みを許可して別ファイル破壊を防ぐ。
+HANDLE open_matching_handle(const std::filesystem::path& path, const FileIdentity& expected) {
+  // GetFileInformationByHandle / GetFileSizeEx は FILE_READ_ATTRIBUTES を要求するため併用する。
+  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+  bool is_dir = false;
+  const std::optional<FileIdentity> current = regular_identity_handle(handle, is_dir);
+  if (is_dir || !current || *current != expected) {
+    CloseHandle(handle);
+    return INVALID_HANDLE_VALUE;
+  }
+  return handle;
+}
+
 #else
 
 int to_fd(std::uintptr_t raw) noexcept { return static_cast<int>(raw); }
@@ -73,6 +114,27 @@ std::optional<FileIdentity> regular_identity_fd(int fd, bool& is_dir) {
   out.volume = static_cast<std::uint64_t>(st.st_dev);
   out.id_low = static_cast<std::uint64_t>(st.st_ino);
   return out;
+}
+
+bool pwrite_all_fd(int fd, std::size_t offset, std::string_view data) {
+  std::size_t written = 0;
+  while (written < data.size()) {
+    ssize_t put = 0;
+    do {
+      put = ::pwrite(fd, data.data() + written, data.size() - written, static_cast<off_t>(offset + written));
+    } while (put < 0 && errno == EINTR);
+    if (put <= 0) return false;
+    written += static_cast<std::size_t>(put);
+  }
+  return true;
+}
+
+bool ftruncate_fd(int fd, std::size_t size) {
+  int rc = 0;
+  do {
+    rc = ::ftruncate(fd, static_cast<off_t>(size));
+  } while (rc != 0 && errno == EINTR);
+  return rc == 0;
 }
 
 #endif
@@ -100,8 +162,7 @@ void WriteTargetHandle::close() noexcept { close_raw(raw_, open_); }
 #if defined(_WIN32)
 
 ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
-  constexpr DWORD kShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, kShare, nullptr, OPEN_EXISTING,
+  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, kWinShare, nullptr, OPEN_EXISTING,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     const DWORD err = GetLastError();
@@ -117,33 +178,44 @@ ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
   return {OpenReadStatus::Ok, std::make_unique<ReadFileHandle>(PrivateTag{}, from_handle(handle), id)};
 }
 
-std::size_t ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) const {
-  if (!open_ || buffer.empty()) return 0;
+ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) const {
+  if (!open_) return {ReadStatus::Error, 0};
+  if (buffer.empty()) return {ReadStatus::Ok, 0};
   const HANDLE handle = to_handle(raw_);
   if (!identity_) {
-    const DWORD want = static_cast<DWORD>(std::min<std::size_t>(buffer.size(), std::numeric_limits<DWORD>::max()));
+    const DWORD want = static_cast<DWORD>(
+        (std::min)<std::size_t>(buffer.size(), (std::numeric_limits<DWORD>::max)()));
     DWORD got = 0;
-    return ReadFile(handle, buffer.data(), want, &got, nullptr) ? static_cast<std::size_t>(got) : 0;
+    if (!ReadFile(handle, buffer.data(), want, &got, nullptr)) {
+      const DWORD err = GetLastError();
+      if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) return {ReadStatus::Eof, 0};
+      return {ReadStatus::Error, 0};
+    }
+    return got == 0 ? ReadResult{ReadStatus::Eof, 0} : ReadResult{ReadStatus::Ok, static_cast<std::size_t>(got)};
   }
   LARGE_INTEGER pos{};
   pos.QuadPart = static_cast<LONGLONG>(offset);
-  if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return 0;
+  if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return {ReadStatus::Error, 0};
   std::size_t total = 0;
   while (total < buffer.size()) {
-    const DWORD want =
-        static_cast<DWORD>(std::min<std::size_t>(buffer.size() - total, std::numeric_limits<DWORD>::max()));
+    const DWORD want = static_cast<DWORD>(
+        (std::min)<std::size_t>(buffer.size() - total, (std::numeric_limits<DWORD>::max)()));
     DWORD got = 0;
-    if (!ReadFile(handle, buffer.data() + total, want, &got, nullptr) || got == 0) break;
+    if (!ReadFile(handle, buffer.data() + total, want, &got, nullptr)) {
+      if (GetLastError() == ERROR_HANDLE_EOF) break;
+      return {ReadStatus::Error, total};
+    }
+    if (got == 0) break;
     total += static_cast<std::size_t>(got);
   }
-  return total;
+  return total == 0 ? ReadResult{ReadStatus::Eof, 0} : ReadResult{ReadStatus::Ok, total};
 }
 
 std::optional<WriteTargetHandle> WriteTargetHandle::open(const std::filesystem::path& path) {
-  constexpr DWORD kShare = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。先読み完了後に truncate_to_zero() で同一ハンドルを切り詰める。
-  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, kShare, nullptr, OPEN_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+  // GetFileInformationByHandle / FileIdInfo 取得のため FILE_READ_ATTRIBUTES を併用する。
+  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
+                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
   bool is_dir = false;
   const std::optional<FileIdentity> id = regular_identity_handle(handle, is_dir);
@@ -157,9 +229,35 @@ std::optional<WriteTargetHandle> WriteTargetHandle::open(const std::filesystem::
 bool WriteTargetHandle::truncate_to_zero() {
   if (!open_) return false;
   if (!identity_) return true;
-  const HANDLE handle = to_handle(raw_);
-  LARGE_INTEGER zero{};
-  return SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN) != 0 && SetEndOfFile(handle) != 0;
+  const bool ok = resize_handle(to_handle(raw_), 0);
+  if (ok) close_raw(raw_, open_);
+  return ok;
+}
+
+bool WriteTargetHandle::write_all(const std::filesystem::path& path, std::string_view bytes) {
+  if (!identity_) return false;
+  const HANDLE handle = open_matching_handle(path, *identity_);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+  const bool ok = write_at_handle(handle, 0, bytes) && resize_handle(handle, bytes.size());
+  CloseHandle(handle);
+  return ok;
+}
+
+bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
+  if (!identity_) return false;
+  const HANDLE handle = open_matching_handle(path, *identity_);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size_li{};
+  bool ok = GetFileSizeEx(handle, &size_li) != 0;
+  const auto size = size_li.QuadPart < 0 ? std::size_t{0} : static_cast<std::size_t>(size_li.QuadPart);
+  if (ok && size < on_disk) {
+    ok = write_at_handle(handle, 0, bytes) && resize_handle(handle, bytes.size());
+  } else if (ok) {
+    ok = write_at_handle(handle, on_disk, bytes.substr(on_disk));
+    if (ok && size > bytes.size()) ok = resize_handle(handle, bytes.size());
+  }
+  CloseHandle(handle);
+  return ok;
 }
 
 #else
@@ -182,15 +280,18 @@ ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
   return {OpenReadStatus::Ok, std::make_unique<ReadFileHandle>(PrivateTag{}, static_cast<std::uintptr_t>(fd), id)};
 }
 
-std::size_t ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) const {
-  if (!open_ || buffer.empty()) return 0;
+ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) const {
+  if (!open_) return {ReadStatus::Error, 0};
+  if (buffer.empty()) return {ReadStatus::Ok, 0};
   const int fd = to_fd(raw_);
   if (!identity_) {
     ssize_t got = 0;
     do {
       got = ::read(fd, buffer.data(), buffer.size());
     } while (got < 0 && errno == EINTR);
-    return got > 0 ? static_cast<std::size_t>(got) : 0;
+    if (got < 0) return {ReadStatus::Error, 0};
+    if (got == 0) return {ReadStatus::Eof, 0};
+    return {ReadStatus::Ok, static_cast<std::size_t>(got)};
   }
   std::size_t total = 0;
   while (total < buffer.size()) {
@@ -198,10 +299,11 @@ std::size_t ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) 
     do {
       got = ::pread(fd, buffer.data() + total, buffer.size() - total, static_cast<off_t>(offset + total));
     } while (got < 0 && errno == EINTR);
-    if (got <= 0) break;
+    if (got < 0) return {ReadStatus::Error, total};
+    if (got == 0) break;
     total += static_cast<std::size_t>(got);
   }
-  return total;
+  return total == 0 ? ReadResult{ReadStatus::Eof, 0} : ReadResult{ReadStatus::Ok, total};
 }
 
 std::optional<WriteTargetHandle> WriteTargetHandle::open(const std::filesystem::path& path) {
@@ -224,11 +326,30 @@ bool WriteTargetHandle::truncate_to_zero() {
   if (!open_) return false;
   // 非通常ファイル（FIFO・/dev/null 等）は切り詰め不要なので成功として扱う。
   if (!identity_) return true;
-  int rc = 0;
-  do {
-    rc = ::ftruncate(to_fd(raw_), 0);
-  } while (rc != 0 && errno == EINTR);
-  return rc == 0;
+  return ftruncate_fd(to_fd(raw_), 0);
+}
+
+bool WriteTargetHandle::write_all(const std::filesystem::path& path, std::string_view bytes) {
+  if (!open_ || !identity_) return false;
+  // 開いた後に同じパスがディレクトリへ変わった場合は書き戻し失敗にする（check_flush_failure 互換）。
+  std::error_code code;
+  if (std::filesystem::is_directory(path, code) && !code) return false;
+  const int fd = to_fd(raw_);
+  return pwrite_all_fd(fd, 0, bytes) && ftruncate_fd(fd, bytes.size());
+}
+
+bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
+  if (!open_ || !identity_) return false;
+  std::error_code code;
+  if (std::filesystem::is_directory(path, code) && !code) return false;
+  const int fd = to_fd(raw_);
+  struct stat st{};
+  if (::fstat(fd, &st) != 0) return false;
+  const auto size = st.st_size < 0 ? std::size_t{0} : static_cast<std::size_t>(st.st_size);
+  if (size < on_disk) return pwrite_all_fd(fd, 0, bytes) && ftruncate_fd(fd, bytes.size());
+  if (!pwrite_all_fd(fd, on_disk, bytes.substr(on_disk))) return false;
+  if (size > bytes.size()) return ftruncate_fd(fd, bytes.size());
+  return true;
 }
 
 #endif

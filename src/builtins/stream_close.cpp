@@ -94,7 +94,7 @@ bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::
   return !code;
 }
 
-bool save_file(const Stream& stream) {
+bool save_file(Stream& stream) {
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
     // 開いたときの長さで seek すると外部の追記を潰す。削除されたファイルだけは従来どおり全体を復元する。
@@ -103,11 +103,18 @@ bool save_file(const Stream& stream) {
     const auto rest = std::string_view{stream.bytes}.substr(missing ? 0 : stream.on_disk);
     return write_bytes(path, rest, std::ios::app);
   }
+  if (stream.sink) {
+    if (stream.on_disk == 0) return stream.sink->write_all(path, stream.bytes);
+    return stream.sink->write_rest(path, stream.bytes, stream.on_disk);
+  }
   if (stream.on_disk == 0) return write_bytes(path, stream.bytes, std::ios::trunc);
   return write_rest(path, stream.bytes, stream.on_disk);
 }
 
 bool same_file(const Stream& left, const Stream& right) {
+  if (left.sink && right.sink && left.sink->identity() && right.sink->identity()) {
+    return *left.sink->identity() == *right.sink->identity();
+  }
   if (left.path == right.path) return true;
   std::error_code code;
   return std::filesystem::equivalent(path_from_utf8(left.path), path_from_utf8(right.path), code) && !code;
@@ -160,6 +167,7 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
 void mark_closed(Impl& machine, std::size_t index) {
   machine.streams[index].closed = true;
   machine.streams[index].source.reset();
+  machine.streams[index].sink.reset();
   // スロットは再利用しないので、中身を持ち続けると開け閉めのたびにメモリが増える。閉じた後は誤りしか返さない。
   std::string{}.swap(machine.streams[index].bytes);
   // 閉じた流れが現在入出力なら、標準の別名に戻す。

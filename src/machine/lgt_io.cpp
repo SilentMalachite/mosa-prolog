@@ -344,6 +344,7 @@ void close_index(Impl& machine, std::size_t index) {
   Stream& stream = machine.streams[index];
   stream.closed = true;
   stream.source.reset();
+  stream.sink.reset();
   if (machine.current_in == index) machine.current_in = 0;
   if (machine.current_out == index) machine.current_out = 1;
 }

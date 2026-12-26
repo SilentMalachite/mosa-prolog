@@ -722,7 +722,8 @@ void check_handle_truncates_same_entity() {
     mosa_test::check(holds(path_old, ""), "p103 det: original A is truncated to 0 bytes");
     mosa_test::check(holds(path_a, std::string(4096, 'Z')), "p103 det: swapped B stays intact");
     char byte = 0;
-    mosa_test::check(read_b.handle->read_at(0, std::span<char>{&byte, 1}) == 1 && byte == 'Z',
+    const auto read = read_b.handle->read_at(0, std::span<char>{&byte, 1});
+    mosa_test::check(read.status == mosa::ReadStatus::Ok && read.bytes == 1 && byte == 'Z',
                      "p103 det: B handle still reads Z");
   }
   fresh(path_a);

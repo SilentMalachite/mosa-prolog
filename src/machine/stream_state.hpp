@@ -49,6 +49,8 @@ struct Stream {
   // ハンドル自身が通常ファイルの実体 ID を持ち、pulled は読み取り累計位置を保つ。
   std::unique_ptr<ReadFileHandle> source;
   std::size_t pulled = 0;
+  // write モードで開いた通常ファイルの出力ハンドル（P1-04）。保存処理まで同一実体を保持する。
+  std::optional<WriteTargetHandle> sink;
   // 別名の無い流れは nullopt。前は "" で表したので '' が別名の無い最初の流れを指した（レビュー 2026-11-20 の H-21）。
   // 引き当て（各ファイルの find_alias）は optional の == で比べるので、別名の無い流れには当たらない。
   std::optional<std::string> alias;

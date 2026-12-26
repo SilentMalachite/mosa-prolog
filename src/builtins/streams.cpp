@@ -270,7 +270,19 @@ Cell make_stream_term(Impl& machine, std::size_t index) {
   return machine.heap.structure(machine.atoms.intern("$stream"), args);
 }
 
-void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, const OpenChoice& choice, Stream stream) {
+// slot は output_bound で未束縛の変数と確認済み。do_unify の一時ベクタ（Attempt::undo/keep）を使わずに
+// 事前確保済みの trail.slots へ直接積むことで、切り詰め後のメモリ確保を完全にゼロにする（P1-05）。
+void bind_stream_slot(Impl& machine, Cell slot, Cell term) noexcept {
+  const Cell var = machine.heap.deref(slot);
+  auto* word = const_cast<std::uint64_t*>(machine.heap.word(var));
+  const std::uint64_t* boundary =
+      machine.stack.empty() ? machine.heap.data() : machine.heap.data() + machine.stack.back().heap_mark;
+  if (word < boundary) machine.trail.slots.push_back(word);
+  machine.heap.bind(var, term);
+}
+
+void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, const OpenChoice& choice,
+                 Stream stream) noexcept {
   // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。
   // 失敗した open が消すと、その別名の誤りが existence_error から domain_error に変わる。
   if (choice.has_alias) {
@@ -279,8 +291,8 @@ void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, const Op
     }
   }
   machine.streams.push_back(std::move(stream));
-  if (!do_unify(machine, slot, term)) machine.failed = true;
-  else machine.ip = goal.cont;
+  bind_stream_slot(machine, slot, term);
+  machine.ip = goal.cont;
 }
 
 bool alias_open(const Impl& machine, std::string_view alias) {
@@ -326,13 +338,15 @@ bool same_open_reader(const Stream& stream, const FileIdentity& target) {
 
 struct StagedReader {
   std::size_t index = 0;
-  std::string extra;
+  // 既存 bytes を先頭に持つ完成済みバッファ。切り詰め後に noexcept の swap だけで反映する（P1-05）。
+  std::string full;
   std::size_t new_pulled = 0;
 };
 
-// 既存ストリームの bytes へ直接書き込まず一時バッファへ先読みする。失敗で例外が飛んでも
-// 既存ストリームの bytes・capacity・読み取り口が一切変質しない（P2-01・P2-02）。
-void stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
+// 既存ストリームの bytes へ直接書き込まず一時バッファへ完成形を先読みする。失敗で例外が飛んでも
+// 既存ストリームの bytes・capacity・読み取り口が一切変質せず、I/O 障害は false で切り詰めを中止する（P1-06・P2-02）。
+bool stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
+  out.full = stream.bytes;
   out.new_pulled = stream.pulled;
   while (true) {
     const std::size_t total = heap_byte_budget(machine.heap.limit());
@@ -341,44 +355,48 @@ void stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged
     const std::size_t used = base + std::min(room, staged_bytes);
     if (used > total) throw ResourceLimit("heap_limit");
     const std::size_t remaining = total - used;
-    const std::size_t have = stream.bytes.size() + out.extra.size();
-    const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, have), 8 * 1024 * 1024);
+    const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, out.full.size()), 8 * 1024 * 1024);
     const std::size_t take = remaining >= want ? want : remaining + 1;
     std::string chunk(take, '\0');
-    const std::size_t got = stream.source->read_at(out.new_pulled, chunk);
-    if (got == 0) return;
-    if (got > remaining) throw ResourceLimit("heap_limit");
-    out.new_pulled += got;
-    out.extra.append(chunk.data(), got);
-    staged_bytes += got;
+    const ReadResult got = stream.source->read_at(out.new_pulled, chunk);
+    if (got.status == ReadStatus::Error) return false;
+    if (got.status == ReadStatus::Eof || got.bytes == 0) return true;
+    if (got.bytes > remaining) throw ResourceLimit("heap_limit");
+    out.new_pulled += got.bytes;
+    out.full.append(chunk.data(), got.bytes);
+    staged_bytes += got.bytes;
   }
 }
 
-void stage_open_readers(const Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
+bool stage_open_readers(const Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
                         std::size_t& staged_bytes) {
   for (std::size_t index = 0; index < machine.streams.size(); ++index) {
     const Stream& stream = machine.streams[index];
     if (!same_open_reader(stream, target)) continue;
     StagedReader item;
     item.index = index;
-    stage_reader(machine, stream, staged_bytes, item);
+    if (!stage_reader(machine, stream, staged_bytes, item)) return false;
     staged.push_back(std::move(item));
   }
+  return true;
 }
 
-void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) {
+void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noexcept {
   for (StagedReader& item : staged) {
     Stream& stream = machine.streams[item.index];
-    if (stream.bytes.empty()) stream.bytes = std::move(item.extra);
-    else stream.bytes.append(item.extra);
+    stream.bytes.swap(item.full);
     stream.pulled = item.new_pulled;
     stream.source.reset();
   }
 }
 
-// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・予算検査・0B 切り詰めを完結させ、TOCTOU を防ぐ（P1-03）。
+void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made);
+
+// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・全メモリ予約・0B 切り詰めを完結させる（P1-03〜P1-06）。
+// 切り詰め後はメモリ確保を一切行わずに sink 保持・先読み反映・ストリーム登録を完了する。
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
-                       const OpenChoice& choice, std::size_t heap_mark) {
+                       const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
+  static_assert(std::is_nothrow_move_constructible_v<Stream>);
   const bool want_bom = choice.data == Stream::Data::Text && choice.bom.value_or(false);
   if (want_bom && stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
   std::optional<WriteTargetHandle> target = WriteTargetHandle::open(path);
@@ -388,14 +406,23 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   }
   std::vector<StagedReader> staged;
   std::size_t staged_bytes = 0;
-  if (target->identity()) stage_open_readers(machine, *target->identity(), staged, staged_bytes);
+  if (target->identity() && !stage_open_readers(machine, *target->identity(), staged, staged_bytes)) {
+    machine.heap.truncate(heap_mark);
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
   const std::size_t budget = stream_byte_budget(machine);
   if (want_bom && (staged_bytes > budget || budget - staged_bytes < 3)) throw ResourceLimit("heap_limit");
+  // 切り詰め後のメモリ確保（std::bad_alloc）で元ファイルが 0B のまま残らないよう、BOM とベクタ枠を先に確保する。
+  prepare_bom(machine, choice, made);
+  machine.streams.reserve(machine.streams.size() + 1);
+  machine.trail.slots.reserve(machine.trail.slots.size() + 1);
   if (!target->truncate_to_zero()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
-  target->close();
+  if (target->identity()) made.sink.emplace(std::move(*target));
+  else target->close();
   commit_staged_readers(machine, staged);
   return false;
 }
@@ -434,12 +461,12 @@ void pull_bom_bytes(const Impl& machine, Stream& made) {
     const std::size_t need = 3 - made.bytes.size();
     const std::size_t take = remaining >= need ? need : remaining + 1;
     std::array<char, 3> chunk{};
-    const std::size_t got = made.source->read_at(made.pulled, std::span<char>{chunk.data(), take});
-    if (got == 0) return;
-    made.pulled += got;
-    made.bytes.append(chunk.data(), got);
-    if (got > remaining) throw ResourceLimit("heap_limit");
-    if (got < take) return;
+    const ReadResult got = made.source->read_at(made.pulled, std::span<char>{chunk.data(), take});
+    if (got.status != ReadStatus::Ok || got.bytes == 0) return;
+    made.pulled += got.bytes;
+    made.bytes.append(chunk.data(), got.bytes);
+    if (got.bytes > remaining) throw ResourceLimit("heap_limit");
+    if (got.bytes < take) return;
   }
 }
 
@@ -480,6 +507,8 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
     prepare_bom(machine, choice, made);
     const Cell term = make_stream_term(machine, machine.streams.size());
+    machine.streams.reserve(machine.streams.size() + 1);
+    machine.trail.slots.reserve(machine.trail.slots.size() + 1);
     commit_open(machine, goal, slot, term, choice, std::move(made));
     return;
   }
@@ -489,11 +518,13 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   const std::size_t heap_mark = machine.heap.size();
   const Cell term = make_stream_term(machine, machine.streams.size());
   if (choice.mode == Stream::Mode::Write) {
-    if (open_write_target(machine, goal, source, path, choice, heap_mark)) return;
-  } else if (fill_append(machine, goal, source, path, made, heap_mark)) {
-    return;
+    if (open_write_target(machine, goal, source, path, choice, made, heap_mark)) return;
+  } else {
+    machine.streams.reserve(machine.streams.size() + 1);
+    machine.trail.slots.reserve(machine.trail.slots.size() + 1);
+    if (fill_append(machine, goal, source, path, made, heap_mark)) return;
+    prepare_bom(machine, choice, made);
   }
-  prepare_bom(machine, choice, made);
   commit_open(machine, goal, slot, term, choice, std::move(made));
 }
 
@@ -564,6 +595,8 @@ void run_open_string(Impl& machine, const Goal& goal) {
   made.reposition = true;
   made.bytes = std::move(bytes);
   const Cell term = make_stream_term(machine, machine.streams.size());
+  machine.streams.reserve(machine.streams.size() + 1);
+  machine.trail.slots.reserve(machine.trail.slots.size() + 1);
   commit_open(machine, goal, goal.arg(machine, 1), term, OpenChoice{}, std::move(made));
 }
 
@@ -620,11 +653,11 @@ bool pull_stream(const Impl& machine, Stream& stream) {
   const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, stream.bytes.size()), 8 * 1024 * 1024);
   const std::size_t take = remaining >= want ? want : remaining + 1;
   std::string chunk(take, '\0');
-  const std::size_t got = stream.source->read_at(stream.pulled, chunk);
-  if (got == 0) return false;
-  stream.pulled += got;
-  stream.bytes.append(chunk.data(), got);
-  if (got > remaining) throw ResourceLimit("heap_limit");
+  const ReadResult got = stream.source->read_at(stream.pulled, chunk);
+  if (got.status != ReadStatus::Ok || got.bytes == 0) return false;
+  stream.pulled += got.bytes;
+  stream.bytes.append(chunk.data(), got.bytes);
+  if (got.bytes > remaining) throw ResourceLimit("heap_limit");
   return true;
 }
 
