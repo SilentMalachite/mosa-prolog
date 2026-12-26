@@ -9,6 +9,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <span>
 #include <utility>
@@ -33,8 +34,10 @@ void add_into(std::span<std::uint32_t> out, LimbSpan x) {
   }
 }
 
-// out -= x（前提 out ≥ x）。64 ビットで引けば、負になったときだけ最上位ビットが立つので、それを借りとする。
+// out -= x（前提 out ≥ x かつ out.size() ≥ x.size()、違反は std::abort()）。
+// 64 ビットで引けば、負になったときだけ最上位ビットが立つので、それを借りとする。
 void subtract_into(std::span<std::uint32_t> out, LimbSpan x) {
+  if (out.size() < x.size()) [[unlikely]] std::abort();
   std::uint64_t borrow = 0;
   std::size_t i = 0;
   for (; i < x.size(); ++i) {
@@ -47,6 +50,7 @@ void subtract_into(std::span<std::uint32_t> out, LimbSpan x) {
     out[i] = static_cast<std::uint32_t>(diff);
     borrow = diff >> 63;
   }
+  if (borrow != 0) [[unlikely]] std::abort();
 }
 
 // 32 ビットどうしの積に 2 つの 32 ビットを足しても 2^64 − 1 を越えないので、繰り上がりは 1 語で足りる。

@@ -76,6 +76,9 @@ int run_probe(std::string_view mode) {
   if (mode == "--probe-throw") {
     return mosa_test::invoke_abort_target([] { throw std::runtime_error("unexpected exception"); });
   }
+  if (mode == "--probe-returned") {
+    return mosa_test::invoke_abort_target([] {});
+  }
   if (mode.starts_with("--abort-char-")) {
     const auto code = bad_scalar_for(mode.substr(13));
     if (!code) return 2;
@@ -99,13 +102,14 @@ void check_is_clean_abort_rules(const std::optional<int>& abort_status) {
   const std::string enter_crlf = std::string{mosa_test::kAbortEnterMarker} + "\r\n";
   mosa_test::check(mosa_test::is_clean_abort(abort_status, enter_lf), "abort_probe accepts clean LF ENTER");
   mosa_test::check(mosa_test::is_clean_abort(abort_status, enter_crlf), "abort_probe accepts clean CRLF ENTER");
-  constexpr std::array<std::string_view, 9> kBadLogs{{
+  constexpr std::array<std::string_view, 10> kBadLogs{{
       "MOSA_ABORT_ENTER",
       "warn\nMOSA_ABORT_ENTER\n",
       "MOSA_ABORT_ENTER\n==1==ERROR: AddressSanitizer: heap-use-after-free\n",
       "MOSA_ABORT_ENTER\n==1==ERROR: AddressSanitizer: BUS on unknown address\n",
       "MOSA_ABORT_ENTER\nruntime error: applying non-zero offset\n",
-      "MOSA_ABORT_ENTER\nMOSA_ABORT_RETURNED:1\n",
+      "MOSA_ABORT_ENTER\nMOSA_ABORT_RETURNED\n",
+      "MOSA_ABORT_ENTER\nMOSA_ABORT_THREW\n",
       "MOSA_ABORT_ENTER\nAssertion failed: (!empty()), file span, line 556.\n",
       "MOSA_ABORT_ENTER\nterminate called after throwing an instance of 'std::out_of_range'\n",
       "MOSA_ABORT_ENTER\nlibc++abi: terminating due to uncaught exception of type std::bad_alloc\n",
@@ -146,8 +150,15 @@ void check_abort_probe_contract(const std::filesystem::path& dir) {
   const auto [throw_status, throw_log] =
       mosa_test::run_probe_once(*self, run_dir.path() / "probe-throw.log", "--probe-throw", opened);
   mosa_test::check(opened && throw_status == 4 && throw_log.find(mosa_test::kAbortThrewMarker) != std::string::npos &&
-                       !mosa_test::is_clean_abort(throw_status, throw_log),
+                       !mosa_test::is_clean_abort(throw_status, throw_log) &&
+                       !mosa_test::is_clean_abort(early_status, throw_log),
                    "abort_probe rejects C++ exception");
+  const auto [ret_status, ret_log] =
+      mosa_test::run_probe_once(*self, run_dir.path() / "probe-returned.log", "--probe-returned", opened);
+  mosa_test::check(opened && ret_status == 0 && ret_log.find(mosa_test::kAbortReturnedMarker) != std::string::npos &&
+                       !mosa_test::is_clean_abort(ret_status, ret_log) &&
+                       !mosa_test::is_clean_abort(early_status, ret_log),
+                   "abort_probe rejects normal return from target");
   check_is_clean_abort_rules(early_status);
 }
 

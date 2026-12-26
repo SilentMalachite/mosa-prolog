@@ -358,6 +358,29 @@ int run_abort_probe(std::string_view mode) {
     mosa::Limbs limbs = mode == "--abort-div-small-zero" ? mosa::Limbs{42} : mosa::Limbs{};
     return mosa_test::invoke_abort_target([&] { std::cerr << mosa::divide_small(limbs, 0) << '\n'; });
   }
+  if (mode.starts_with("--abort-sub-")) {
+    const std::string_view kind = mode.substr(12);
+    mosa::Limbs a;
+    mosa::Limbs b;
+    if (kind == "underflow") {
+      a = {1};
+      b = {2};
+    } else if (kind == "shorter") {
+      a = {1};
+      b = {0, 1};
+    } else if (kind == "empty") {
+      b = {1};
+    } else if (kind == "multi-underflow") {
+      a = {0, 1};
+      b = {1, 1};
+    } else {
+      return 2;
+    }
+    return mosa_test::invoke_abort_target([&] {
+      const mosa::Limbs got = mosa::subtract_magnitude(a, b);
+      std::cerr << got.size() << '\n';
+    });
+  }
   const bool truncate = mode.starts_with("--abort-div-zero-truncate");
   const bool floor = mode.starts_with("--abort-div-zero-floor");
   if (truncate || floor) {
@@ -386,6 +409,25 @@ void check_div_zero_aborts() {
       "--abort-div-small-empty-zero",
   }};
   mosa_test::check_abort_modes("div_zero", dir, kModes);
+}
+
+void check_subtract_magnitude_aborts() {
+  const mosa::Limbs empty;
+  const mosa::Limbs one{1};
+  const mosa::Limbs five{5};
+  const mosa::Limbs base{0, 1};
+  mosa_test::check(mosa::subtract_magnitude(empty, empty).empty(), "subtract_magnitude 0 - 0");
+  mosa_test::check(mosa::subtract_magnitude(five, five).empty(), "subtract_magnitude equal limbs");
+  mosa_test::check(mosa::subtract_magnitude(base, one) == mosa::Limbs{0xFFFF'FFFFU},
+                   "subtract_magnitude borrows across limb");
+  const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "bigint_abort";
+  constexpr std::array<std::string_view, 4> kModes{{
+      "--abort-sub-underflow",
+      "--abort-sub-shorter",
+      "--abort-sub-empty",
+      "--abort-sub-multi-underflow",
+  }};
+  mosa_test::check_abort_modes("subtract_magnitude", dir, kModes);
 }
 
 void check_nonfinite_double() {
@@ -442,6 +484,7 @@ int main(int argc, char** argv) {
   check_from_double();
   check_nonfinite_double();
   check_div_zero_aborts();
+  check_subtract_magnitude_aborts();
   check_invalid_radix();
   check_karatsuba();
   check_factorial();
