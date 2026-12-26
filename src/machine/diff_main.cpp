@@ -217,6 +217,19 @@ void run_file(const std::filesystem::path& file, const std::filesystem::path& di
   note_file(stats, *entry, count, shown);
 }
 
+bool report_agreement_refusal(const std::string& report) {
+  const AgreementReportStatus check = check_agreement_report(path_from_utf8(report));
+  if (check.kind == AgreementReportCheck::SameName) {
+    std::cerr << message("report_same_name", {report, utf8_from_path(check.culprit)}) << '\n';
+    return true;
+  }
+  if (check.kind == AgreementReportCheck::Refused) {
+    std::cerr << message("report_refused", {utf8_from_path(check.culprit)}) << '\n';
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries, std::span<const DiffEntry> entries) {
@@ -230,6 +243,7 @@ int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries, std
     std::cerr << message("diff_usage", {args.empty() ? std::string{"mosa_diff"} : args.front()}) << '\n';
     return 1;
   }
+  if (!parsed.report.empty() && report_agreement_refusal(parsed.report)) return 1;
   const std::filesystem::path dir = path_from_utf8(parsed.dir);
   const std::vector<std::filesystem::path> files = diff_files(dir);
   if (files.empty()) {
@@ -244,7 +258,9 @@ int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries, std
                                       std::to_string(stats.differences)})
             << '\n';
   if (!parsed.report.empty() && !write_agreement(path_from_utf8(parsed.report), diff_label(dir), stats)) {
-    std::cerr << message("bench_cannot_write", {parsed.report}) << '\n';
+    if (!report_agreement_refusal(parsed.report)) {
+      std::cerr << message("bench_cannot_write", {parsed.report}) << '\n';
+    }
     return 1;
   }
   return stats.differences == 0 ? 0 : 1;

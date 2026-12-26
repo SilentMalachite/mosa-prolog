@@ -16,8 +16,8 @@ failure (`file:line id`, the expected text, the actual text), then `manual: N ch
 line is the same in both message languages, so scripts can match it. N and M count examples. F counts failed examples
 and every structural error (a parse error, a missing edition of a file, different ids or predicate tables, a predicate
 table that differs from Mosa, a chapter directory that cannot be emptied). Exit status: 0 when nothing failed, 1 on any
-failure, 2 on a usage error, also when `<dir>` lacks a readable `en/` or `ja/`, when there is no `check:` example at
-all (nothing was checked, so nothing passed), when `<--mosa> --version` does not print the version line of the running
+failure, 2 on a usage error, also when `<dir>` lacks a readable `en/` or `ja/`, when `<work>/mosatest-manual-out`
+overlaps `<dir>`, when there is no `check:` example at all (nothing was checked, so nothing passed), when `<--mosa> --version` does not print the version line of the running
 `mosatest`, and when the `lib/` beside `--mosa` cannot be read.
 
 ## Markers
@@ -88,7 +88,7 @@ empty line, which the expected text shows too. A run cannot time out, so an exam
 
 ## Files
 
-`file:` blocks are written to `<work>/<edition>/<chapter-stem>/NAME` when the checker reaches them, and every example
+`file:` blocks are written to `<work>/mosatest-manual-out/<edition>/<chapter-stem>/NAME` when the checker reaches them, and every example
 of the chapter runs with that directory as its working directory. The directory is emptied at the start of each
 chapter, so a chapter cannot use files from another chapter or from an earlier run. When it cannot be emptied, the
 chapter is not run and counts as a failure.

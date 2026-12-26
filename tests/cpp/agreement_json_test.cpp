@@ -11,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -91,6 +92,135 @@ void check_report_clash(const std::filesystem::path& root) {
   }
 }
 
+bool exists_any(const std::filesystem::path& path) {
+  std::error_code error;
+  return std::filesystem::symlink_status(path, error).type() != std::filesystem::file_type::not_found;
+}
+
+int run_diff_capturing(const mosa::DiffArgs& args, std::string& err_out) {
+  std::ostringstream captured;
+  std::streambuf* const saved = std::cerr.rdbuf(captured.rdbuf());
+  const int code = mosa::run_diff(args);
+  std::cerr.rdbuf(saved);
+  err_out = captured.str();
+  return code;
+}
+
+// BUG-15B。指定していない隣接 .md（README.md や空の .md、手書きの pair.md）を保護し、JSON 側も切り詰めない。
+void check_protect_sibling_markdown(const std::filesystem::path& root) {
+  const auto dir = root / "md_guard";
+  const auto pl_dir = dir / "pl";
+  std::filesystem::create_directories(pl_dir);
+  put(pl_dir / "a.pl", "test(a, true, true).\n");
+  put(dir / "README.md", "# ORIGINAL README\n");
+  mosa::DiffStats stats;
+  stats.files = 1;
+  mosa_test::check(!mosa::write_agreement(dir / "README.json", "tests/pl", stats), "README.json refused");
+  mosa_test::check(read_text(dir / "README.md") == "# ORIGINAL README\n", "README.md preserved after README.json");
+  mosa_test::check(!exists_any(dir / "README.json"), "README.json not created");
+  mosa_test::check(!mosa::write_agreement(dir / "README", "tests/pl", stats), "extensionless README refused");
+  mosa_test::check(read_text(dir / "README.md") == "# ORIGINAL README\n", "README.md preserved after README");
+  mosa_test::check(!exists_any(dir / "README"), "extensionless README not created");
+  put(dir / "empty_readme.md", "");
+  mosa_test::check(!mosa::write_agreement(dir / "empty_readme.json", "tests/pl", stats), "empty sibling .md refused");
+  mosa_test::check(read_text(dir / "empty_readme.md").empty(), "empty sibling .md kept empty");
+  mosa_test::check(!exists_any(dir / "empty_readme.json"), "empty_readme.json not created");
+  mosa_test::check(mosa::write_agreement(dir / "pair.json", "tests/pl", stats), "seed valid pair.json");
+  const std::string saved_pair = read_text(dir / "pair.json");
+  put(dir / "pair.md", "# Hand Notes\n");
+  stats.files = 9;
+  mosa_test::check(!mosa::write_agreement(dir / "pair.json", "tests/pl", stats), "hand-written pair.md refused");
+  mosa_test::check(read_text(dir / "pair.json") == saved_pair, "pair.json not truncated when pair.md is refused");
+  mosa_test::check(read_text(dir / "pair.md") == "# Hand Notes\n", "pair.md preserved");
+  for (const char* name : {"README.json", "README"}) {
+    mosa::DiffArgs args;
+    args.dir = mosa::utf8_from_path(pl_dir);
+    args.report = mosa::utf8_from_path(dir / name);
+    args.work = mosa::utf8_from_path(dir / "work");
+    args.cmake = mosa::utf8_from_path(dir / "no-such-cmake");
+    args.ok = true;
+    std::string err_out;
+    mosa_test::check(run_diff_capturing(args, err_out) == 1, std::string{name} + ": run_diff refused");
+    mosa_test::check(err_out.find("README.md") != std::string::npos,
+                     std::string{name} + ": diagnostic names README.md, got " + err_out);
+    mosa_test::check(!exists_any(dir / "work"), std::string{name} + ": work not created");
+    mosa_test::check(!exists_any(dir / name), std::string{name} + ": report not created");
+    mosa_test::check(read_text(dir / "README.md") == "# ORIGINAL README\n", std::string{name} + ": README.md kept");
+  }
+}
+
+// BUG-15B。非互換な既存 JSON（config.json、conformance.json、空白のみ）を保護し、0B 空ファイルは許可する。
+void check_protect_unrelated_json(const std::filesystem::path& root) {
+  const auto dir = root / "json_guard";
+  const auto pl_dir = dir / "pl";
+  std::filesystem::create_directories(pl_dir);
+  put(pl_dir / "a.pl", "test(a, true, true).\n");
+  mosa::DiffStats stats;
+  stats.files = 2;
+  const std::string badge =
+      R"json({"schemaVersion":1,"label":"ISO conformance","message":"100.0% (1/1)","color":"brightgreen"})json" "\n";
+  for (const auto& [name, content] : {std::pair<std::string, std::string>{"config.json", "{\"apiKey\":\"secret\"}\n"},
+                                      std::pair<std::string, std::string>{"conformance.json", badge},
+                                      std::pair<std::string, std::string>{"spaces.json", "  \n"}}) {
+    const auto path = dir / name;
+    put(path, content);
+    mosa_test::check(!mosa::write_agreement(path, "tests/pl", stats), name + ": unrelated json refused");
+    mosa_test::check(read_text(path) == content, name + ": original content preserved");
+    mosa_test::check(!exists_any(std::filesystem::path{path}.replace_extension(".md")), name + ": .md not created");
+  }
+  mosa::DiffArgs args;
+  args.dir = mosa::utf8_from_path(pl_dir);
+  args.report = mosa::utf8_from_path(dir / "config.json");
+  args.work = mosa::utf8_from_path(dir / "work");
+  args.cmake = mosa::utf8_from_path(dir / "no-such-cmake");
+  args.ok = true;
+  std::string err_out;
+  mosa_test::check(run_diff_capturing(args, err_out) == 1, "config.json: run_diff refused");
+  mosa_test::check(!err_out.empty(), "config.json: run_diff prints diagnostic");
+  mosa_test::check(!exists_any(dir / "work"), "config.json: work not created");
+  mosa_test::check(!exists_any(dir / "config.md"), "config.json: config.md not created");
+  mosa_test::check(read_text(dir / "config.json") == "{\"apiKey\":\"secret\"}\n", "config.json: content kept");
+  put(dir / "zero.json", "");
+  mosa_test::check(mosa::write_agreement(dir / "zero.json", "tests/pl", stats), "0-byte json allowed");
+  mosa_test::check(exists_any(dir / "zero.md"), "zero.md created");
+  stats.files = 4;
+  mosa_test::check(mosa::write_agreement(dir / "zero.json", "tests/pl", stats), "second update of zero.json allowed");
+}
+
+// BUG-15B。記号リンク（壊れたリンク・生存リンク・同一実体リンク）越しに既存ファイルへ書かない。
+void check_protect_symlinks(const std::filesystem::path& root) {
+  const auto dir = root / "sym_guard";
+  const auto pl_dir = dir / "pl";
+  std::filesystem::create_directories(pl_dir);
+  put(pl_dir / "a.pl", "test(a, true, true).\n");
+  std::error_code error;
+  std::filesystem::create_symlink(dir / "missing_target.json", dir / "dangle.json", error);
+  if (error) return;
+  mosa::DiffStats stats;
+  stats.files = 1;
+  mosa_test::check(!mosa::write_agreement(dir / "dangle.json", "tests/pl", stats), "dangling json symlink refused");
+  mosa_test::check(!exists_any(dir / "missing_target.json"), "dangling json target not created");
+  put(dir / "precious.md", "# KEEP\n");
+  std::filesystem::create_symlink(dir / "precious.md", dir / "sym_md.md", error);
+  mosa_test::check(!error, "create symlink sym_md.md");
+  mosa_test::check(!mosa::write_agreement(dir / "sym_md.json", "tests/pl", stats), "symlinked sibling .md refused");
+  mosa_test::check(read_text(dir / "precious.md") == "# KEEP\n", "precious.md preserved");
+  mosa_test::check(!exists_any(dir / "sym_md.json"), "sym_md.json not created");
+  put(dir / "same.md", "# Interpreter / translated agreement\n");
+  std::filesystem::create_symlink(dir / "same.md", dir / "same.json", error);
+  mosa_test::check(!error, "create symlink same.json -> same.md");
+  mosa_test::check(!mosa::write_agreement(dir / "same.json", "tests/pl", stats), "same_file symlink refused");
+  mosa::DiffArgs args;
+  args.dir = mosa::utf8_from_path(pl_dir);
+  args.report = mosa::utf8_from_path(dir / "same.json");
+  args.work = mosa::utf8_from_path(dir / "work");
+  args.cmake = mosa::utf8_from_path(dir / "no-such-cmake");
+  args.ok = true;
+  std::string err_out;
+  mosa_test::check(run_diff_capturing(args, err_out) == 1, "same.json -> same.md: run_diff refused");
+  mosa_test::check(!exists_any(dir / "work"), "same.json: work not created");
+}
+
 }  // namespace
 
 int main() {
@@ -106,6 +236,9 @@ int main() {
   check_label();
   check_control_label(root / "control.json");
   check_report_clash(root);
+  check_protect_sibling_markdown(root);
+  check_protect_unrelated_json(root);
+  check_protect_symlinks(root);
   std::filesystem::remove_all(root, error);
   return mosa_test::failures();
 }

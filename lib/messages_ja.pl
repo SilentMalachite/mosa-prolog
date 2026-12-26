@@ -112,6 +112,7 @@ message(bench_run_failed, 'mosatest: ~w が終了コード ~w で終わりまし
 message(bench_step_failed, 'mosatest: ~w が終了コード ~w で失敗しました（出力は ~w）').
 message(bench_cannot_write, 'mosatest: ~w に書けません').
 message(report_same_name, 'mosatest: 報告書 ~w は隣に書く ~w と同じファイルになります。--report には別の拡張子を渡してください').
+message(report_refused, 'mosatest: ~w はこの報告が出したファイルではないか記号リンクなので上書きしません').
 message(conformance_regressed, 'mosatest: 準拠の合格率が下がりました: ~w -> ~w').
 message(badge_unreadable, 'mosatest: 前のバッジ ~w の合格率が読めません。直すか消してから流してください').
 message(library_conformance_regressed, 'mosatest: ライブラリ欄の合格率が下がりました: ~w -> ~w').
@@ -169,6 +170,7 @@ message(manual_no_editions, 'mosatest: ~w に en/ と ja/ が要ります').
 message(manual_cannot_list, 'mosatest: ディレクトリ ~w を読めません').
 message(manual_no_examples, 'mosatest: ~w に check: の例がありません').
 message(manual_cannot_clear, 'mosatest: ~w を空にできないので、その章は動かしていません').
+message(manual_work_overlaps, 'mosatest: 作業ディレクトリ ~w がマニュアルのディレクトリ ~w と重なります。--work には別のディレクトリを渡してください').
 message(manual_abnormal_exit, '~w は異常終了しました（終了コード ~w）').
 message(manual_expected, '期待した出力:').
 message(manual_actual, '実際の出力:').

@@ -5,7 +5,7 @@
 // 出す（Task 3）。比べる前に両側の \r と、入力の終わりで待っている最後の促し "?- "（入力があり、最後の行が halt. で
 // ないときだけ）を除く。終了コードは比べない。エラーを見せる例は 0 以外で終わるのが正しいことがある。ただし落ちた子
 // （シグナル、Windows の NTSTATUS のエラー）と出力の無い子は失敗にする。LANG は版で決め、MOSA_LIB などは消して、
-// 開発者の環境に左右させない。子の作業ディレクトリは章ごとの <work>/<版>/<章の語幹>/。run_process に作業
+// 開発者の環境に左右させない。子の作業ディレクトリは章ごとの <work>/mosatest-manual-out/<版>/<章の語幹>/。run_process に作業
 // ディレクトリの引数は無く、posix_spawn_file_actions_addchdir_np は移植できないので、起こす間だけこのプロセスの
 // 作業ディレクトリを移す。
 // mosatest は 1 本の流れで動くのでほかと取り合わない。そのためパスは前もってすべて絶対にしておく。
@@ -46,6 +46,8 @@ namespace mosa {
 namespace {
 
 constexpr std::array<std::string_view, 2> kEditions{"en", "ja"};
+// 作業場所の中で消して作り直す唯一の名前。--work にマニュアル原本や ~ を渡されても既存ディレクトリを消さない（BUG-15A）。
+constexpr std::string_view kOutDir = "mosatest-manual-out";
 constexpr std::string_view kPrompt = "?- ";
 constexpr std::string_view kReadme = "README.md";
 constexpr std::string_view kSystem = "system";
@@ -460,8 +462,53 @@ void run_edition(Runner& runner, const Edition& edition, const std::filesystem::
   }
 }
 
+bool same_manual_path(const std::filesystem::path& left, const std::filesystem::path& right) {
+  std::error_code error;
+  const bool same = std::filesystem::equivalent(left, right, error);
+  return !error && same;
+}
+
+std::filesystem::path canonical_or_normal(const std::filesystem::path& path) {
+  std::error_code error;
+  const std::filesystem::path canon = std::filesystem::weakly_canonical(path, error);
+  return error ? path.lexically_normal() : canon;
+}
+
+// 隔離先 scratch がマニュアル原本やその版、あるいは原本を内包する祖先と重なれば、章の掃除で原本を消しうるため拒否する。
+bool scratch_overlaps_manual(const std::filesystem::path& scratch, const std::filesystem::path& dir) {
+  const std::filesystem::path canon_dir = canonical_or_normal(dir);
+  const std::filesystem::path canon_scratch = canonical_or_normal(scratch);
+  for (const std::string_view edition : kEditions) {
+    const std::filesystem::path sub = dir / path_from_utf8(edition);
+    const std::filesystem::path canon_sub = canonical_or_normal(sub);
+    if (canon_scratch == canon_sub || same_manual_path(scratch, sub) || same_manual_path(canon_scratch, sub)) {
+      return true;
+    }
+  }
+  for (std::filesystem::path cur = canon_dir;; cur = cur.parent_path()) {
+    if (cur == canon_scratch || same_manual_path(canon_scratch, cur) || same_manual_path(scratch, cur)) return true;
+    if (cur == cur.parent_path()) break;
+  }
+  return false;
+}
+
+// 隔離先および直下の io/en/ja は未存在か通常ディレクトリのみ許可し、記号リンク経由の外部削除を防ぐ。
+bool usable_scratch_dir(const std::filesystem::path& path) {
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(path, error);
+  if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
+  if (!std::filesystem::status_known(status)) return false;
+  return !std::filesystem::is_symlink(status) && std::filesystem::is_directory(status);
+}
+
 std::optional<Runner> make_runner(const ManualArgs& args, const std::filesystem::path& self,
-                                  const std::filesystem::path& work) {
+                                  const std::filesystem::path& scratch) {
+  for (const std::filesystem::path& dir : {scratch, scratch / "io", scratch / "en", scratch / "ja"}) {
+    if (!usable_scratch_dir(dir)) {
+      std::cerr << message("bench_cannot_write", {utf8_from_path(dir)}) << '\n';
+      return std::nullopt;
+    }
+  }
   Runner runner;
   std::error_code error;
   runner.suffix = utf8_from_path(self.extension());
@@ -473,7 +520,7 @@ std::optional<Runner> make_runner(const ManualArgs& args, const std::filesystem:
   const std::filesystem::path real = std::filesystem::weakly_canonical(runner.mosa, unresolved);
   if (!error && !unresolved) runner.mosa = real;
   runner.tools = runner.mosa.parent_path();
-  runner.io = work / "io";
+  runner.io = scratch / "io";
   if (!error) std::filesystem::create_directories(runner.io, error);
   if (error) {
     std::cerr << message("bench_cannot_write", {utf8_from_path(runner.io)}) << '\n';
@@ -631,16 +678,27 @@ int run_manual(const ManualArgs& args) {
     std::cerr << message("diff_no_self") << '\n';
     return 1;
   }
-  std::error_code error;
+  std::error_code dir_error;
   const std::filesystem::path shown = path_from_utf8(args.dir);
-  const std::filesystem::path dir = std::filesystem::absolute(shown, error);
-  bool editions = !error;
+  const std::filesystem::path dir = std::filesystem::absolute(shown, dir_error);
+  bool editions = !dir_error;
   for (const std::string_view edition : kEditions) {
-    editions = editions && std::filesystem::is_directory(dir / path_from_utf8(edition), error);
+    std::error_code sub_error;
+    editions = editions && std::filesystem::is_directory(dir / path_from_utf8(edition), sub_error) && !sub_error;
   }
-  const std::filesystem::path work = std::filesystem::absolute(path_from_utf8(args.work), error);
-  if (!editions || error) {
+  if (!editions) {
     std::cerr << message("manual_no_editions", {args.dir}) << '\n';
+    return 2;
+  }
+  std::error_code work_error;
+  const std::filesystem::path work = std::filesystem::absolute(path_from_utf8(args.work), work_error);
+  if (args.work.empty() || work_error) {
+    std::cerr << message("bench_cannot_write", {args.work}) << '\n';
+    return 2;
+  }
+  const std::filesystem::path scratch = work / kOutDir;
+  if (scratch_overlaps_manual(scratch, dir)) {
+    std::cerr << message("manual_work_overlaps", {args.work, args.dir}) << '\n';
     return 2;
   }
   std::vector<std::string> problems;
@@ -648,7 +706,7 @@ int run_manual(const ManualArgs& args) {
   const std::optional<Edition> ja = load_edition(dir, shown, kEditions[1], problems);
   if (!en || !ja) return 2;
   check_editions(*en, *ja, shown, problems);
-  std::optional<Runner> runner = make_runner(args, *self, work);
+  std::optional<Runner> runner = make_runner(args, *self, scratch);
   if (!runner) return 1;
   if (const int code = check_system(*runner, args.all_tables, *en, *ja, shown, problems); code != 0) return code;
   // 何も確かめずに「失敗 0」で通ったことにしない。誤りがあればそちらを出して 1 にする。
@@ -657,8 +715,8 @@ int run_manual(const ManualArgs& args) {
     return 2;
   }
   for (const std::string& problem : problems) std::cout << problem << '\n';
-  run_edition(*runner, *en, work);
-  run_edition(*runner, *ja, work);
+  run_edition(*runner, *en, scratch);
+  run_edition(*runner, *ja, scratch);
   runner->failed += problems.size();
   std::cout << message("manual_summary", {std::to_string(runner->checked), std::to_string(runner->skipped),
                                           std::to_string(runner->failed)})

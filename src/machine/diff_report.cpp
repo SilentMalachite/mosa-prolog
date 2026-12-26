@@ -10,6 +10,7 @@
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <fstream>
@@ -274,7 +275,31 @@ void write_markdown(std::ostream& out, const std::vector<Section>& sections) {
   out << "- `unreadable`: the assembled goal text does not read back as one term.\n";
 }
 
+// 既存の agreement.json（本物の生成物とテスト用の {"directories": 断片）と隣接 .md の生成ヘッダ。
+constexpr std::array<std::string_view, 2> kAgreementJsonPrefixes{
+    R"({"schemaVersion":1,"label":"interpreter = translated",)",
+    R"({"directories":)",
+};
+constexpr std::array<std::string_view, 2> kAgreementMdPrefixes{
+    "# Interpreter / translated agreement\n",
+    "# Interpreter / translated agreement\r\n",
+};
+
 }  // namespace
+
+AgreementReportStatus check_agreement_report(const std::filesystem::path& json) {
+  const std::filesystem::path md = std::filesystem::path{json}.replace_extension(".md");
+  if (extension_is(json, ".md") || same_report_file(json, md)) {
+    return AgreementReportStatus{AgreementReportCheck::SameName, md};
+  }
+  if (!can_overwrite_json_report(json, kAgreementJsonPrefixes)) {
+    return AgreementReportStatus{AgreementReportCheck::Refused, json};
+  }
+  if (!can_overwrite_markdown_report(md, kAgreementMdPrefixes)) {
+    return AgreementReportStatus{AgreementReportCheck::Refused, md};
+  }
+  return AgreementReportStatus{AgreementReportCheck::Ok, {}};
+}
 
 void count_shape(DiffStats& stats, std::string_view shape) {
   for (DiffShape& item : stats.untranslated) {
@@ -294,6 +319,7 @@ std::string diff_label(const std::filesystem::path& dir) {
 }
 
 bool write_agreement(const std::filesystem::path& json, std::string_view label, const DiffStats& stats) {
+  if (check_agreement_report(json).kind != AgreementReportCheck::Ok) return false;
   std::vector<Section> sections;
   if (std::ifstream in{json, std::ios::binary}) {
     const std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};

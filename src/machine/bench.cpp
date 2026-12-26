@@ -143,9 +143,11 @@ std::optional<std::int64_t> parse_count(std::string_view text) {
 // 表の ms は画面と同じ丸め。CI はこの値をコミット済みの docs/bench.json と比べる。
 bool write_report(const BenchArgs& args, std::int64_t interpreter, std::int64_t translated, const std::string& ratio) {
   if (args.report.empty()) return true;
+  const std::filesystem::path report_path = path_from_utf8(args.report);
   const BenchResult result{args.file, args.count, round_ms(interpreter), round_ms(translated), ratio};
-  if (write_bench_report(path_from_utf8(args.report), result)) return true;
-  std::cerr << message("bench_cannot_write", {args.report}) << '\n';
+  if (write_bench_report(report_path, result)) return true;
+  const std::string_view key = can_write_bench_report(report_path) ? "bench_cannot_write" : "report_refused";
+  std::cerr << message(key, {args.report}) << '\n';
   return false;
 }
 
@@ -178,6 +180,11 @@ BenchArgs parse_bench_args(std::span<const std::string_view> args) {
 }
 
 int run_bench(const BenchArgs& args) {
+  // 非互換な既存 JSON や記号リンクは長い計測やビルドの前に断る（BUG-15C）。
+  if (!args.report.empty() && !can_write_bench_report(path_from_utf8(args.report))) {
+    std::cerr << message("report_refused", {args.report}) << '\n';
+    return 1;
+  }
   const auto self = executable_path();
   if (!self) {
     std::cerr << message("bench_not_found", {"mosa"}) << '\n';

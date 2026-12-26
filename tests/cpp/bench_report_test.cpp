@@ -77,6 +77,45 @@ void check_control(const std::filesystem::path& json) {
   mosa_test::check(text.find("\"interpreter_ms\":2,") == std::string::npos, "escaped control key replaced");
 }
 
+// BUG-15C。既存の任意 JSON や空白のみのファイル・記号リンクを上書きせず保護し、0B 空ファイルは許可する。
+void check_protect_existing(const std::filesystem::path& dir) {
+  const auto write_raw = [](const std::filesystem::path& path, std::string_view text) {
+    std::ofstream out{path, std::ios::binary | std::ios::trunc};
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  };
+  const std::string tsconfig = "{\"compilerOptions\":{\"strict\":true}}\n";
+  const std::string foreign = "{\"other\":[\n  {\"file\":\"bench/tak.pl\",\"count\":1}\n]}\n";
+  for (const auto& [name, content] : {std::pair<std::string, std::string>{"tsconfig.json", tsconfig},
+                                      std::pair<std::string, std::string>{"foreign.json", foreign},
+                                      std::pair<std::string, std::string>{"spaces.json", " \n"}}) {
+    const auto path = dir / name;
+    write_raw(path, content);
+    mosa_test::check(!mosa::write_bench_report(path, {"bench/tak.pl", 1, 10, 2, "5.0"}), name + ": refused");
+    mosa_test::check(read_all(path) == content, name + ": preserved");
+  }
+  const auto empty = dir / "empty.json";
+  write_raw(empty, "");
+  mosa_test::check(mosa::write_bench_report(empty, {"bench/tak.pl", 1, 10, 2, "5.0"}), "0-byte json allowed");
+  mosa_test::check(mosa::write_bench_report(empty, {"bench/tak.pl", 1, 12, 2, "6.0"}), "second write allowed");
+  std::error_code error;
+  const auto dangle = dir / "dangle.json";
+  const auto missing = dir / "missing_target.json";
+  std::filesystem::remove(dangle, error);
+  std::filesystem::remove(missing, error);
+  std::filesystem::create_symlink(missing, dangle, error);
+  if (error) return;
+  mosa_test::check(!mosa::write_bench_report(dangle, {"bench/tak.pl", 1, 10, 2, "5.0"}), "dangling symlink refused");
+  mosa_test::check(!std::filesystem::exists(missing, error), "dangling target not created");
+  const auto live_target = dir / "live_target.json";
+  const auto live_link = dir / "live_link.json";
+  std::filesystem::remove(live_link, error);
+  write_raw(live_target, tsconfig);
+  std::filesystem::create_symlink(live_target, live_link, error);
+  mosa_test::check(!error, "create live symlink");
+  mosa_test::check(!mosa::write_bench_report(live_link, {"bench/tak.pl", 1, 10, 2, "5.0"}), "live symlink refused");
+  mosa_test::check(read_all(live_target) == tsconfig, "live symlink target preserved");
+}
+
 int main() {
   const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "bench_report_test";
   std::error_code error;
@@ -86,5 +125,6 @@ int main() {
   check_upsert(dir / "bench.json");
   check_quote(dir / "quoted.json");
   check_control(dir / "control.json");
+  check_protect_existing(dir);
   return mosa_test::failures();
 }

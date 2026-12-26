@@ -6,6 +6,7 @@
 #include "report_text.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@ namespace mosa {
 namespace {
 
 constexpr std::string_view kEntryPrefix = "{\"file\":";
+constexpr std::array<std::string_view, 1> kBenchJsonPrefixes{R"({"generated":"mosatest --bench --report)"};
 
 std::string entry_text(const BenchResult& result) {
   return std::string{kEntryPrefix} + json_quote(result.file) + ",\"count\":" + std::to_string(result.count) +
@@ -42,7 +44,12 @@ std::vector<std::string> read_entries(const std::filesystem::path& json) {
 
 }  // namespace
 
+bool can_write_bench_report(const std::filesystem::path& json) {
+  return can_overwrite_json_report(json, kBenchJsonPrefixes);
+}
+
 bool write_bench_report(const std::filesystem::path& json, const BenchResult& result) {
+  if (!can_write_bench_report(json)) return false;
   std::vector<std::string> entries = read_entries(json);
   // 鍵は行の頭の {"file":"…", までで比べる。ほかのファイルの名がこの名で始まっても、閉じの " と , で分かれる。
   const std::string key = std::string{kEntryPrefix} + json_quote(result.file) + ",";
