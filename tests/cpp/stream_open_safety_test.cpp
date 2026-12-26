@@ -611,6 +611,71 @@ void check_recreate_rebind_failure_keeps_file_id_consistent() {
   fresh(path);
 }
 
+// BUG-13（P3-03）。append_bytes の削除後再作成が probe 失敗で中断されたとき、
+// 差し替えられた別ファイルは誤削除せず、未差し替えの空ファイルだけを掃除する。
+std::string g_p303_target;
+std::string g_p303_swap_src;
+std::atomic<bool> g_p303_swapped{false};
+
+std::optional<mosa::IdentityProbeStatus> fail_recreate_and_swap() {
+  if (!g_p303_swap_src.empty()) {
+    std::error_code ec;
+    std::filesystem::rename(mosa::path_from_utf8(g_p303_swap_src), mosa::path_from_utf8(g_p303_target), ec);
+    if (!ec) g_p303_swapped.store(true, std::memory_order_relaxed);
+  }
+  return mosa::IdentityProbeStatus::Error;
+}
+
+void check_recreate_cleanup_checks_identity() {
+  const auto path_a = tmp_path("bug13_p303_a.txt");
+  const auto path_b = tmp_path("bug13_p303_b.txt");
+  const std::string data_b(30000, 'Z');
+  // ケース A: 再作成直後の probe 失敗時に別ファイル B へ差し替わっていても B を誤削除しない。
+  put_file(path_a, "INIT,");
+  put_file(path_b, data_b);
+  {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path_a + "', append, _, [alias(p303_a)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "p303a: open append");
+    fresh(path_a);
+    g_p303_target = path_a;
+    g_p303_swap_src = path_b;
+    g_p303_swapped.store(false, std::memory_order_relaxed);
+    const auto prev = mosa::set_identity_probe_hook(&fail_recreate_and_swap);
+    const auto res = machine->query("write(p303_a, tail), catch((flush_output(p303_a), fail), error(E, _), true), "
+                                    "nonvar(E), E = system_error.");
+    mosa::set_identity_probe_hook(prev);
+    mosa_test::check(res.kind == mosa::StopKind::Success, "p303a: recreate probe error must raise system_error");
+    if (g_p303_swapped.load(std::memory_order_relaxed)) {
+      mosa_test::check(holds(path_a, data_b),
+                       "p303a: recreate failure must not unlink swapped B, got size=" +
+                           std::to_string(slurp(path_a).value_or("").size()));
+    }
+    (void)machine->query("close(p303_a, [force(true)]).");
+  }
+  // ケース B: 差し替えが無いときは再作成した空ファイルを掃除してゴミを残さない。
+  put_file(path_a, "INIT,");
+  {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path_a + "', append, _, [alias(p303_b)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "p303b: open append");
+    fresh(path_a);
+    g_p303_target = path_a;
+    g_p303_swap_src.clear();
+    const auto prev = mosa::set_identity_probe_hook(&fail_recreate_and_swap);
+    const auto res = machine->query("write(p303_b, tail), catch((flush_output(p303_b), fail), error(E, _), true), "
+                                    "nonvar(E), E = system_error.");
+    mosa::set_identity_probe_hook(prev);
+    mosa_test::check(res.kind == mosa::StopKind::Success, "p303b: recreate probe error must raise system_error");
+    std::error_code ec;
+    mosa_test::check(!std::filesystem::exists(mosa::path_from_utf8(path_a), ec) && !ec,
+                     "p303b: failed recreate must remove its own empty file");
+    (void)machine->query("close(p303_b, [force(true)]).");
+  }
+  fresh(path_a);
+  fresh(path_b);
+}
+
 }  // namespace
 
 int main() {
@@ -632,5 +697,6 @@ int main() {
   check_empty_write_open_settles_peers();
   check_discard_created_never_deletes_swapped_or_nonempty();
   check_recreate_rebind_failure_keeps_file_id_consistent();
+  check_recreate_cleanup_checks_identity();
   return mosa_test::failures();
 }

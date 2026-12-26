@@ -329,12 +329,23 @@ bool ftruncate_fd(int fd, std::size_t size) {
   return rc == 0;
 }
 
-// 自分が新規作成した 0B 通常ファイルが同一実体のまま残っているときだけ削除する（P1-15）。
-// 差し替えられた別ファイル・外部書き込み済みファイル・シンボリックリンク自体は絶対に削除しない。
-void unlink_if_created_empty(const std::filesystem::path& path, const std::optional<FileIdentity>& expected) noexcept {
+// フックを経由せず開いている fd 自身の実体 ID を取得する（失敗時の同一実体クリーンアップ用、P3-03）。
+std::optional<FileIdentity> raw_regular_identity_fd(int fd) noexcept {
+  struct stat st{};
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return std::nullopt;
+  FileIdentity out;
+  out.volume = static_cast<std::uint64_t>(st.st_dev);
+  out.id_low = static_cast<std::uint64_t>(st.st_ino);
+  return out;
+}
+
+// 指定パスが通常ファイル（非シンボリックリンク）かつ実体条件を満たすときだけ削除する（P1-15・P3-03）。
+void unlink_if_matching_regular(const std::filesystem::path& path, const std::optional<FileIdentity>& expected,
+                                bool require_empty) noexcept {
   struct stat st{};
   if (::lstat(path.c_str(), &st) != 0) return;
-  if (!S_ISREG(st.st_mode) || st.st_size != 0) return;
+  if (!S_ISREG(st.st_mode)) return;
+  if (require_empty && st.st_size != 0) return;
   if (expected) {
     if (static_cast<std::uint64_t>(st.st_dev) != expected->volume ||
         static_cast<std::uint64_t>(st.st_ino) != expected->id_low) {
@@ -342,6 +353,12 @@ void unlink_if_created_empty(const std::filesystem::path& path, const std::optio
     }
   }
   (void)::unlink(path.c_str());
+}
+
+// 自分が新規作成した 0B 通常ファイルが同一実体のまま残っているときだけ削除する（P1-15）。
+// 差し替えられた別ファイル・外部書き込み済みファイル・シンボリックリンク自体は絶対に削除しない。
+void unlink_if_created_empty(const std::filesystem::path& path, const std::optional<FileIdentity>& expected) noexcept {
+  unlink_if_matching_regular(path, expected, true);
 }
 
 #endif
@@ -511,13 +528,16 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
   // 元の実体が消え、同じパスにも別ファイルやディレクトリが無ければ m5_tail_gone 互換で再作成する。
   std::error_code ec;
   if (std::filesystem::exists(path, ec) || ec) return false;
-  const HANDLE fresh =
-      CreateFileW(path.c_str(), kAppendAccess, kWinShare, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const HANDLE fresh = CreateFileW(path.c_str(), kAppendAccess | DELETE, kWinShare, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
   if (fresh == INVALID_HANDLE_VALUE) return false;
   const ProbeResult probed = probe_handle(fresh);
   if (probed.status != IdentityProbeStatus::Regular || !write_stream_handle(fresh, bytes)) {
+    // パス経由の DeleteFileW は差し替え競合を起こすため、新規作成したハンドル自身へ削除属性を付与する（P3-03）。
+    FILE_DISPOSITION_INFO disp{};
+    disp.DeleteFile = TRUE;
+    (void)SetFileInformationByHandle(fresh, FileDispositionInfo, &disp, sizeof(disp));
     CloseHandle(fresh);
-    DeleteFileW(path.c_str());
     return false;
   }
   CloseHandle(fresh);
@@ -674,8 +694,12 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     if (fresh < 0) return false;
     const ProbeResult probed = probe_fd(fresh);
     if (probed.status != IdentityProbeStatus::Regular || !append_fd_atomic(fresh, bytes)) {
+      const auto created_id =
+          probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity}
+                                                        : raw_regular_identity_fd(fresh);
       ::close(fresh);
-      ::unlink(path.c_str());
+      // 実体 ID が取れれば同一実体のみ削除し（途中書き込み時も掃除）、取れなければ 0B 通常ファイルのみ削除する（P3-03）。
+      unlink_if_matching_regular(path, created_id, !created_id.has_value());
       return false;
     }
     close_raw(raw_, open_);
