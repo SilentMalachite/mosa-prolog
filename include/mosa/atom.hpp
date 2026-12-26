@@ -25,6 +25,7 @@ class AtomTable {
   void swap(AtomTable& other) noexcept;
 
   [[nodiscard]] std::uint32_t intern(std::string_view text);
+  // Unicode スカラ値（U+0000..U+D7FF、U+E000..U+10FFFF）1 字の原子。それ以外は std::abort() で止まる。
   [[nodiscard]] std::uint32_t intern_char(char32_t code);
   [[nodiscard]] bool valid(std::uint32_t id) const;
   [[nodiscard]] bool ascii(std::uint32_t id) const;

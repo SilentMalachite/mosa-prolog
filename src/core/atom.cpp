@@ -3,6 +3,7 @@
 // ResourceLimit の宣言だけが要る（intern の上限）。Heap 本体は使わない。
 #include "mosa/heap.hpp"
 
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <utility>
@@ -10,7 +11,11 @@
 namespace mosa {
 namespace {
 
+bool is_scalar(char32_t code) { return code <= 0x10FFFFU && (code < 0xD800U || code > 0xDFFFU); }
+
 void append_utf8(std::string& text, char32_t code) {
+  // 文字は常に 1 つの Unicode スカラ値（SPEC 第 4 節）。非スカラ値から不正 UTF-8 の原子を作らないよう Release でも止める。
+  if (!is_scalar(code)) [[unlikely]] std::abort();
   const auto push = [&text](unsigned int byte) {
     text.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
   };

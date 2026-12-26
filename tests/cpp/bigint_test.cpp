@@ -2,12 +2,21 @@
 // 計画のタスク 2 の 11 の検査。各検査の中の追加の行は、境界（0 の符号、INT64_MIN、語の境目の繰り上がり、
 // Algorithm D の足し戻し、上位の 0 の語の正規化）を押さえる。
 
+#include "core/bigint_limbs.hpp"
 #include "harness.hpp"
 #include "mosa/bigint.hpp"
+#include "mosa/exe_path.hpp"
+#include "mosa/path_text.hpp"
+#include "mosa/process.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -344,9 +353,107 @@ void check_key() {
                    "key pinned values");
 }
 
+// ゼロ除算で UB（空 span 参照やハードウェア /0）を踏まず std::abort() で止まることを子プロセスで確かめる。
+int run_abort_probe(std::string_view mode) {
+  if (mode == "--abort-div-small-zero" || mode == "--abort-div-small-empty-zero") {
+    mosa::Limbs limbs = mode == "--abort-div-small-zero" ? mosa::Limbs{42} : mosa::Limbs{};
+    const std::uint32_t rem = mosa::divide_small(limbs, 0);
+    std::cerr << "RETURNED:" << rem << '\n';
+    return 0;
+  }
+  mosa::BigQuotient got;
+  if (mode == "--abort-div-zero-truncate") {
+    got = mosa::divide_truncate(BigInt(42), BigInt(0));
+  } else if (mode == "--abort-div-zero-truncate-zero") {
+    got = mosa::divide_truncate(BigInt(0), BigInt(0));
+  } else if (mode == "--abort-div-zero-floor") {
+    got = mosa::divide_floor(BigInt(-42), BigInt(0));
+  } else if (mode == "--abort-div-zero-big") {
+    got = mosa::divide_truncate(pow2(100), BigInt(0));
+  } else {
+    return 2;
+  }
+  std::cerr << "RETURNED:" << got.quotient.is_zero() << ':' << got.remainder.is_zero() << '\n';
+  return 0;
+}
+
+bool is_clean_abort(const std::optional<int>& status, std::string_view log) {
+  if (!status || *status == 0 || *status == 2) return false;
+  // POSIX の SIGSEGV/SIGFPE と Windows のアクセス違反・整数 0 除算は UB 由来の墜落なので拒む。
+  if (*status == 139 || *status == 136) return false;
+  if (*status == static_cast<int>(0xC0000005U) || *status == static_cast<int>(0xC0000094U)) return false;
+  return log.find("RETURNED") == std::string_view::npos &&
+         log.find("UndefinedBehaviorSanitizer") == std::string_view::npos &&
+         log.find("runtime error:") == std::string_view::npos &&
+         log.find("SEGV") == std::string_view::npos &&
+         log.find("FPE") == std::string_view::npos &&
+         log.find("buffer-overflow") == std::string_view::npos;
+}
+
+void check_div_zero_aborts() {
+  const auto self = mosa::executable_path();
+  mosa_test::check(self.has_value(), "div_zero: executable_path is available");
+  if (!self) return;
+  const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "bigint_abort";
+  std::filesystem::create_directories(dir);
+  constexpr std::array<std::string_view, 6> kModes{{
+      "--abort-div-zero-truncate",
+      "--abort-div-zero-truncate-zero",
+      "--abort-div-zero-floor",
+      "--abort-div-zero-big",
+      "--abort-div-small-zero",
+      "--abort-div-small-empty-zero",
+  }};
+  for (const std::string_view mode : kModes) {
+    const std::filesystem::path log = dir / (std::string{mode.substr(2)} + ".log");
+    std::error_code ec;
+    std::filesystem::remove(log, ec);
+    const std::array<std::string, 2> args{mosa::utf8_from_path(*self), std::string{mode}};
+    const std::optional<int> status = mosa::run_process(args, log);
+    std::ifstream in(log, std::ios::binary);
+    const std::string out((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    mosa_test::check(is_clean_abort(status, out), "div_zero clean abort: " + std::string{mode});
+  }
+}
+
+void check_nonfinite_double() {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  const double snan = std::numeric_limits<double>::signaling_NaN();
+  const std::array<double, 5> bad{{inf, -inf, qnan, std::copysign(qnan, -1.0), snan}};
+  for (const double value : bad) {
+    const BigInt result = mosa::from_integral_double(value);
+    mosa_test::check(result.is_zero() && !result.negative(), "from_double nonfinite yields canonical zero");
+  }
+  const BigInt neg_half = mosa::from_integral_double(-0.5);
+  mosa_test::check(mosa::from_integral_double(0.5).is_zero() && neg_half.is_zero() && !neg_half.negative() &&
+                       mosa::from_integral_double(3.75) == BigInt(3) &&
+                       mosa::from_integral_double(-3.75) == BigInt(-3),
+                   "from_double fractional truncates toward zero");
+}
+
+void check_invalid_radix() {
+  const BigInt big = pow2(100);
+  mosa_test::check(mosa::to_text(BigInt(0), 2) == "0" && mosa::to_text(BigInt(35), 36) == "z" &&
+                       mosa::to_text(BigInt(-36), 36) == "-10",
+                   "radix valid boundaries");
+  const std::string big36 = mosa::to_text(big, 36);
+  mosa_test::check(!big36.empty() && mosa::parse_magnitude(big36, 36) == big, "radix 36 round trip");
+  // ASan の範囲外読み取りを無限ループより先に見るため、37 以上を 0・1 より先に試す。
+  const std::array<unsigned, 5> bad{{37U, 100U, std::numeric_limits<unsigned>::max(), 0U, 1U}};
+  const std::array<BigInt, 4> values{{BigInt(0), BigInt(42), BigInt(-12345), big}};
+  for (const unsigned radix : bad) {
+    mosa_test::check(!mosa::parse_magnitude("0", radix).has_value(), "parse_magnitude rejects bad radix");
+    for (const BigInt& value : values) {
+      mosa_test::check(mosa::to_text(value, radix).empty(), "to_text returns empty on bad radix");
+    }
+  }
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2) return run_abort_probe(argv[1]);
   check_round_trip();
   check_int64_edges();
   check_parity();
@@ -356,6 +463,9 @@ int main() {
   check_gcd_pow();
   check_to_double();
   check_from_double();
+  check_nonfinite_double();
+  check_div_zero_aborts();
+  check_invalid_radix();
   check_karatsuba();
   check_factorial();
   check_key();

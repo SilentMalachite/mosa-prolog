@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +24,8 @@ struct Chunk {
 };
 
 Chunk chunk_for(unsigned radix) {
+  // 0 と 1 は scale が増えず無限ループになり、kDigits を超える基数は字面を持たないため二重防御で止める。
+  if (radix < 2 || radix > kDigits.size()) [[unlikely]] std::abort();
   std::uint64_t scale = 1;
   unsigned digits = 0;
   while (scale * radix <= kLimbMask) {
@@ -50,6 +53,8 @@ std::uint64_t join_limbs(LimbSpan limbs) {
 
 // 下の桁から 1 語ぶんずつ割り出す 2 乗のアルゴリズム。最後の切れのほかは、上の 0 の桁も書く。
 std::string to_text(const BigInt& value, unsigned radix) {
+  // parse_magnitude と対称に 2〜36 の外は空文字列を返す。値が 0 でも不正な基数を黙って通さないよう先に確かめる。
+  if (radix < 2 || radix > kDigits.size()) return {};
   if (value.is_zero()) return "0";
   const Chunk chunk = chunk_for(radix);
   Limbs rest = BigIntAccess::limbs(value);
@@ -110,7 +115,8 @@ std::optional<double> to_double(const BigInt& value) {
 
 // 仮数を 53 ビットの整数に取り出せば、値は仮数 × 2^(指数 − 53) で正確に表せる。整数値なので右シフトは 0 だけを落とす。
 BigInt from_integral_double(double value) {
-  if (value == 0.0) return BigInt();
+  // NaN や ±Inf を ldexp から int64 へ写すと未定義動作（[conv.fpint]）になるため、0 と同じく入口で返す。
+  if (!std::isfinite(value) || value == 0.0) return BigInt{};
   int exponent = 0;
   const double fraction = std::frexp(std::fabs(value), &exponent);
   const BigInt mantissa(static_cast<std::int64_t>(std::ldexp(fraction, 53)));

@@ -57,8 +57,8 @@ struct BigQuotient {
   BigInt remainder;
 };
 
-[[nodiscard]] BigQuotient divide_truncate(const BigInt& a, const BigInt& b);  // 前提 b ≠ 0。余りは a の符号
-[[nodiscard]] BigQuotient divide_floor(const BigInt& a, const BigInt& b);     // 前提 b ≠ 0。余りは b の符号
+[[nodiscard]] BigQuotient divide_truncate(const BigInt& a, const BigInt& b);  // 前提 b ≠ 0（0 は std::abort()）。余りは a の符号
+[[nodiscard]] BigQuotient divide_floor(const BigInt& a, const BigInt& b);     // 前提 b ≠ 0（0 は std::abort()）。余りは b の符号
 // shift_left と power は結果の語を先に確保する。大きすぎる bits や exponent では std::bad_alloc か
 // std::length_error を投げるので、呼ぶ側（算術の組み込み）が結果の大きさを先に見積もって止める。
 [[nodiscard]] BigInt shift_left(const BigInt& a, std::uint64_t bits);
@@ -69,11 +69,11 @@ struct BigQuotient {
 [[nodiscard]] BigInt bit_not(const BigInt& a);
 [[nodiscard]] BigInt gcd(const BigInt& a, const BigInt& b);  // 非負
 [[nodiscard]] BigInt power(const BigInt& base, std::uint64_t exponent);
-[[nodiscard]] std::string to_text(const BigInt& value, unsigned radix = 10);  // 負なら '-' を先に。小文字。前提 2〜36
+[[nodiscard]] std::string to_text(const BigInt& value, unsigned radix = 10);  // 負なら '-' を先に。小文字。2〜36 の外は空文字列
 // 数字だけ（符号、'_'、接頭辞なし）。radix は 2〜36。空の字面、範囲外の radix、数字でない字は nullopt。
 [[nodiscard]] std::optional<BigInt> parse_magnitude(std::string_view digits, unsigned radix);
 [[nodiscard]] std::optional<double> to_double(const BigInt& value);  // 最近接偶数。範囲外は nullopt
-[[nodiscard]] BigInt from_integral_double(double value);             // 前提: 有限で整数値
+[[nodiscard]] BigInt from_integral_double(double value);             // 前提: 有限で整数値（NaN と ±Inf は 0）
 // src/core/fnv.hpp の式。magnitude は正規形（最後の語が 0 でない、ADR 0025 の Box）でなければならない。同じ値でも
 // 0 の語を後ろに持つと別の鍵になる。呼び手はヒープか IR の語を渡し、どちらも正規形を保つ（レビュー N-03）。
 [[nodiscard]] std::uint64_t big_key(bool negative, std::span<const std::uint64_t> magnitude);

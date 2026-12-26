@@ -6,13 +6,22 @@
 
 #include "harness.hpp"
 #include "mosa/atom.hpp"
+#include "mosa/exe_path.hpp"
+#include "mosa/path_text.hpp"
+#include "mosa/process.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <optional>
 #include <new>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -131,9 +140,95 @@ void move_keeps_invariants() {
                    "a self move changes nothing");
 }
 
-int main() {
+namespace {
+
+// 有効な Unicode スカラ値の各 UTF-8 長の境界が正確なバイト列と ASCII 判定で intern されることを確かめる。
+void check_intern_char_scalars() {
+  mosa::AtomTable table;
+  struct Case {
+    char32_t code;
+    std::string_view expected;
+    bool is_ascii;
+  };
+  const std::array<Case, 10> cases{{
+      {U'\0', std::string_view{"\0", 1}, true},
+      {0x007FU, "\x7F", true},
+      {0x0080U, "\xC2\x80", false},
+      {0x07FFU, "\xDF\xBF", false},
+      {0x0800U, "\xE0\xA0\x80", false},
+      {0xD7FFU, "\xED\x9F\xBF", false},
+      {0xE000U, "\xEE\x80\x80", false},
+      {0xFFFFU, "\xEF\xBF\xBF", false},
+      {0x10000U, "\xF0\x90\x80\x80", false},
+      {0x10FFFFU, "\xF4\x8F\xBF\xBF", false},
+  }};
+  for (const Case& item : cases) {
+    const std::uint32_t id = table.intern_char(item.code);
+    mosa_test::check(table.valid(id) && table.name(id) == item.expected && table.ascii(id) == item.is_ascii &&
+                         table.intern_char(item.code) == id,
+                     "intern_char encodes valid scalar boundary");
+  }
+}
+
+int run_bad_scalar_probe(std::string_view mode) {
+  char32_t code = 0;
+  if (mode == "--abort-char-d800") code = 0xD800U;
+  else if (mode == "--abort-char-dfff") code = 0xDFFFU;
+  else if (mode == "--abort-char-110000") code = 0x110000U;
+  else if (mode == "--abort-char-200000") code = 0x200000U;
+  else if (mode == "--abort-char-max") code = 0xFFFFFFFFU;
+  else return 2;
+  mosa::AtomTable table;
+  const std::uint32_t id = table.intern_char(code);
+  std::cerr << "RETURNED:" << id << '\n';
+  return 0;
+}
+
+bool is_clean_abort(const std::optional<int>& status, std::string_view log) {
+  if (!status || *status == 0 || *status == 2) return false;
+  if (*status == 139 || *status == 136) return false;
+  if (*status == static_cast<int>(0xC0000005U) || *status == static_cast<int>(0xC0000094U)) return false;
+  return log.find("RETURNED") == std::string_view::npos &&
+         log.find("UndefinedBehaviorSanitizer") == std::string_view::npos &&
+         log.find("runtime error:") == std::string_view::npos &&
+         log.find("SEGV") == std::string_view::npos &&
+         log.find("FPE") == std::string_view::npos &&
+         log.find("buffer-overflow") == std::string_view::npos;
+}
+
+void check_intern_char_aborts() {
+  const auto self = mosa::executable_path();
+  mosa_test::check(self.has_value(), "intern_char: executable_path is available");
+  if (!self) return;
+  const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "atom_abort";
+  std::filesystem::create_directories(dir);
+  constexpr std::array<std::string_view, 5> kModes{{
+      "--abort-char-d800",
+      "--abort-char-dfff",
+      "--abort-char-110000",
+      "--abort-char-200000",
+      "--abort-char-max",
+  }};
+  for (const std::string_view mode : kModes) {
+    const std::filesystem::path log = dir / (std::string{mode.substr(2)} + ".log");
+    std::error_code ec;
+    std::filesystem::remove(log, ec);
+    const std::array<std::string, 2> args{mosa::utf8_from_path(*self), std::string{mode}};
+    const std::optional<int> status = mosa::run_process(args, log);
+    std::ifstream in(log, std::ios::binary);
+    const std::string out((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    mosa_test::check(is_clean_abort(status, out), "intern_char clean abort: " + std::string{mode});
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2) return run_bad_scalar_probe(argv[1]);
   failed_intern_changes_nothing();
   copy_keeps_own_keys();
   move_keeps_invariants();
+  check_intern_char_scalars();
+  check_intern_char_aborts();
   return mosa_test::failures();
 }

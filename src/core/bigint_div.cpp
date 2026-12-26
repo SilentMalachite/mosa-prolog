@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -92,6 +93,8 @@ MagnitudeQuotient divide_long(LimbSpan u, LimbSpan v) {
 }
 
 MagnitudeQuotient divide_magnitude(LimbSpan u, LimbSpan v) {
+  // 空の除数や未正規化の 0 語のまま divide_long へ進むと空 span 参照や 0 除算の UB になるため Release でも止める。
+  if (v.empty() || v.back() == 0) [[unlikely]] std::abort();
   if (compare_magnitude(u, v) < 0) return {{}, Limbs(u.begin(), u.end())};
   if (v.size() == 1) {
     Limbs quotient(u.begin(), u.end());
@@ -104,6 +107,8 @@ MagnitudeQuotient divide_magnitude(LimbSpan u, LimbSpan v) {
 }  // namespace
 
 std::uint32_t divide_small(Limbs& limbs, std::uint32_t divisor) {
+  // 空の limbs で黙って 0 を返したり、非空で整数 0 除算の UB に入ったりするのを入口で防ぐ（ADR 0025）。
+  if (divisor == 0) [[unlikely]] std::abort();
   std::uint64_t rest = 0;
   for (std::size_t i = limbs.size(); i-- > 0;) {
     const std::uint64_t current = (rest << kLimbBits) | limbs[i];
@@ -115,6 +120,7 @@ std::uint32_t divide_small(Limbs& limbs, std::uint32_t divisor) {
 }
 
 BigQuotient divide_truncate(const BigInt& a, const BigInt& b) {
+  if (b.is_zero()) [[unlikely]] std::abort();
   MagnitudeQuotient parts = divide_magnitude(BigIntAccess::limbs(a), BigIntAccess::limbs(b));
   return {BigIntAccess::make(std::move(parts.quotient), a.negative() != b.negative()),
           BigIntAccess::make(std::move(parts.remainder), a.negative())};
@@ -122,6 +128,7 @@ BigQuotient divide_truncate(const BigInt& a, const BigInt& b) {
 
 // 切り捨ての結果から作る。余りの符号が除数と違うときだけ、商を 1 つ下げて余りに除数を足す。
 BigQuotient divide_floor(const BigInt& a, const BigInt& b) {
+  if (b.is_zero()) [[unlikely]] std::abort();
   BigQuotient result = divide_truncate(a, b);
   if (!result.remainder.is_zero() && result.remainder.negative() != b.negative()) {
     result.quotient = result.quotient - BigInt(1);
