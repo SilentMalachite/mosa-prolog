@@ -2,6 +2,7 @@
 
 #include "spelling.hpp"
 
+#include "../core/utf8.hpp"
 #include "mosa/char_class.hpp"
 
 #include <array>
@@ -159,8 +160,7 @@ std::string same_code_text(std::string_view text) {
     // 壊れたバイトは 0x80 以上なので、U+0080..U+00FF の 2 バイトの列になる。切れた列（E3 81）も 1 バイトずつで、
     // atom_length/2 の数え方と同じ。
     const auto byte = static_cast<unsigned char>(text[index]);
-    out.push_back(static_cast<char>(0xC0U | (byte >> 6U)));
-    out.push_back(static_cast<char>(0x80U | (byte & 0x3FU)));
+    append_utf8_code(out, static_cast<char32_t>(byte));
     ++index;
   }
   return out;

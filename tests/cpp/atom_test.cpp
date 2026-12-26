@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -54,6 +55,8 @@ void check_scalar_boundaries() {
 
 std::optional<char32_t> bad_scalar_for(std::string_view suffix) {
   if (suffix == "d800") return 0xD800U;
+  if (suffix == "dbff") return 0xDBFFU;
+  if (suffix == "dc00") return 0xDC00U;
   if (suffix == "dfff") return 0xDFFFU;
   if (suffix == "110000") return 0x110000U;
   if (suffix == "200000") return 0x200000U;
@@ -70,57 +73,48 @@ int run_probe(std::string_view mode) {
     mosa::prepare_abort_probe();
     std::abort();
   }
+  if (mode == "--probe-throw") {
+    return mosa_test::invoke_abort_target([] { throw std::runtime_error("unexpected exception"); });
+  }
   if (mode.starts_with("--abort-char-")) {
     const auto code = bad_scalar_for(mode.substr(13));
     if (!code) return 2;
     mosa::AtomTable table;
-    mosa_test::enter_abort_probe();
-    const std::uint32_t id = table.intern_char(*code);
-    std::cerr << mosa_test::kAbortReturnedMarker << ':' << id << '\n';
-    return 0;
+    return mosa_test::invoke_abort_target([&] { std::cerr << table.intern_char(*code) << '\n'; });
   }
   if (mode.starts_with("--abort-utf8-")) {
     const auto code = bad_scalar_for(mode.substr(13));
     if (!code) return 2;
     std::string text;
-    mosa_test::enter_abort_probe();
-    mosa::append_utf8_code(text, *code);
-    std::cerr << mosa_test::kAbortReturnedMarker << ':' << text.size() << '\n';
-    return 0;
+    return mosa_test::invoke_abort_target([&] {
+      mosa::append_utf8_code(text, *code);
+      std::cerr << text.size() << '\n';
+    });
   }
   return 2;
 }
 
-// is_clean_abort が誤判定（通常終了・別シグナル・ASan 出力・未到達 abort）を確実に拒むことを確かめる。
-void check_abort_probe_contract(const std::filesystem::path& dir) {
-  const auto self = mosa::executable_path();
-  mosa_test::check(self.has_value(), "abort_probe_contract: executable_path is available");
-  if (!self) return;
-  std::error_code dir_ec;
-  std::filesystem::create_directories(dir, dir_ec);
-  mosa_test::check(!dir_ec, "abort_probe_contract: create_directories succeeded");
-  if (dir_ec) return;
-  bool opened = false;
-  const auto [exit1_status, exit1_log] = mosa_test::run_probe_once(*self, dir / "probe-exit-1.log", "--probe-exit-1", opened);
-  mosa_test::check(opened && exit1_status == 1 && !mosa_test::is_clean_abort(exit1_status, exit1_log),
-                   "abort_probe rejects normal exit(1)");
-  const auto [early_status, early_log] =
-      mosa_test::run_probe_once(*self, dir / "probe-abort-before-enter.log", "--probe-abort-before-enter", opened);
-  mosa_test::check(opened && early_status.has_value() && mosa::exited_by_abort(*early_status) &&
-                       !mosa_test::is_clean_abort(early_status, early_log),
-                   "abort_probe rejects abort before ENTER marker");
+void check_is_clean_abort_rules(const std::optional<int>& abort_status) {
   const std::string enter_lf = std::string{mosa_test::kAbortEnterMarker} + "\n";
   const std::string enter_crlf = std::string{mosa_test::kAbortEnterMarker} + "\r\n";
-  mosa_test::check(mosa_test::is_clean_abort(early_status, enter_lf), "abort_probe accepts clean LF ENTER");
-  mosa_test::check(mosa_test::is_clean_abort(early_status, enter_crlf), "abort_probe accepts clean CRLF ENTER");
-  mosa_test::check(!mosa_test::is_clean_abort(early_status, enter_lf + "==1==ERROR: AddressSanitizer: heap-use-after-free\n"),
-                   "abort_probe rejects AddressSanitizer heap-use-after-free");
-  mosa_test::check(!mosa_test::is_clean_abort(early_status, enter_lf + "==1==ERROR: AddressSanitizer: BUS on unknown address\n"),
-                   "abort_probe rejects AddressSanitizer BUS");
-  mosa_test::check(!mosa_test::is_clean_abort(early_status, enter_lf + "runtime error: applying non-zero offset\n"),
-                   "abort_probe rejects UBSan runtime error");
-  mosa_test::check(!mosa_test::is_clean_abort(early_status, enter_lf + std::string{mosa_test::kAbortReturnedMarker} + ":1\n"),
-                   "abort_probe rejects RETURNED marker");
+  mosa_test::check(mosa_test::is_clean_abort(abort_status, enter_lf), "abort_probe accepts clean LF ENTER");
+  mosa_test::check(mosa_test::is_clean_abort(abort_status, enter_crlf), "abort_probe accepts clean CRLF ENTER");
+  constexpr std::array<std::string_view, 9> kBadLogs{{
+      "MOSA_ABORT_ENTER",
+      "warn\nMOSA_ABORT_ENTER\n",
+      "MOSA_ABORT_ENTER\n==1==ERROR: AddressSanitizer: heap-use-after-free\n",
+      "MOSA_ABORT_ENTER\n==1==ERROR: AddressSanitizer: BUS on unknown address\n",
+      "MOSA_ABORT_ENTER\nruntime error: applying non-zero offset\n",
+      "MOSA_ABORT_ENTER\nMOSA_ABORT_RETURNED:1\n",
+      "MOSA_ABORT_ENTER\nAssertion failed: (!empty()), file span, line 556.\n",
+      "MOSA_ABORT_ENTER\nterminate called after throwing an instance of 'std::out_of_range'\n",
+      "MOSA_ABORT_ENTER\nlibc++abi: terminating due to uncaught exception of type std::bad_alloc\n",
+  }};
+  for (const std::string_view bad : kBadLogs) {
+    mosa_test::check(!mosa_test::is_clean_abort(abort_status, bad), "abort_probe rejects unexpected diagnostic log");
+  }
+  mosa_test::check(!mosa_test::is_clean_abort(abort_status, enter_lf + "malloc(): corrupted top size\n"),
+                   "abort_probe rejects libc heap corruption message");
   constexpr std::array<int, 12> kRejectedCodes{{
       0, 1, 2, 132, 133, 136, 137, 138, 139, static_cast<int>(0xC0000005U), static_cast<int>(0xC0000094U),
       static_cast<int>(0xC0000409U),
@@ -131,16 +125,47 @@ void check_abort_probe_contract(const std::filesystem::path& dir) {
   mosa_test::check(!mosa_test::is_clean_abort(std::nullopt, enter_lf), "abort_probe rejects nullopt status");
 }
 
+// is_clean_abort が誤判定（通常終了・例外送出・別シグナル・assertion・ASan 出力・未到達 abort）を確実に拒むことを確かめる。
+void check_abort_probe_contract(const std::filesystem::path& dir) {
+  const auto self = mosa::executable_path();
+  mosa_test::check(self.has_value(), "abort_probe_contract: executable_path is available");
+  if (!self) return;
+  mosa_test::ProbeDir run_dir(dir);
+  mosa_test::check(run_dir.ok(), "abort_probe_contract: create_directories succeeded");
+  if (!run_dir.ok()) return;
+  bool opened = false;
+  const auto [exit1_status, exit1_log] =
+      mosa_test::run_probe_once(*self, run_dir.path() / "probe-exit-1.log", "--probe-exit-1", opened);
+  mosa_test::check(opened && exit1_status == 1 && !mosa_test::is_clean_abort(exit1_status, exit1_log),
+                   "abort_probe rejects normal exit(1)");
+  const auto [early_status, early_log] = mosa_test::run_probe_once(
+      *self, run_dir.path() / "probe-abort-before-enter.log", "--probe-abort-before-enter", opened);
+  mosa_test::check(opened && early_status.has_value() && mosa::exited_by_abort(*early_status) &&
+                       !mosa_test::is_clean_abort(early_status, early_log),
+                   "abort_probe rejects abort before ENTER marker");
+  const auto [throw_status, throw_log] =
+      mosa_test::run_probe_once(*self, run_dir.path() / "probe-throw.log", "--probe-throw", opened);
+  mosa_test::check(opened && throw_status == 4 && throw_log.find(mosa_test::kAbortThrewMarker) != std::string::npos &&
+                       !mosa_test::is_clean_abort(throw_status, throw_log),
+                   "abort_probe rejects C++ exception");
+  check_is_clean_abort_rules(early_status);
+}
+
 void check_bad_scalar_aborts(const std::filesystem::path& dir) {
-  constexpr std::array<std::string_view, 9> kModes{{
+  constexpr std::array<std::string_view, 14> kModes{{
       "--abort-char-d800",
+      "--abort-char-dbff",
+      "--abort-char-dc00",
       "--abort-char-dfff",
       "--abort-char-110000",
       "--abort-char-200000",
       "--abort-char-max",
       "--abort-utf8-d800",
+      "--abort-utf8-dbff",
+      "--abort-utf8-dc00",
       "--abort-utf8-dfff",
       "--abort-utf8-110000",
+      "--abort-utf8-200000",
       "--abort-utf8-max",
   }};
   mosa_test::check_abort_modes("atom", dir, kModes);

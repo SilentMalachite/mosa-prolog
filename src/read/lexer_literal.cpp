@@ -1,5 +1,6 @@
 #include "mosa/lexer.hpp"
 
+#include "../core/utf8.hpp"
 #include "mosa/bigint.hpp"
 #include "mosa/char_class.hpp"
 
@@ -380,7 +381,7 @@ Scan Lexer::scan_quoted() {
   // 「 は 」で閉じ、中は ' と同じ規則（iso-notes 第4節「…」の決定 A）。
   const char32_t quote = opener.code == U'「' ? U'」' : opener.code;
   std::string opener_text;
-  append_code(opener_text, opener.code);
+  append_utf8_code(opener_text, opener.code);
   advance(opener.code, opener.bytes);
   return quoted_body(quote, start, opener_text);
 }
@@ -403,7 +404,7 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
     if (ch.code == quote) {
       const SourceChar doubled = peek_char_at(index_ + ch.bytes);
       if (doubled.valid && doubled.code == quote) {
-        append_code(text, quote);
+        append_utf8_code(text, quote);
         advance(ch.code, ch.bytes);
         advance(doubled.code, doubled.bytes);
         continue;
@@ -424,7 +425,7 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
       if (!first_error) first_error = fail_at(SyntaxReason::IllegalCharacter, ch.code == U'\t' ? "\t" : "\n", here());
       if (ch.code != U'\t') break;
     }
-    if (!first_error) append_code(text, ch.code);
+    if (!first_error) append_utf8_code(text, ch.code);
     advance(ch.code, ch.bytes);
   }
   if (first_error) {
@@ -546,7 +547,7 @@ std::optional<Scan> Lexer::escape_octal(std::string* text, char32_t* code, Place
 
 void Lexer::emit_code(std::string* text, char32_t* code, char32_t value) {
   if (code != nullptr) *code = value;
-  if (text != nullptr) append_code(*text, value);
+  if (text != nullptr) append_utf8_code(*text, value);
 }
 
 }  // namespace mosa

@@ -1,5 +1,6 @@
 #include "mosa/lexer.hpp"
 
+#include "../core/utf8.hpp"
 #include "mosa/char_class.hpp"
 
 #include <algorithm>
@@ -155,31 +156,6 @@ void Lexer::advance(char32_t code, std::size_t bytes) {
     return;
   }
   ++column_;
-}
-
-void Lexer::append_code(std::string& text, char32_t code) const {
-  const auto push = [&text](unsigned int byte) {
-    text.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
-  };
-  if (code <= 0x7FU) {
-    push(static_cast<unsigned int>(code));
-    return;
-  }
-  if (code <= 0x7FFU) {
-    push(0xC0U | static_cast<unsigned int>(code >> 6));
-    push(0x80U | static_cast<unsigned int>(code & 0x3FU));
-    return;
-  }
-  if (code <= 0xFFFFU) {
-    push(0xE0U | static_cast<unsigned int>(code >> 12));
-    push(0x80U | static_cast<unsigned int>((code >> 6) & 0x3FU));
-    push(0x80U | static_cast<unsigned int>(code & 0x3FU));
-    return;
-  }
-  push(0xF0U | static_cast<unsigned int>(code >> 18));
-  push(0x80U | static_cast<unsigned int>((code >> 12) & 0x3FU));
-  push(0x80U | static_cast<unsigned int>((code >> 6) & 0x3FU));
-  push(0x80U | static_cast<unsigned int>(code & 0x3FU));
 }
 
 // 流れの途中から読む read は set_skip_bom(false) で切り、U+FEFF を項の中と同じく illegal_character にする（レビュー L-13）。
@@ -395,7 +371,7 @@ Scan Lexer::scan_word(TokenKind kind) {
                            cls == CharClass::Underline || cls == CharClass::Digit ||
                            cls == CharClass::Mark;
     if (!continues) break;
-    append_code(text, ch.code);
+    append_utf8_code(text, ch.code);
     advance(ch.code, ch.bytes);
   }
   return token_at(kind, start, std::move(text));
@@ -408,7 +384,7 @@ Scan Lexer::scan_graphic() {
     const SourceChar ch = peek_char();
     if (!ch.valid || classify(ch.code) != CharClass::Graphic) break;
     if (index_ == start.byte && ends_clause(ch)) break;
-    append_code(text, ch.code);
+    append_utf8_code(text, ch.code);
     advance(ch.code, ch.bytes);
   }
   if (index_ == start.byte) {
@@ -424,7 +400,7 @@ Scan Lexer::scan_solo() {
   const Place start = here();
   const SourceChar ch = peek_char();
   std::string text;
-  append_code(text, ch.code);
+  append_utf8_code(text, ch.code);
   advance(ch.code, ch.bytes);
   return token_at(TokenKind::Solo, start, std::move(text));
 }

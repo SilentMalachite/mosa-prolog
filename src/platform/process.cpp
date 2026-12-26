@@ -226,8 +226,8 @@ std::optional<int> run_process(std::span<const std::string> argv, const std::fil
 bool exited_abnormally(int code) { return static_cast<std::uint32_t>(code) >= 0xC0000000U; }
 
 void prepare_abort_probe() {
-  // 意図した std::abort() で WER（WerFault.exe）や Debug CRT のモーダルダイアログが出ないよう抑止する。
-  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  // 意図した std::abort() で WER（WerFault.exe）や Debug CRT のモーダルダイアログが出ないよう既存フラグを保って抑止する。
+  SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   _set_abort_behavior(0U, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #if defined(_DEBUG)
   _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);

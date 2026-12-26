@@ -114,7 +114,6 @@ class Lexer {
   [[nodiscard]] SourceChar peek_raw_at(std::size_t byte) const;
   [[nodiscard]] SourceChar peek_char_at(std::size_t byte) const;
   void advance(char32_t code, std::size_t bytes);
-  void append_code(std::string& text, char32_t code) const;
   void skip_bom();
   [[nodiscard]] std::optional<Scan> skip_ignorable();
   [[nodiscard]] std::optional<Scan> skip_block_comment(Place start);

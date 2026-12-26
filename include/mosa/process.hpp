@@ -32,7 +32,8 @@ namespace mosa {
 void prepare_abort_probe();
 
 // run_process の終了コードが std::abort() による終了か。POSIX は 128 + SIGABRT、Windows は prepare_abort_probe()
-// の下の UCRT 終了コード 3 または STATUS_FATAL_APP_EXIT（0x40000015）。アクセス違反や 0 除算・通常終了は偽。
+// の下の UCRT 終了コード 3 または STATUS_FATAL_APP_EXIT（0x40000015）。アクセス違反や 0 除算は偽だが、POSIX の
+// exit(128 + SIGABRT) や Windows の exit(3) とは終了コードだけでは区別できない（呼び手はログの到達印等と併用する）。
 [[nodiscard]] bool exited_by_abort(int code);
 
 // 親の環境の写し。set の名前は値を差し替え（無ければ後ろに足し）、unset の名前は除く。名前と値は UTF-8。

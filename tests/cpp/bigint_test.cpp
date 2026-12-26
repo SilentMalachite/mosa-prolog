@@ -356,35 +356,32 @@ void check_key() {
 int run_abort_probe(std::string_view mode) {
   if (mode == "--abort-div-small-zero" || mode == "--abort-div-small-empty-zero") {
     mosa::Limbs limbs = mode == "--abort-div-small-zero" ? mosa::Limbs{42} : mosa::Limbs{};
-    mosa_test::enter_abort_probe();
-    const std::uint32_t rem = mosa::divide_small(limbs, 0);
-    std::cerr << mosa_test::kAbortReturnedMarker << ':' << rem << '\n';
-    return 0;
+    return mosa_test::invoke_abort_target([&] { std::cerr << mosa::divide_small(limbs, 0) << '\n'; });
   }
-  if (mode == "--abort-div-zero-truncate" || mode == "--abort-div-zero-truncate-zero" ||
-      mode == "--abort-div-zero-floor" || mode == "--abort-div-zero-big") {
+  const bool truncate = mode.starts_with("--abort-div-zero-truncate");
+  const bool floor = mode.starts_with("--abort-div-zero-floor");
+  if (truncate || floor) {
+    const std::string_view suffix = mode.substr(truncate ? 25 : 22);
+    if (suffix != "" && suffix != "-zero" && suffix != "-big") return 2;
     const BigInt zero(0);
-    const BigInt lhs = mode == "--abort-div-zero-truncate"        ? BigInt(42)
-                       : mode == "--abort-div-zero-truncate-zero" ? BigInt(0)
-                       : mode == "--abort-div-zero-floor"         ? BigInt(-42)
-                                                                  : pow2(100);
-    mosa_test::enter_abort_probe();
-    const mosa::BigQuotient got =
-        mode == "--abort-div-zero-floor" ? mosa::divide_floor(lhs, zero) : mosa::divide_truncate(lhs, zero);
-    std::cerr << mosa_test::kAbortReturnedMarker << ':' << got.quotient.is_zero() << ':' << got.remainder.is_zero()
-              << '\n';
-    return 0;
+    const BigInt lhs = suffix == "-zero" ? BigInt(0) : suffix == "-big" ? pow2(100) : BigInt(floor ? -42 : 42);
+    return mosa_test::invoke_abort_target([&] {
+      const mosa::BigQuotient got = floor ? mosa::divide_floor(lhs, zero) : mosa::divide_truncate(lhs, zero);
+      std::cerr << got.quotient.is_zero() << ':' << got.remainder.is_zero() << '\n';
+    });
   }
   return 2;
 }
 
 void check_div_zero_aborts() {
   const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "bigint_abort";
-  constexpr std::array<std::string_view, 6> kModes{{
+  constexpr std::array<std::string_view, 8> kModes{{
       "--abort-div-zero-truncate",
       "--abort-div-zero-truncate-zero",
+      "--abort-div-zero-truncate-big",
       "--abort-div-zero-floor",
-      "--abort-div-zero-big",
+      "--abort-div-zero-floor-zero",
+      "--abort-div-zero-floor-big",
       "--abort-div-small-zero",
       "--abort-div-small-empty-zero",
   }};
