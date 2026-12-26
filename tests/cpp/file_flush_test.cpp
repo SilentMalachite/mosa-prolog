@@ -552,6 +552,89 @@ void check_append_seek_writes_at_end() {
   }
 }
 
+// BUG-13B（P1-02）。ファイル名変更・シンボリックリンク付け替え・ハードリンク越しに write で開いても、
+// 元の read ストリームが開いた時点の実体と同一なら切り詰め前に未読バイトが保護される。
+void check_write_open_tracks_file_identity() {
+  const std::string data(30000, 'x');
+  const auto orig = tmp_path("bug13_p102_orig.bin");
+  const auto renamed = tmp_path("bug13_p102_renamed.bin");
+  put_file(orig, data);
+  fresh(renamed);
+  {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + orig + "', read, _, [type(binary), alias(r_ren)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "p102: open before rename");
+    std::error_code ec;
+    std::filesystem::rename(mosa::path_from_utf8(orig), mosa::path_from_utf8(renamed), ec);
+    if (!ec) {
+      const auto wrote = machine->query("open('" + renamed + "', write, W, [type(binary)]), close(W), "
+                                        "get_byte(r_ren, B), B =:= 120, "
+                                        "set_stream_position(r_ren, stream_position(29999, 1, 1)), "
+                                        "get_byte(r_ren, B2), B2 =:= 120, get_byte(r_ren, Eof), Eof =:= -1, close(r_ren).");
+      mosa_test::check(wrote.kind == mosa::StopKind::Success, "p102: renamed reader keeps unread bytes");
+    }
+  }
+  const auto real_path = tmp_path("bug13_p102_real.bin");
+  const auto other_path = tmp_path("bug13_p102_other.bin");
+  const auto link_path = tmp_path("bug13_p102_link.bin");
+  put_file(real_path, data);
+  put_file(other_path, "other");
+  fresh(link_path);
+  std::error_code sym_ec;
+  std::filesystem::create_symlink(mosa::path_from_utf8(real_path), mosa::path_from_utf8(link_path), sym_ec);
+  if (!sym_ec) {
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + link_path + "', read, _, [type(binary), alias(r_sym)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "p102: open via symlink");
+    fresh(link_path);
+    std::filesystem::create_symlink(mosa::path_from_utf8(other_path), mosa::path_from_utf8(link_path), sym_ec);
+    const auto wrote = machine->query("open('" + real_path + "', write, W, [type(binary)]), close(W), "
+                                      "get_byte(r_sym, B), close(r_sym), B =:= 120.");
+    mosa_test::check(wrote.kind == mosa::StopKind::Success, "p102: retargeted symlink reader keeps unread bytes");
+    fresh(link_path);
+  }
+  const auto hard_path = tmp_path("bug13_p102_hard.bin");
+  put_file(real_path, data);
+  fresh(hard_path);
+  std::error_code hard_ec;
+  std::filesystem::create_hard_link(mosa::path_from_utf8(real_path), mosa::path_from_utf8(hard_path), hard_ec);
+  if (!hard_ec) {
+    auto machine = mosa::Machine::create();
+    const auto run = machine->query("open('" + hard_path + "', read, _, [type(binary), alias(r_hard)]), "
+                                    "open('" + real_path + "', write, W, [type(binary)]), close(W), "
+                                    "get_byte(r_hard, B), close(r_hard), B =:= 120.");
+    mosa_test::check(run.kind == mosa::StopKind::Success, "p102: hard link reader keeps unread bytes");
+    fresh(hard_path);
+  }
+}
+
+// BUG-13B（P2-01）。複数の read ストリームがある状態で write の open が heap_limit で失敗しても、
+// 既存 read ストリームの読み取り口が閉じられず、失敗後の外部追記もそのまま読み続けられる。
+void check_failed_write_open_keeps_readers() {
+  const auto path = tmp_path("bug13_p201_readers.bin");
+  const std::string initial(80000, 'a');
+  put_file(path, initial);
+  auto machine = mosa::Machine::create(16384);
+  const auto opened = machine->query("open('" + path + "', read, _, [type(binary), alias(p201_r1)]), "
+                                     "open('" + path + "', read, _, [type(binary), alias(p201_r2)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p201: open two readers");
+  bool threw = false;
+  try {
+    (void)machine->query("open('" + path + "', write, W, [type(binary)]), close(W).");
+  } catch (const mosa::ResourceLimit&) {
+    threw = true;
+  }
+  mosa_test::check(threw, "p201: write open hits heap_limit");
+  mosa_test::check(holds(path, initial), "p201: failed write open keeps original file");
+  std::ofstream(mosa::path_from_utf8(path), std::ios::binary | std::ios::app) << 'z';
+  const auto after = machine->query("set_stream_position(p201_r1, stream_position(80000, 1, 1)), "
+                                    "get_byte(p201_r1, B1), B1 =:= 122, close(p201_r1), "
+                                    "set_stream_position(p201_r2, stream_position(80000, 1, 1)), "
+                                    "get_byte(p201_r2, B2), B2 =:= 122, close(p201_r2).");
+  mosa_test::check(after.kind == mosa::StopKind::Success,
+                   "p201: readers keep open source and read external append after failed write open");
+}
+
 int main() {
   check_nul_path();
   check_external_append();
@@ -576,5 +659,7 @@ int main() {
   check_failed_write_open_keeps_file();
   check_write_open_preserves_open_reader();
   check_append_seek_writes_at_end();
+  check_write_open_tracks_file_identity();
+  check_failed_write_open_keeps_readers();
   return mosa_test::failures();
 }

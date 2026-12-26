@@ -2,6 +2,8 @@
 // 入出力の流れの値（Stream）と note_edit、標準の流れの字を持たないための keeps_written と drop_consumed。
 // internal.hpp を 800 行の上限の内に保つため分けた。
 
+#include "mosa/file_identity.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <fstream>
@@ -48,6 +50,8 @@ struct Stream {
   // 読んだ累計で、bytes を書き換える splice の後でもファイルの位置を失わない（Claude のレビューの L3）。
   std::unique_ptr<std::ifstream> source;
   std::size_t pulled = 0;
+  // 読み取り用に開いた通常ファイルの実体識別子。rename やシンボリックリンク付け替え後も同一実体を追跡する。
+  std::optional<FileIdentity> file_id;
   // 別名の無い流れは nullopt。前は "" で表したので '' が別名の無い最初の流れを指した（レビュー 2026-11-20 の H-21）。
   // 引き当て（各ファイルの find_alias）は optional の == で比べるので、別名の無い流れには当たらない。
   std::optional<std::string> alias;

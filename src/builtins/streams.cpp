@@ -317,35 +317,71 @@ bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesyst
     return true;
   }
   made.source = std::move(input);
+  made.file_id = regular_file_identity(path);
   return false;
 }
 
-bool same_open_reader(const Stream& stream, const std::filesystem::path& path) {
+bool same_open_reader(const Stream& stream, const FileIdentity& target) {
   if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Read || !stream.source) {
     return false;
   }
-  std::error_code code;
-  return std::filesystem::equivalent(path, path_from_utf8(stream.path), code) && !code;
+  return stream.file_id.has_value() && *stream.file_id == target;
 }
 
-// write で既存ファイルを切り詰める前に、同じファイルを遅延読込中の開いた read ストリームがあれば
-// 残りのバイトをメモリへ先読みして読み取り口を閉じる。予算超過なら切り詰める前に ResourceLimit で止まる。
-bool drain_open_readers(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
-                        std::size_t heap_mark) {
+struct ReaderSnapshot {
+  std::size_t index = 0;
+  std::size_t bytes_size = 0;
+  std::size_t pulled = 0;
+};
+
+// write の open が途中で失敗したとき、先読みした未読バッファとファイル位置を元へ戻す RAII ガード。
+// すべての検査と create_empty が成功した後にだけ commit() で読み取り口を閉じる。
+struct ReaderDrainGuard {
+  Impl& machine;
+  std::vector<ReaderSnapshot> saved;
+  bool committed = false;
+
+  ~ReaderDrainGuard() {
+    if (committed) return;
+    for (const ReaderSnapshot& snap : saved) {
+      Stream& stream = machine.streams[snap.index];
+      stream.bytes.resize(snap.bytes_size);
+      if (stream.bytes.empty()) std::string{}.swap(stream.bytes);
+      stream.pulled = snap.pulled;
+      if (stream.source) {
+        stream.source->clear();
+        stream.source->seekg(static_cast<std::streamoff>(snap.pulled));
+        if (!stream.source->good()) stream.source->clear();
+      }
+    }
+  }
+
+  void commit() {
+    committed = true;
+    for (const ReaderSnapshot& snap : saved) {
+      machine.streams[snap.index].source.reset();
+    }
+  }
+};
+
+// write で既存ファイルを切り詰める前に、同じ通常ファイルを遅延読込中の開いた read ストリームがあれば
+// 残りのバイトをメモリへ先読みする。失敗時は ReaderDrainGuard が全読み手を元の状態へ戻す。
+bool prepare_open_readers(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
+                          std::size_t heap_mark, ReaderDrainGuard& guard) {
   std::error_code code;
   if (std::filesystem::is_directory(path, code) && !code) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
-  if (!std::filesystem::exists(path, code) || code) return false;
-  bool has_reader = false;
-  for (const Stream& stream : machine.streams) {
-    if (same_open_reader(stream, path)) {
-      has_reader = true;
-      break;
-    }
+  // 切り詰め対象の通常ファイル以外（存在しないパス・FIFO・デバイス等）は先読みしない。
+  const std::optional<FileIdentity> target = regular_file_identity(path);
+  if (!target) return false;
+  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
+    const Stream& stream = machine.streams[index];
+    if (!same_open_reader(stream, *target)) continue;
+    guard.saved.push_back(ReaderSnapshot{index, stream.bytes.size(), stream.pulled});
   }
-  if (!has_reader) return false;
+  if (guard.saved.empty()) return false;
   // 書き込み権限が無いファイルでは create_empty が失敗して切り詰めないため、読み手も触らず拒否する。
   {
     std::ofstream probe(path, std::ios::binary | std::ios::app);
@@ -354,10 +390,9 @@ bool drain_open_readers(Impl& machine, const Goal& goal, Cell source, const std:
       return refuse_file(machine, goal, source);
     }
   }
-  for (Stream& stream : machine.streams) {
-    if (!same_open_reader(stream, path)) continue;
+  for (const ReaderSnapshot& snap : guard.saved) {
+    Stream& stream = machine.streams[snap.index];
     while (pull_stream(machine, stream)) {}
-    stream.source.reset();
   }
   return false;
 }
@@ -458,13 +493,17 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   // 上限到達時は create_empty より前に ResourceLimit で止まり、既存ファイルを 0 バイトに破壊しない。
   const std::size_t heap_mark = machine.heap.size();
   const Cell term = make_stream_term(machine, machine.streams.size());
-  if (choice.mode == Stream::Mode::Write && drain_open_readers(machine, goal, source, path, heap_mark)) return;
+  ReaderDrainGuard guard{machine, {}, false};
+  if (choice.mode == Stream::Mode::Write && prepare_open_readers(machine, goal, source, path, heap_mark, guard)) {
+    return;
+  }
   // Write + bom(true) は既存ファイルを切り詰める前に 3 バイトの予算を確かめる。
   if (choice.data == Stream::Data::Text && choice.mode == Stream::Mode::Write &&
       choice.bom.value_or(false) && stream_byte_budget(machine) < 3) {
     throw ResourceLimit("heap_limit");
   }
   if (fill_write(machine, goal, source, path, made, heap_mark)) return;
+  guard.commit();
   prepare_bom(machine, choice, made);
   commit_open(machine, goal, slot, term, choice, std::move(made));
 }

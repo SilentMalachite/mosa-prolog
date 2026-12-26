@@ -528,6 +528,13 @@ add_test(NAME mosa_stdin COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa> -DV
 add_test(NAME stream_position COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa>
   -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/stream_position -P ${CMAKE_SOURCE_DIR}/tests/cpp/stream_position_test.cmake)
 
+# BUG-13B（P1-01）。名前付きパイプ（FIFO）で read の後に write を開いてもブロックしない（POSIX のみ）。
+if(UNIX)
+  add_test(NAME stream_fifo COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa>
+    -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/stream_fifo -P ${CMAKE_SOURCE_DIR}/tests/cpp/stream_fifo_test.cmake)
+  set_tests_properties(stream_fifo PROPERTIES TIMEOUT 10)
+endif()
+
 # レビュー M-16。呼べない部分を含む問い合わせ、指令、初期化のゴールは、どの部分も動かす前に止まる。
 add_test(NAME callable_goal COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa>
   -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/callable_goal -P ${CMAKE_SOURCE_DIR}/tests/cpp/callable_goal_test.cmake)
