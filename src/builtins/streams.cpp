@@ -109,8 +109,8 @@ std::size_t stream_byte_budget(const Impl& machine) {
   return used >= total ? 0 : total - used;
 }
 
-// append モードの既存通常ファイルを同一ハンドルからヒープ予算内で読み切る（P1-08・P1-09）。
-bool read_all_handle(const Impl& machine, const ReadFileHandle& handle, std::string& bytes) {
+// append モードの既存通常ファイルを同一ハンドルからヒープ予算内で読み切る（P1-08〜P1-13）。
+bool read_all_handle(const Impl& machine, const WriteTargetHandle& handle, std::string& bytes) {
   const std::size_t budget = stream_byte_budget(machine);
   std::size_t offset = 0;
   while (true) {
@@ -367,15 +367,27 @@ void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noe
   }
 }
 
-void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made);
+bool prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made);
 
-// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・全メモリ予約・0B 切り詰めを完結させる（P1-03〜P1-09）。
-// 切り詰め後はメモリ確保を一切行わずに sink 保持・先読み反映・ストリーム登録を完了する。
+// open の途中で例外や失敗が起きたとき、新規作成した空ファイルだけを確実に削除する（P2-06）。
+struct CreatedFileGuard {
+  WriteTargetHandle* target = nullptr;
+  const std::filesystem::path* path = nullptr;
+  ~CreatedFileGuard() {
+    if (target != nullptr) target->discard_created(*path);
+  }
+  void disarm() noexcept { target = nullptr; }
+};
+
+// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・0B 切り詰めを完結させる（P1-03〜P1-12・P2-06）。
+// BOM とベクタ枠をファイルオープン前に確保し、切り詰め後はメモリ確保を一切行わずに登録を完了する。
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
                        const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
   static_assert(std::is_nothrow_move_constructible_v<Stream>);
   const bool want_bom = choice.data == Stream::Data::Text && choice.bom.value_or(false);
-  if (want_bom && stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
+  (void)prepare_bom(machine, choice, made);
+  ensure_one_more(machine.streams);
+  ensure_one_more(machine.trail.slots);
   WriteTargetHandle::Opened opened = WriteTargetHandle::open(path);
   if (opened.status == OpenWriteStatus::Error) {
     machine.heap.truncate(heap_mark);
@@ -387,6 +399,7 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
     return refuse_file(machine, goal, source);
   }
   WriteTargetHandle& target = *opened.handle;
+  CreatedFileGuard created_guard{&target, &path};
   std::vector<StagedReader> staged;
   std::size_t staged_bytes = 0;
   if (target.identity() && !stage_open_readers(machine, *target.identity(), staged, staged_bytes)) {
@@ -396,14 +409,11 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   }
   const std::size_t budget = stream_byte_budget(machine);
   if (want_bom && (staged_bytes > budget || budget - staged_bytes < 3)) throw ResourceLimit("heap_limit");
-  // 切り詰め後のメモリ確保（std::bad_alloc）で元ファイルが 0B のまま残らないよう、BOM とベクタ枠を先に確保する。
-  prepare_bom(machine, choice, made);
-  ensure_one_more(machine.streams);
-  ensure_one_more(machine.trail.slots);
   if (!target.truncate_to_zero()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
+  created_guard.disarm();
   made.file_id = target.identity();
   if (target.identity()) made.sink.emplace(std::move(target));
   else target.close();
@@ -413,58 +423,36 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
 
 bool fill_append(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made,
                  std::size_t heap_mark) {
-  // 既存の FIFO や装置で ReadFileHandle::open がブロックしないよう、非通常ファイルは先に拒否する。
-  std::error_code status_code;
-  const auto status = std::filesystem::status(path, status_code);
-  if (!status_code && std::filesystem::exists(status) && !std::filesystem::is_regular_file(status)) {
-    machine.heap.truncate(heap_mark);
-    return refuse_file(machine, goal, source);
-  }
-  ReadFileHandle::Opened opened = ReadFileHandle::open(path);
-  if (opened.status == OpenReadStatus::Denied) {
-    machine.heap.truncate(heap_mark);
-    return refuse_file(machine, goal, source);
-  }
-  if (opened.status == OpenReadStatus::Error) {
+  WriteTargetHandle::Opened opened = WriteTargetHandle::open_append(path);
+  if (opened.status == OpenWriteStatus::Error) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
   }
-  if (opened.status == OpenReadStatus::Ok) {
-    if (!opened.handle->identity()) {
-      machine.heap.truncate(heap_mark);
-      return refuse_file(machine, goal, source);
-    }
-    if (!read_all_handle(machine, *opened.handle, made.bytes)) {
-      machine.heap.truncate(heap_mark);
-      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
-      return true;
-    }
-    made.file_id = *opened.handle->identity();
-    made.on_disk = made.bytes.size();
-    seek_stream_end(made);
-    return false;
+  if (opened.status != OpenWriteStatus::Ok || !opened.handle || !opened.handle->identity()) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
   }
-  WriteTargetHandle::Opened created = WriteTargetHandle::open(path);
-  if (created.status == OpenWriteStatus::Error) {
+  WriteTargetHandle& target = *opened.handle;
+  CreatedFileGuard created_guard{&target, &path};
+  if (!read_all_handle(machine, target, made.bytes)) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
   }
-  if (created.status != OpenWriteStatus::Ok || !created.handle || !created.handle->identity()) {
-    machine.heap.truncate(heap_mark);
-    return refuse_file(machine, goal, source);
-  }
-  made.file_id = *created.handle->identity();
-  created.handle->close();
+  created_guard.disarm();
+  target.finish_append_open();
+  made.file_id = target.identity();
+  made.sink.emplace(std::move(target));
+  made.on_disk = made.bytes.size();
   seek_stream_end(made);
   return false;
 }
 
 // テキスト読みの BOM 判定は先頭 3 バイトだけを読む。pull_stream（最大 64 KiB）を使うと、開いただけの
-// テキスト流れが予算を消費し、パイプ等でも 64 KiB まで待ってしまう。
-void pull_bom_bytes(const Impl& machine, Stream& made) {
-  if (!made.source) return;
+// テキスト流れが予算を消費し、パイプ等でも 64 KiB まで待ってしまう。I/O 障害は false を返す（P2-04）。
+bool pull_bom_bytes(const Impl& machine, Stream& made) {
+  if (!made.source) return true;
   while (made.bytes.size() < 3) {
     const std::size_t total = heap_byte_budget(machine.heap.limit());
     const std::size_t used = stream_bytes_used(machine);
@@ -476,35 +464,38 @@ void pull_bom_bytes(const Impl& machine, Stream& made) {
     const std::size_t take = remaining >= need ? need : remaining + 1;
     std::array<char, 3> chunk{};
     const ReadResult got = made.source->read_at(made.pulled, std::span<char>{chunk.data(), take});
-    if (got.status != ReadStatus::Ok || got.bytes == 0) return;
+    if (got.status == ReadStatus::Error) return false;
+    if (got.status == ReadStatus::Eof || got.bytes == 0) return true;
     made.pulled += got.bytes;
     made.bytes.append(chunk.data(), got.bytes);
     if (got.bytes > remaining) throw ResourceLimit("heap_limit");
-    if (got.bytes < take) return;
+    if (got.bytes < take) return true;
   }
+  return true;
 }
 
 // ファイルのテキストストリームを開いた直後に BOM を処理する。Binary と Append は読み書きせず、
 // Text + Read は既定 true で先頭 3 バイトをスキップし、Text + Write は既定 false で true 指定時のみ BOM を積む。
-void prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
-  if (choice.data != Stream::Data::Text) return;
+bool prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
+  if (choice.data != Stream::Data::Text) return true;
   made.has_bom_prop = true;
   if (choice.mode == Stream::Mode::Read) {
-    if (!choice.bom.value_or(true)) return;
-    pull_bom_bytes(machine, made);
-    if (!made.bytes.starts_with("\xEF\xBB\xBF")) return;
+    if (!choice.bom.value_or(true)) return true;
+    if (!pull_bom_bytes(machine, made)) return false;
+    if (!made.bytes.starts_with("\xEF\xBB\xBF")) return true;
     made.bom = true;
     made.bom_bytes = 3;
     made.cursor = 3;
-    return;
+    return true;
   }
-  if (choice.mode != Stream::Mode::Write || !choice.bom.value_or(false)) return;
+  if (choice.mode != Stream::Mode::Write || !choice.bom.value_or(false)) return true;
   if (stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
   made.bom = true;
   made.bom_bytes = 3;
   made.bytes = "\xEF\xBB\xBF";
   made.cursor = 3;
   made.unsaved = true;
+  return true;
 }
 
 void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const OpenChoice& choice) {
@@ -519,7 +510,10 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   const auto path = path_from_utf8(made.path);
   if (choice.mode == Stream::Mode::Read) {
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
-    prepare_bom(machine, choice, made);
+    if (!prepare_bom(machine, choice, made)) {
+      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+      return;
+    }
     const Cell term = make_stream_term(machine, machine.streams.size());
     ensure_one_more(machine.streams);
     ensure_one_more(machine.trail.slots);
@@ -537,7 +531,7 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
     ensure_one_more(machine.streams);
     ensure_one_more(machine.trail.slots);
     if (fill_append(machine, goal, source, path, made, heap_mark)) return;
-    prepare_bom(machine, choice, made);
+    (void)prepare_bom(machine, choice, made);
   }
   commit_open(machine, goal, slot, term, choice, std::move(made));
 }
@@ -642,8 +636,8 @@ void seek_stream_end(Stream& stream) {
   }
 }
 
-bool pull_stream(const Impl& machine, Stream& stream) {
-  if (stream.mode != Stream::Mode::Read) return false;
+PullStatus pull_stream(const Impl& machine, Stream& stream) {
+  if (stream.mode != Stream::Mode::Read) return PullStatus::Eof;
   // 予算は呼ぶたびに全体から数える（M1）。すでに超えているなら、読まずに止める。ちょうど上限のときは
   // 1 バイトだけ試して終わりかどうかを見る。読んだ分は足してから超えたら投げるので、止まった後で
   // 読み直しても中身は抜けない（Claude のレビューの L2）。
@@ -654,13 +648,13 @@ bool pull_stream(const Impl& machine, Stream& stream) {
   if (stream.kind == Stream::Kind::Standard) {
     const bool returned = standard_input_has_returned();
     const int byte = standard_input_get();
-    if (byte == std::char_traits<char>::eof()) return false;
+    if (byte == std::char_traits<char>::eof()) return PullStatus::Eof;
     stream.bytes.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
     if (returned) stream.returned_end = stream.bytes.size();
     if (remaining == 0) throw ResourceLimit("heap_limit");
-    return true;
+    return PullStatus::More;
   }
-  if (stream.kind != Stream::Kind::File || !stream.source) return false;
+  if (stream.kind != Stream::Kind::File || !stream.source) return PullStatus::Eof;
   // 塊は持っている分に合わせて倍に伸ばす。大きな項を読み直す read_term が、塊のたびに頭から読んでも
   // 全体の仕事が長さの 2 倍ほどで済むため。短く読めたときは終わりと決めず、印を下ろして次で確かめる。
   // 外で足された分もその次に見える。読み取り口は終わりでも残し、後で足された分も読めるようにする（L3）。
@@ -668,11 +662,12 @@ bool pull_stream(const Impl& machine, Stream& stream) {
   const std::size_t take = remaining >= want ? want : remaining + 1;
   std::string chunk(take, '\0');
   const ReadResult got = stream.source->read_at(stream.pulled, chunk);
-  if (got.status != ReadStatus::Ok || got.bytes == 0) return false;
+  if (got.status == ReadStatus::Error) return PullStatus::Error;
+  if (got.status == ReadStatus::Eof || got.bytes == 0) return PullStatus::Eof;
   stream.pulled += got.bytes;
   stream.bytes.append(chunk.data(), got.bytes);
   if (got.bytes > remaining) throw ResourceLimit("heap_limit");
-  return true;
+  return PullStatus::More;
 }
 
 std::optional<std::size_t> stream_number(const Impl& machine, Cell number) {

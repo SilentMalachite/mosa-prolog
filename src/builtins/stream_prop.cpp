@@ -101,13 +101,19 @@ std::string_view mode_name(Stream::Mode mode) {
   return "append";
 }
 
-std::string_view end_name(const Impl& machine, Stream& stream) {
+std::string_view end_name(const Impl& machine, Stream& stream, bool& io_error) {
+  io_error = false;
   if (stream.past_end) return "past";
   // 標準入力の長さは、まだ読んでいない先があるのでバッファでは決まらない。
   if (stream.mode != Stream::Mode::Read || stream.kind == Stream::Kind::Standard) return "not";
   if (stream.cursor < stream.bytes.size()) return "not";
   // ファイルは遅延読みなので、続きがあるか 1 塊だけ読み足して確かめる。足すだけでは位置は変わらない。
-  return pull_stream(machine, stream) ? "not" : "at";
+  const PullStatus pulled = pull_stream(machine, stream);
+  if (pulled == PullStatus::Error) {
+    io_error = true;
+    return {};
+  }
+  return pulled == PullStatus::More ? "not" : "at";
 }
 
 std::string_view eof_name(Stream::EofAction action) {
@@ -128,14 +134,18 @@ bool has_prop(const Stream& stream, int prop) {
   return true;
 }
 
-Cell prop_cell(Impl& machine, Stream& stream, int prop) {
+Cell prop_cell(Impl& machine, Stream& stream, int prop, bool& io_error) {
+  io_error = false;
   switch (prop) {
     case FileName: return atom_arg(machine, "file_name", stream.path);
     case Mode: return atom_arg(machine, "mode", mode_name(stream.mode));
     case Input: return machine.heap.atom(machine.atoms.intern("input"));
     case Output: return machine.heap.atom(machine.atoms.intern("output"));
     case Alias: return atom_arg(machine, "alias", *stream.alias);
-    case End: return atom_arg(machine, "end_of_stream", end_name(machine, stream));
+    case End: {
+      const auto name = end_name(machine, stream, io_error);
+      return io_error ? Cell{} : atom_arg(machine, "end_of_stream", name);
+    }
     case Eof: return atom_arg(machine, "eof_action", eof_name(stream.eof_action));
     case Reposition: return atom_arg(machine, "reposition", stream.reposition ? "true" : "false");
     case Type: return atom_arg(machine, "type", stream.data == Stream::Data::Text ? "text" : "binary");
@@ -230,20 +240,25 @@ std::size_t pack_hit(std::size_t stream, int prop) {
   return stream * static_cast<std::size_t>(Count) + static_cast<std::size_t>(prop);
 }
 
-bool bind_hit(Impl& machine, const Goal& goal, std::size_t packed) {
+enum class HitResult { Matched, Mismatch, IoError };
+
+HitResult bind_hit(Impl& machine, const Goal& goal, std::size_t packed) {
   const auto stream = packed / static_cast<std::size_t>(Count);
   const auto prop = static_cast<int>(packed % static_cast<std::size_t>(Count));
   // 集めた後で閉じた流れは、やり直しでどの性質も返さない（8.11.8、レビュー M-29）。前は閉じた流れを読み、
   // end_of_stream(at) などを返し続けた。流れの番号は使い回さないので、閉じた印だけを見ればよい。
-  if (machine.streams[stream].closed) return false;
+  if (machine.streams[stream].closed) return HitResult::Mismatch;
   // 別名の無い流れの alias は nullopt なので、確かめずに prop_cell が読んではいけない（H-21）。
-  if (!has_prop(machine.streams[stream], prop)) return false;
+  if (!has_prop(machine.streams[stream], prop)) return HitResult::Mismatch;
   const Cell spec = machine.heap.deref(goal.arg(machine, 0));
   // 別名は照合済み。変数のときだけ '$stream'(N) を束縛する。
   if (machine.heap.unbound(spec) && !do_unify(machine, goal.arg(machine, 0), stream_term(machine, stream))) {
-    return false;
+    return HitResult::Mismatch;
   }
-  return do_unify(machine, goal.arg(machine, 1), prop_cell(machine, machine.streams[stream], prop));
+  bool io_error = false;
+  const Cell value = prop_cell(machine, machine.streams[stream], prop, io_error);
+  if (io_error) return HitResult::IoError;
+  return do_unify(machine, goal.arg(machine, 1), value) ? HitResult::Matched : HitResult::Mismatch;
 }
 
 void push_gen(Impl& machine, const Goal& goal, std::span<const std::size_t> hits, std::size_t next,
@@ -265,12 +280,17 @@ bool prove_props(Impl& machine, const Goal& goal, std::span<const std::size_t> h
     const auto extras_mark = machine.extras.size();
     const bool more = index + 1 < hits.size();
     if (more) push_gen(machine, goal, hits, index + 1, heap_mark, trail_mark);
-    if (bind_hit(machine, goal, hits[index])) {
+    const HitResult result = bind_hit(machine, goal, hits[index]);
+    if (result == HitResult::Matched) {
       machine.ip = goal.cont;
       return true;
     }
     if (more) machine.stack.pop_back();
     restore_state(machine, heap_mark, trail_mark, extras_mark);
+    if (result == HitResult::IoError) {
+      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+      return true;
+    }
   }
   return false;
 }
@@ -350,7 +370,8 @@ PosKind read_position(Impl& machine, Cell cell, Triple& triple) {
   return PosKind::Ok;
 }
 
-bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor) {
+bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor, bool& io_error) {
+  io_error = false;
   if (want.beyond) return false;
   Triple spot;
   spot.cursor = stream.bom_bytes;
@@ -374,11 +395,22 @@ bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t
     // 読み足してから断り、大きなファイルではヒープの上限で止まった（レビュー M-33、8.11.9.3）。
     if (spot.char_no >= want.char_no) return false;
     // まだ読んでいない先の位置は、届くまで読み足して探す。終わりまで足しても無ければ領域の外。
-    if (spot.cursor >= stream.bytes.size() && !pull_stream(machine, stream)) return false;
+    if (spot.cursor >= stream.bytes.size()) {
+      const PullStatus pulled = pull_stream(machine, stream);
+      if (pulled == PullStatus::Error) {
+        io_error = true;
+        return false;
+      }
+      if (pulled == PullStatus::Eof) return false;
+    }
     // 塊の境目で字が切れていたら、幅を決める前に足してから数え直す（Claude のレビューの L5）。
-    if (stream.data != Stream::Data::Binary && text_needs_more(stream.bytes, spot.cursor) &&
-        pull_stream(machine, stream)) {
-      continue;
+    if (stream.data != Stream::Data::Binary && text_needs_more(stream.bytes, spot.cursor)) {
+      const PullStatus pulled = pull_stream(machine, stream);
+      if (pulled == PullStatus::Error) {
+        io_error = true;
+        return false;
+      }
+      if (pulled == PullStatus::More) continue;
     }
     if (stream.data == Stream::Data::Binary) {
       spot.cursor += 1;
@@ -472,7 +504,12 @@ void run_set_position(Impl& machine, const Goal& goal) {
     return;
   }
   std::size_t cursor = 0;
-  if (!locate(machine, machine.streams[index], triple, cursor)) {
+  bool io_error = false;
+  if (!locate(machine, machine.streams[index], triple, cursor, io_error)) {
+    if (io_error) {
+      raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+      return;
+    }
     raise_formal(machine, formal_domain(machine, "stream_position", position), goal.name, goal.arity);
     return;
   }
@@ -502,7 +539,12 @@ void run_at_end(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
-  const auto end = end_name(machine, machine.streams[index]);
+  bool io_error = false;
+  const auto end = end_name(machine, machine.streams[index], io_error);
+  if (io_error) {
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return;
+  }
   if (end != "at" && end != "past") {
     machine.failed = true;
     return;

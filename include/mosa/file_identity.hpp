@@ -16,6 +16,8 @@ struct FileIdentity {
   std::uint64_t volume = 0;
   std::uint64_t id_low = 0;
   std::uint64_t id_high = 0;
+  // Windows の FileIdInfo（128 bit ExtendedFileId）由来か、従来の 64 bit FileId 由来かを区別する（P1-12）。
+  bool extended_id = false;
 
   bool operator==(const FileIdentity&) const = default;
 };
@@ -76,20 +78,34 @@ class WriteTargetHandle {
   WriteTargetHandle& operator=(WriteTargetHandle&& other) noexcept;
 
   [[nodiscard]] static Opened open(const std::filesystem::path& path);
+  // append モード専用。読み書き両用で開き、通常ファイル確認・書き込み権限検査・既存読込を単一ハンドルで行う（P1-10・P1-13）。
+  [[nodiscard]] static Opened open_append(const std::filesystem::path& path);
   [[nodiscard]] const std::optional<FileIdentity>& identity() const noexcept { return identity_; }
+  // open_append で開いた直後の既存データ読み込みに使う。
+  [[nodiscard]] ReadResult read_at(std::size_t offset, std::span<char> buffer) const;
+  // append の既存読込完了後に呼ぶ（Windows は削除・改名競合を避けるため HANDLE を閉じ、ID だけ保持する）。
+  void finish_append_open() noexcept;
   // 通常ファイルだけを 0 バイトへ切り詰める。非通常ファイル（FIFO 等）は切り詰めずに成功を返す。
   [[nodiscard]] bool truncate_to_zero();
-  // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。path がディレクトリへ変わった場合は拒否する。
+  // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。
   [[nodiscard]] bool write_all(const std::filesystem::path& path, std::string_view bytes);
   [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk);
+  // append モードの末尾追記を同一実体へ行う。実体が削除済みかつパス非存在（m5_tail_gone）のときだけ再作成する。
+  [[nodiscard]] bool append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk,
+                                  bool& recreated);
+  // 他ストリームが削除後再作成した新実体へ、同僚 append ストリームを付け替える（P2-05）。
+  [[nodiscard]] bool rebind_matching(const std::filesystem::path& path, const FileIdentity& expected);
+  // このハンドルが新規作成したファイルを、open 失敗時に削除して空ファイルを残さない（P2-06）。
+  void discard_created(const std::filesystem::path& path) noexcept;
   void close() noexcept;
 
  private:
-  WriteTargetHandle(std::uintptr_t raw, std::optional<FileIdentity> identity) noexcept
-      : raw_(raw), open_(true), identity_(identity) {}
+  WriteTargetHandle(std::uintptr_t raw, std::optional<FileIdentity> identity, bool created_new) noexcept
+      : raw_(raw), open_(true), created_new_(created_new), identity_(identity) {}
 
   std::uintptr_t raw_ = 0;
   bool open_ = false;
+  bool created_new_ = false;
   std::optional<FileIdentity> identity_;
 };
 
@@ -97,9 +113,6 @@ struct WriteTargetHandle::Opened {
   OpenWriteStatus status = OpenWriteStatus::Denied;
   std::optional<WriteTargetHandle> handle;
 };
-
-// 削除後に再作成した append ファイルの実体識別子を非ブロッキングで取得する。通常ファイル以外や失敗時は nullopt。
-[[nodiscard]] std::optional<FileIdentity> probe_regular_identity(const std::filesystem::path& path);
 
 // テストで fstat / GetFileInformationByHandle の失敗（P1-09）を再現するためのフック。既定は nullptr。
 using IdentityProbeHook = std::optional<IdentityProbeStatus> (*)();

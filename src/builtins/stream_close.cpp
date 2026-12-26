@@ -94,18 +94,20 @@ bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::
   return !code;
 }
 
-bool save_file(Stream& stream) {
+bool save_file(Stream& stream, bool& recreated) {
+  recreated = false;
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
-    // 開いたときの長さで seek すると外部の追記を潰す。削除されたファイルだけは従来どおり全体を復元する。
+    if (stream.sink) {
+      if (!stream.sink->append_bytes(path, stream.bytes, stream.on_disk, recreated)) return false;
+      if (recreated) stream.file_id = stream.sink->identity();
+      return true;
+    }
+    // 非通常ファイル等のフォールバック。
     std::error_code code;
     const bool missing = !std::filesystem::exists(path, code) && !code;
     const auto rest = std::string_view{stream.bytes}.substr(missing ? 0 : stream.on_disk);
-    if (!write_bytes(path, rest, std::ios::app)) return false;
-    if (missing) {
-      if (const auto refreshed = probe_regular_identity(path)) stream.file_id = *refreshed;
-    }
-    return true;
+    return write_bytes(path, rest, std::ios::app);
   }
   if (stream.sink) {
     if (stream.on_disk == 0) return stream.sink->write_all(path, stream.bytes);
@@ -113,6 +115,20 @@ bool save_file(Stream& stream) {
   }
   if (stream.on_disk == 0) return write_bytes(path, stream.bytes, std::ios::trunc);
   return write_rest(path, stream.bytes, stream.on_disk);
+}
+
+// 削除後に append ストリームがファイルを再作成したとき、同じ旧実体を開いていた他の append ストリームも
+// 新実体へ同期して same_file / h22_append_open の整合を保つ（P2-05）。
+void sync_recreated_append(Impl& machine, std::size_t index, const FileIdentity& old_id, const FileIdentity& new_id,
+                           const std::filesystem::path& path) {
+  for (std::size_t other = 0; other < machine.streams.size(); ++other) {
+    if (other == index) continue;
+    Stream& stream = machine.streams[other];
+    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Append) continue;
+    if (!stream.file_id || *stream.file_id != old_id) continue;
+    stream.file_id = new_id;
+    if (stream.sink) (void)stream.sink->rebind_matching(path, new_id);
+  }
 }
 
 bool same_file(const Stream& left, const Stream& right) {
@@ -160,7 +176,12 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
   if (stream.kind != Stream::Kind::File || !stream.unsaved) return true;
   // save_file 後に stream.overwrite を下ろす前に、今回の保存が純粋な末尾追記であったかを記録する。
   const bool pure_append = stream.mode == Stream::Mode::Append && !stream.overwrite;
-  if (!save_file(stream)) return false;
+  const std::optional<FileIdentity> old_id = stream.file_id;
+  bool recreated = false;
+  if (!save_file(stream, recreated)) return false;
+  if (recreated && old_id && stream.file_id) {
+    sync_recreated_append(machine, index, *old_id, *stream.file_id, path_from_utf8(stream.path));
+  }
   stream.on_disk = stream.bytes.size();
   stream.overwrite = false;
   stream.unsaved = false;

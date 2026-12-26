@@ -64,6 +64,7 @@ struct Spot {
 struct Intake {
   ReadOutcome outcome;
   std::size_t consumed = 0;
+  bool io_error = false;
 };
 
 bool raise_inst(Impl& machine, const Goal& goal) {
@@ -143,7 +144,7 @@ bool reject_input(Impl& machine, const Goal& goal, const Stream& stream, Cell cu
   return false;
 }
 
-bool pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
+PullStatus pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
 
 std::string_view rest(const Stream& stream) {
   if (stream.cursor > stream.bytes.size()) return {};
@@ -425,13 +426,19 @@ void give_back(Stream& stream, std::size_t from) {
 // 足した分の最後の 2 字だけを見ると、塊の切れ目がたまたま終止符の後ろに来るかファイルが終わるまで足し続け、最初の
 // read がファイル全体を読み込んだ（レビュー 2026-11-20 の H-23）。下見を挟まず塊ごとに読み直すと、塊の上限 8 MiB を
 // 越える項で頭から読む仕事が積もった（引用に . と空白の並ぶ 28 MB のリストで 2.0 秒から 4.0 秒）。
-bool pull_to_mark(const Impl& machine, Stream& stream, bool& ended, Lexer::Scout& scout) {
+bool pull_to_mark(const Impl& machine, Stream& stream, bool& ended, bool& io_error, Lexer::Scout& scout) {
   bool pulled = false;
   const CharConv* conv = &machine.char_conv;
   if (stream.kind != Stream::Kind::Standard) {
     while (true) {
       std::size_t from = rest(stream).size();
-      if (!pull_byte(machine, stream)) break;
+      const PullStatus status = pull_byte(machine, stream);
+      if (status == PullStatus::Error) {
+        io_error = true;
+        ended = true;
+        return false;
+      }
+      if (status == PullStatus::Eof) break;
       pulled = true;
       const std::string_view source = rest(stream);
       while (const std::optional<std::size_t> mark = Lexer::next_mark(source, from, conv, machine.japanese_punct)) {
@@ -442,7 +449,14 @@ bool pull_to_mark(const Impl& machine, Stream& stream, bool& ended, Lexer::Scout
     ended = true;
     return pulled;
   }
-  while (pull_byte(machine, stream)) {
+  while (true) {
+    const PullStatus status = pull_byte(machine, stream);
+    if (status == PullStatus::Error) {
+      io_error = true;
+      ended = true;
+      return false;
+    }
+    if (status == PullStatus::Eof) break;
     pulled = true;
     const std::string_view source = rest(stream);
     if (Lexer::may_end_before_last(source, &machine.char_conv, machine.japanese_punct) &&
@@ -472,14 +486,16 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module) {
     // 誤りでも返す。成功と失敗とで REPL に渡る字を変えない（Grok レビュー）。
     if (consumed < slice.size()) {
       give_back(stream, std::max(had, stream.cursor + consumed));
-      return Intake{std::move(outcome), consumed};
+      return Intake{std::move(outcome), consumed, false};
     }
     // 終わりに当たった後は読み直した結果を返す。もう一度読むと、端末の Ctrl-D 1 回で 2 回終わりを見る。
-    if (ended || !pull_to_mark(machine, stream, ended, scout)) {
+    bool io_error = false;
+    if (ended || !pull_to_mark(machine, stream, ended, io_error, scout)) {
+      if (io_error) return Intake{{}, 0, true};
       // 項が読めた後の終わりは終止符の区切りとしてだけ使う。印を残すと、端末で foo. の後の Ctrl-D が
       // REPL の次の行の読みまで終わらせる。パイプは下ろしても次の読みでまた終わりを見る。
       if (outcome.term && stream.kind == Stream::Kind::Standard) standard_input_clear();
-      return Intake{std::move(outcome), consumed};
+      return Intake{std::move(outcome), consumed, false};
     }
   }
 }
@@ -493,11 +509,16 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
              const std::vector<Chosen>& chosen, Cell culprit) {
   SpliceGuard guard(stream);
   std::vector<Splice>& splices = guard.splices();
-  while (intake.outcome.failure) {
+  while (!intake.io_error && intake.outcome.failure) {
     const std::optional<std::size_t> fault = next_fault(stream, intake);
     if (!fault || !splice_fffd(stream, *fault, splices)) break;
     if (machine.heap.size() >= heap_mark) machine.heap.truncate(heap_mark);
     intake = intake_term(machine, stream, goal.module);
+  }
+  if (intake.io_error) {
+    guard.restore();
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return;
   }
   const bool refused = !machine.utf8_replace && !splices.empty();
   if (intake.outcome.failure && !refused) {

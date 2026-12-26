@@ -128,8 +128,8 @@ bool reject_put_byte(Impl& machine, const Goal& goal, Cell cell, unsigned char& 
   return false;
 }
 
-bool pull_byte(const Impl& machine, Stream& stream) {
-  if (stream.cursor < stream.bytes.size()) return true;
+PullStatus pull_byte(const Impl& machine, Stream& stream) {
+  if (stream.cursor < stream.bytes.size()) return PullStatus::More;
   return pull_stream(machine, stream);
 }
 
@@ -150,7 +150,12 @@ bool take_byte(Impl& machine, const Goal& goal, Stream& stream, Cell culprit, bo
     return false;
   }
   drop_consumed(stream);
-  if (!pull_byte(machine, stream)) {
+  const PullStatus pulled = pull_byte(machine, stream);
+  if (pulled == PullStatus::Error) {
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
+  if (pulled == PullStatus::Eof) {
     value = -1;
     // peek は終端の印を返すだけで、past にはしない。
     if (!peek) stream.past_end = true;

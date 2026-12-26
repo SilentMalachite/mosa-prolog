@@ -98,10 +98,14 @@ void check_write_after_swap_keeps_swapped_file() {
     std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
     if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
     if (!ec) {
-      (void)machine->query("write(p104_w, done), " + save + ".");
+      const auto saved = machine->query("write(p104_w, done), " + save + ".");
+      const auto expected_stop = save == "halt" ? mosa::StopKind::Halt : mosa::StopKind::Success;
+      mosa_test::check(saved.kind == expected_stop, "p104 (" + save + "): write to renamed A must succeed");
       mosa_test::check(holds(path_a, data_b),
                        "p104 (" + save + "): swapped B must stay 30000B, got size=" +
                            std::to_string(slurp(path_a).value_or("").size()));
+      mosa_test::check(holds(path_old, "done"),
+                       "p104 (" + save + "): renamed A must receive done, got " + slurp(path_old).value_or("<missing>"));
     }
   }
   fresh(path_a);
@@ -233,12 +237,11 @@ void check_write_then_append_swap() {
     std::ofstream(mosa::path_from_utf8(path_a), std::ios::binary | std::ios::app) << "EXTERNAL";
     const auto save_ap = machine->query("write(p108_ap, p), close(p108_ap).");
     mosa_test::check(save_ap.kind == mosa::StopKind::Success, "p108 dir1: close append B");
+    mosa_test::check(save_w.kind == mosa::StopKind::Success, "p108 dir1: close write A succeeds");
     mosa_test::check(holds(path_a, "BBBEXTERNALp"),
                      "p108 dir1: B must keep external append, got " + slurp(path_a).value_or("<missing>"));
-    if (save_w.kind == mosa::StopKind::Success) {
-      mosa_test::check(holds(path_old, "done"),
-                       "p108 dir1: renamed A keeps write, got " + slurp(path_old).value_or("<missing>"));
-    }
+    mosa_test::check(holds(path_old, "done"),
+                     "p108 dir1: renamed A keeps write, got " + slurp(path_old).value_or("<missing>"));
   }
   fresh(path_a);
   fresh(path_b);
@@ -266,11 +269,10 @@ void check_append_then_write_swap() {
     mosa_test::check(mosa::engine_impl(*machine).streams[3].unsaved,
                      "p108 dir2: write stream A must stay unsaved after append B closes");
     const auto save_w = machine->query("close(p108_w2).");
+    mosa_test::check(save_w.kind == mosa::StopKind::Success, "p108 dir2: close write A succeeds");
     mosa_test::check(holds(path_a, "BBBp"), "p108 dir2: B stays BBBp, got " + slurp(path_a).value_or("<missing>"));
-    if (save_w.kind == mosa::StopKind::Success) {
-      mosa_test::check(holds(path_old, "draft"),
-                       "p108 dir2: renamed A keeps draft, got " + slurp(path_old).value_or("<missing>"));
-    }
+    mosa_test::check(holds(path_old, "draft"),
+                     "p108 dir2: renamed A keeps draft, got " + slurp(path_old).value_or("<missing>"));
   }
   fresh(path_a);
   fresh(path_b);
@@ -331,6 +333,194 @@ void check_open_close_linear_capacity_growth() {
                    "p203: streams capacity should grow geometrically, got reallocs=" + std::to_string(reallocs));
 }
 
+// BUG-13（P1-10 パターン A）。write の上書きで overwrite 化した append ストリームが、ファイル入れ替え後に
+// close されても入れ替え先 B（30,000B）を切り詰めず、元の A（old）へ書き戻す。
+void check_append_overwrite_swap_keeps_b() {
+  const auto path_a = tmp_path("bug13_p110a_a.txt");
+  const auto path_b = tmp_path("bug13_p110a_b.txt");
+  const auto path_old = tmp_path("bug13_p110a_old.txt");
+  const std::string data_b(30000, 'Z');
+  put_file(path_a, "x,");
+  put_file(path_b, data_b);
+  fresh(path_old);
+  auto machine = mosa::Machine::create();
+  const auto setup = machine->query("open('" + path_a + "', append, _, [alias(p110a_ap)]), "
+                                    "open('" + path_a + "', write, W), write(W, 'BBBBBB'), close(W).");
+  mosa_test::check(setup.kind == mosa::StopKind::Success, "p110a: setup append + write");
+  std::error_code ec;
+  std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
+  if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
+  if (!ec) {
+    const auto saved = machine->query("write(p110a_ap, cc), close(p110a_ap).");
+    mosa_test::check(saved.kind == mosa::StopKind::Success, "p110a: close append succeeds");
+    mosa_test::check(holds(path_a, data_b),
+                     "p110a: swapped B stays 30000B, got size=" + std::to_string(slurp(path_a).value_or("").size()));
+    mosa_test::check(holds(path_old, "x,cc"),
+                     "p110a: renamed A gets x,cc, got " + slurp(path_old).value_or("<missing>"));
+  }
+  fresh(path_a);
+  fresh(path_b);
+  fresh(path_old);
+}
+
+// BUG-13（P1-10 パターン B）。純粋 append ストリームでもファイル入れ替え後に B を汚染せず元ファイルへ追記する。
+void check_pure_append_swap_keeps_b() {
+  const auto path_a = tmp_path("bug13_p110b_a.txt");
+  const auto path_b = tmp_path("bug13_p110b_b.txt");
+  const auto path_old = tmp_path("bug13_p110b_old.txt");
+  const std::string data_b(30000, 'B');
+  put_file(path_a, "AAA");
+  put_file(path_b, data_b);
+  fresh(path_old);
+  auto machine = mosa::Machine::create();
+  const auto setup = machine->query("open('" + path_a + "', append, _, [alias(p110b_ap)]).");
+  mosa_test::check(setup.kind == mosa::StopKind::Success, "p110b: open append A");
+  std::error_code ec;
+  std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
+  if (!ec) std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_a), ec);
+  if (!ec) {
+    const auto saved = machine->query("write(p110b_ap, 'TAIL'), close(p110b_ap).");
+    mosa_test::check(saved.kind == mosa::StopKind::Success, "p110b: close append succeeds");
+    mosa_test::check(holds(path_a, data_b),
+                     "p110b: swapped B stays 30000B, got size=" + std::to_string(slurp(path_a).value_or("").size()));
+    mosa_test::check(holds(path_old, "AAATAIL"),
+                     "p110b: renamed A gets AAATAIL, got " + slurp(path_old).value_or("<missing>"));
+  }
+  fresh(path_a);
+  fresh(path_b);
+  fresh(path_old);
+}
+
+// BUG-13（P1-11）。write で開いた A を別名 old へ退避し、元のパス A にディレクトリを作っても、
+// 生存中の実体 old へ書き戻せる。
+void check_write_rename_then_mkdir_keeps_old() {
+  const auto path_a = tmp_path("bug13_p111_a");
+  const auto path_old = tmp_path("bug13_p111_old.txt");
+  std::error_code ec;
+  std::filesystem::remove_all(mosa::path_from_utf8(path_a), ec);
+  put_file(path_a, std::string(4096, 'O'));
+  fresh(path_old);
+  auto machine = mosa::Machine::create();
+  const auto opened = machine->query("open('" + path_a + "', write, _, [alias(p111_w)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p111: open write A");
+  std::filesystem::rename(mosa::path_from_utf8(path_a), mosa::path_from_utf8(path_old), ec);
+  if (!ec) std::filesystem::create_directory(mosa::path_from_utf8(path_a), ec);
+  if (!ec) {
+    const auto saved = machine->query("write(p111_w, 'NEW_DATA'), close(p111_w).");
+    mosa_test::check(saved.kind == mosa::StopKind::Success, "p111: close succeeds for renamed live entity");
+    mosa_test::check(holds(path_old, "NEW_DATA"),
+                     "p111: renamed file gets NEW_DATA, got " + slurp(path_old).value_or("<missing>"));
+  }
+  std::filesystem::remove_all(mosa::path_from_utf8(path_a), ec);
+  fresh(path_old);
+}
+
+// BUG-13（P1-13）。読み取り専用ファイル（書き込み不可）への append open は open 時点で permission_error で拒否する。
+void check_readonly_append_refused_at_open() {
+  const auto path = tmp_path("bug13_p113_ro.txt");
+  const auto fs_path = mosa::path_from_utf8(path);
+  std::error_code ec;
+  std::filesystem::permissions(fs_path, std::filesystem::perms::owner_all, ec);
+  put_file(path, "BASE\n");
+  std::filesystem::permissions(fs_path, std::filesystem::perms::owner_read | std::filesystem::perms::group_read |
+                                            std::filesystem::perms::others_read,
+                               std::filesystem::perm_options::replace, ec);
+  // root 権限などで書き込み制限が効かない環境では検査をスキップする。
+  const bool blocked = !std::ofstream(fs_path, std::ios::binary | std::ios::app).is_open();
+  if (blocked) {
+    auto machine = mosa::Machine::create();
+    const auto res = machine->query("catch((open('" + path +
+                                    "', append, _), fail), error(E, _), true), nonvar(E), "
+                                    "E = permission_error(open, source_sink, _).");
+    mosa_test::check(res.kind == mosa::StopKind::Success, "p113: readonly append fails with permission_error");
+    mosa_test::check(holds(path, "BASE\n"), "p113: readonly file stays untouched");
+  }
+  std::filesystem::permissions(fs_path, std::filesystem::perms::owner_all, ec);
+  fresh(path);
+}
+
+// BUG-13（P2-04）。通常読み取り（get_byte / get_char / read_term / at_end_of_stream / stream_property /
+// set_stream_position）中に ReadStatus::Error が起きたら EOF 扱いせず system_error を送出する。
+void check_read_io_error_raises_system_error() {
+  const auto path = tmp_path("bug13_p204_eio.txt");
+  put_file(path, "hello.");
+  auto machine = mosa::Machine::create();
+  const auto opened = machine->query("open('" + path + "', read, _, [type(binary), alias(p204_b)]), "
+                                     "open('" + path + "', read, _, [bom(false), alias(p204_t)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p204: open binary and text readers");
+  auto& impl = mosa::engine_impl(*machine);
+  impl.streams[3].source = std::make_unique<FailingReadFileHandle>(impl.streams[3].source->identity());
+  impl.streams[4].source = std::make_unique<FailingReadFileHandle>(impl.streams[4].source->identity());
+  for (const std::string& goal : {std::string{"get_byte(p204_b, _)"}, std::string{"get_char(p204_t, _)"},
+                                  std::string{"read_term(p204_t, _, [])"}, std::string{"at_end_of_stream(p204_t)"},
+                                  std::string{"stream_property(p204_t, end_of_stream(_))"},
+                                  std::string{"set_stream_position(p204_t, stream_position(10, 1, 11))"}}) {
+    const auto res = machine->query("catch(" + goal + ", error(E, _), true), E == system_error.");
+    mosa_test::check(res.kind == mosa::StopKind::Success, "p204: " + goal + " must raise system_error");
+  }
+  (void)machine->query("close(p204_b), close(p204_t).");
+  fresh(path);
+}
+
+// BUG-13（P2-05）。複数 append 中にファイルが削除され S1 が再作成した後、W が上書きしても S2 の file_id が同期され
+// h22_append_open の不変条件（INIT,cc）が保たれる。
+void check_deleted_append_recreate_syncs_peer() {
+  const auto path = tmp_path("bug13_p205_recreate.txt");
+  put_file(path, "INIT,");
+  auto machine = mosa::Machine::create();
+  const auto opened = machine->query("open('" + path + "', append, _, [alias(p205_s1)]), "
+                                     "open('" + path + "', append, _, [alias(p205_s2)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p205: open S1 and S2");
+  fresh(path);
+  const auto done = machine->query("write(p205_s1, s1), close(p205_s1), "
+                                   "open('" + path + "', write, W), write(W, 'WWWWWWWWWW'), close(W), "
+                                   "write(p205_s2, cc), close(p205_s2).");
+  mosa_test::check(done.kind == mosa::StopKind::Success, "p205: recreate, write, close S2");
+  mosa_test::check(holds(path, "INIT,cc"),
+                   "p205: peer append stays synced after recreate, got " + slurp(path).value_or("<missing>"));
+  fresh(path);
+}
+
+// BUG-13（P2-06）。存在しないパスへの write / append open が途中失敗した際、空ファイルを残さない。
+void check_failed_new_open_leaves_no_file() {
+  const auto path_w = tmp_path("bug13_p206_new_w.txt");
+  const auto path_a = tmp_path("bug13_p206_new_a.txt");
+  fresh(path_w);
+  fresh(path_a);
+  auto machine = mosa::Machine::create();
+  {
+    ScopedProbeError inject;
+    const auto rw = machine->query("catch(open('" + path_w + "', write, _), error(E, _), true), E == system_error.");
+    const auto ra = machine->query("catch(open('" + path_a + "', append, _), error(E, _), true), E == system_error.");
+    mosa_test::check(rw.kind == mosa::StopKind::Success && ra.kind == mosa::StopKind::Success,
+                     "p206: probe error aborts new open");
+  }
+  std::error_code ec;
+  mosa_test::check(!std::filesystem::exists(mosa::path_from_utf8(path_w), ec),
+                   "p206: failed new write open leaves no empty file");
+  mosa_test::check(!std::filesystem::exists(mosa::path_from_utf8(path_a), ec),
+                   "p206: failed new append open leaves no empty file");
+  // std::bad_alloc が open の途中で起きても新規ファイルが残らないこと。
+  for (int fail_at = 1; fail_at <= 48; ++fail_at) {
+    fresh(path_w);
+    auto m = mosa::Machine::create();
+    const std::size_t before = mosa::engine_impl(*m).streams.size();
+    bool threw = false;
+    try {
+      AllocFailGuard guard(fail_at);
+      (void)m->query("open('" + path_w + "', write, _).");
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    if (threw && mosa::engine_impl(*m).streams.size() == before) {
+      mosa_test::check(!std::filesystem::exists(mosa::path_from_utf8(path_w), ec),
+                       "p206: bad_alloc at step " + std::to_string(fail_at) + " left empty file");
+    }
+  }
+  fresh(path_w);
+  fresh(path_a);
+}
+
 }  // namespace
 
 int main() {
@@ -342,5 +532,12 @@ int main() {
   check_append_then_write_swap();
   check_identity_probe_error_aborts_open();
   check_open_close_linear_capacity_growth();
+  check_append_overwrite_swap_keeps_b();
+  check_pure_append_swap_keeps_b();
+  check_write_rename_then_mkdir_keeps_old();
+  check_readonly_append_refused_at_open();
+  check_read_io_error_raises_system_error();
+  check_deleted_append_recreate_syncs_peer();
+  check_failed_new_open_leaves_no_file();
   return mosa_test::failures();
 }

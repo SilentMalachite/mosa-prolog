@@ -485,8 +485,9 @@ void sweep_clauses(Predicate& predicate, const std::vector<bool>& held, ScanReco
 [[nodiscard]] std::size_t clause_from(const Predicate& predicate, std::size_t id);
 [[nodiscard]] std::size_t live_count(const Predicate& predicate);
 void reset_at_end(Stream& stream);
-// 流れの bytes へ続きを読み足す（予算は呼ぶたびに全体から数え、超えたら ResourceLimit。streams.cpp）。
-bool pull_stream(const Impl& machine, Stream& stream);
+// 流れの bytes へ続きを読み足す（予算は呼ぶたびに全体から数え、超えたら ResourceLimit。I/O 障害は Error で返す。streams.cpp）。
+enum class PullStatus { More, Eof, Error };
+PullStatus pull_stream(const Impl& machine, Stream& stream);
 // bytes[index] から始まる壊れた UTF-8 の並びのうち、1 つの誤り（U+FFFD 1 つ）にするバイト数。範囲の外なら 0（chars.cpp）。
 [[nodiscard]] std::size_t ill_formed_width(std::string_view bytes, std::size_t index);
 // get_char が bytes[index] から 1 文字として進めるバイト数。index が範囲の外なら 0（定義は chars.cpp）。

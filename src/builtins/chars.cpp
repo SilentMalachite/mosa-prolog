@@ -41,7 +41,7 @@
 namespace mosa {
 namespace {
 
-enum class Step { Char, Need, Eof, Bad };
+enum class Step { Char, Need, Eof, Bad, Error };
 
 struct Got {
   Step step = Step::Bad;
@@ -126,13 +126,18 @@ Got classify(std::string_view bytes, std::size_t cursor) {
   return got;
 }
 
-bool pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
+PullStatus pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
 
 Got next_scalar(const Impl& machine, Stream& stream) {
   while (true) {
     Got got = classify(stream.bytes, stream.cursor);
     if (got.step != Step::Need) return got;
-    if (pull_byte(machine, stream)) continue;
+    const PullStatus pulled = pull_byte(machine, stream);
+    if (pulled == PullStatus::More) continue;
+    if (pulled == PullStatus::Error) {
+      got.step = Step::Error;
+      return got;
+    }
     got.step = stream.cursor >= stream.bytes.size() ? Step::Eof : Step::Bad;
     return got;
   }
@@ -258,6 +263,10 @@ bool take_char(Impl& machine, const Goal& goal, Stream& stream, Cell culprit, bo
   }
   drop_consumed(stream);
   const Got got = next_scalar(machine, stream);
+  if (got.step == Step::Error) {
+    raise_formal(machine, formal_system(machine), goal.name, goal.arity);
+    return true;
+  }
   if (got.step == Step::Bad) {
     // 壊れた並びは 1 文字として進めてから、error なら誤りを出し、replace なら U+FFFD を返す。error で進めないと、
     // 誤りを捕えて読み続けるループが同じ誤りを出し続けた（レビュー L6）。peek は位置を変えない。
