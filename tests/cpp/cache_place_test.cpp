@@ -200,12 +200,18 @@ void symlink_current(const fs::path& root) {
   mosa_test::check(read_file(root / "pointer") == decoy.filename().string(), "symlink: the link's target is kept");
 }
 
-// BUG-14A。ELF / Mach-O 4 種 / Universal / 64B 以上 PE / 空ファイルは許可し、短すぎる MZ やスクリプト・Prolog 原文は拒否する。
+// BUG-14A。ELF / Mach-O 4 種 / Universal / 有効 PE / 空ファイルは許可し、MZ テキストやスクリプト・Prolog 原文は拒否する。
 void executable_magic_and_output_guards(const fs::path& root) {
   fs::create_directories(root);
   mosa_test::check(mosa::codegen::has_executable_magic_or_empty(root / "missing"), "missing file is allowed");
   write_file(root / "empty", "");
   mosa_test::check(mosa::codegen::has_executable_magic_or_empty(root / "empty"), "empty file is allowed");
+  std::string pe64(68, '\0');
+  pe64[0] = 'M';
+  pe64[1] = 'Z';
+  pe64[0x3C] = 64;
+  pe64[64] = 'P';
+  pe64[65] = 'E';
   const std::vector<std::pair<std::string, std::string>> magics{
       {"elf", std::string("\x7f""ELF", 4)},
       {"macho32_be", std::string("\xfe\xed\xfa\xce", 4)},
@@ -213,7 +219,7 @@ void executable_magic_and_output_guards(const fs::path& root) {
       {"macho32_le", std::string("\xce\xfa\xed\xfe", 4)},
       {"macho64_le", std::string("\xcf\xfa\xed\xfe", 4)},
       {"fat_be", std::string("\xca\xfe\xba\xbe", 4)},
-      {"pe64", std::string("MZ") + std::string(62, '\0')},
+      {"pe64", pe64},
   };
   for (const auto& [name, bytes] : magics) {
     const fs::path file = root / name;
@@ -222,17 +228,53 @@ void executable_magic_and_output_guards(const fs::path& root) {
     mosa_test::check(mosa::codegen::check_build_output(file, false, {}), name + ": implicit rebuild allowed");
   }
   write_file(root / "short_mz", "MZ");
+  write_file(root / "mz_text", "MZ_CONFIG=1\n" + std::string(80, 'a') + "\n");
   write_file(root / "script", "#!/bin/sh\necho hi\n");
   write_file(root / "plain", "p(1).\n");
   write_file(root / "other.pl", "q(2).\n");
   mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "short_mz"), "2B MZ is rejected");
+  mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "mz_text"), "64B+ ASCII MZ text is rejected");
   mosa_test::check(!mosa::codegen::check_build_output(root / "script", false, {}), "implicit script is rejected");
   mosa_test::check(!mosa::codegen::check_build_output(root / "script", true, {}), "explicit shebang script is rejected");
   mosa_test::check(!mosa::codegen::check_build_output(root / "plain", false, {}), "implicit text is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", true, {}),
+                   "explicit direct non-executable file is rejected");
   mosa_test::check(!mosa::codegen::check_build_output(root / "other.pl", true, {}), "explicit .pl file is rejected");
+  std::error_code sym_err;
+  fs::create_symlink(root / "plain", root / "link_plain", sym_err);
+  if (!sym_err) {
+    mosa_test::check(mosa::codegen::check_build_output(root / "link_plain", true, {}),
+                     "explicit symlink to plain target stays compatible");
+    fs::create_symlink(root / "script", root / "link_script", sym_err);
+    if (!sym_err) {
+      mosa_test::check(!mosa::codegen::check_build_output(root / "link_script", true, {}),
+                       "explicit symlink to shebang script is rejected");
+    }
+  }
   const std::vector<std::string> sources{mosa::utf8_from_path(root / "elf")};
   mosa_test::check(!mosa::codegen::check_build_output(root / "elf", true, sources),
                    "source file is always refused even with executable magic");
+}
+
+// 権限エラー等で symlink_status が file_type::none（status_known が偽）のときは安全側（拒否）へ倒す。
+void unreadable_status_guards(const fs::path& root) {
+  const fs::path locked = root / "locked";
+  fs::create_directories(locked);
+  write_file(locked / "existing.cpp", "int keep() { return 0; }\n");
+  std::error_code error;
+  fs::permissions(locked, fs::perms::none, fs::perm_options::replace, error);
+  if (!error) {
+    std::error_code probe_err;
+    const auto st = fs::symlink_status(locked / "existing.cpp", probe_err);
+    if (!fs::status_known(st)) {
+      mosa_test::check(!mosa::codegen::can_emit_target(locked / "existing.cpp", "existing.cpp", {}),
+                       "emit refuses when symlink_status is unknown");
+      mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(locked / "existing.cpp"),
+                       "executable magic check refuses when symlink_status is unknown");
+    }
+    std::error_code restore_err;
+    fs::permissions(locked, fs::perms::owner_all, fs::perm_options::replace, restore_err);
+  }
 }
 
 // BUG-14B。emit 対象は未存在または対応マーカー付きの生成物のみ許可し、手書き・壊れた記号リンク・原文・種別不一致を拒否する。
@@ -279,6 +321,7 @@ int main() {
   invalid_current(root, "w-0000aaaa", "missing");
   symlink_current(root);
   executable_magic_and_output_guards(root / "guards");
+  unreadable_status_guards(root / "unreadable");
   emit_target_guards(root / "emit_guards");
   fs::remove_all(root);
   return mosa_test::failures();

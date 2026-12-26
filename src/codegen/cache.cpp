@@ -17,6 +17,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -133,8 +134,29 @@ bool protected_path_name(const std::filesystem::path& path) {
 bool protected_non_executable(const std::filesystem::path& target, const std::filesystem::path& place,
                               bool explicit_output) {
   if (has_executable_magic_or_empty(place)) return false;
-  if (!explicit_output) return true;
+  std::error_code error;
+  const bool symlink_target = std::filesystem::is_symlink(std::filesystem::symlink_status(target, error));
+  if (!explicit_output || !symlink_target) return true;
   return has_shebang(place) || protected_path_name(target) || protected_path_name(place);
+}
+
+// Windows PE 実行ファイルは先頭 "MZ"、DOS ヘッダ（64 バイト）末尾 0x3C の e_lfanew 先に "PE\0\0" を持つ。
+bool has_pe_signature(std::ifstream& in, std::uintmax_t size) {
+  if (size < 68) return false;
+  std::array<char, 4> offset_bytes{};
+  in.seekg(0x3C, std::ios::beg);
+  in.read(offset_bytes.data(), static_cast<std::streamsize>(offset_bytes.size()));
+  if (in.gcount() != 4) return false;
+  const auto byte = [&](std::size_t at) {
+    return static_cast<std::uint64_t>(static_cast<unsigned char>(offset_bytes[at]));
+  };
+  const std::uint64_t pe_offset = byte(0) | (byte(1) << 8U) | (byte(2) << 16U) | (byte(3) << 24U);
+  const auto max_off = static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max());
+  if (pe_offset < 64 || pe_offset > size || size - pe_offset < 4 || pe_offset > max_off) return false;
+  std::array<char, 4> sig{};
+  in.seekg(static_cast<std::streamoff>(pe_offset), std::ios::beg);
+  in.read(sig.data(), static_cast<std::streamsize>(sig.size()));
+  return in.gcount() == 4 && sig[0] == 'P' && sig[1] == 'E' && sig[2] == '\0' && sig[3] == '\0';
 }
 
 }  // namespace
@@ -237,8 +259,13 @@ bool cache_root_cleanable() {
   std::error_code error;
   const std::filesystem::path root = cache_root();
   const auto status = std::filesystem::symlink_status(root, error);
+  if (status.type() == std::filesystem::file_type::not_found) return true;
+  if (!std::filesystem::status_known(status)) {
+    report_write_error(root, error ? error : std::make_error_code(std::errc::permission_denied));
+    return false;
+  }
   // --clean で通常ファイルを誤って消さないよう、既存なら実ディレクトリのみ許可する（BUG-14C）。
-  if (std::filesystem::exists(status) && !std::filesystem::is_directory(status)) {
+  if (!std::filesystem::is_directory(status)) {
     report_write_error(root, std::make_error_code(std::errc::not_a_directory));
     return false;
   }
@@ -264,9 +291,12 @@ std::filesystem::path install_place(const std::filesystem::path& target) {
 bool has_executable_magic_or_empty(const std::filesystem::path& path) {
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
-  if (error || !std::filesystem::is_regular_file(status)) return true;
-  const auto size = std::filesystem::file_size(path, error);
-  if (!error && size == 0) return true;
+  if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
+  if (!std::filesystem::status_known(status)) return false;
+  if (!std::filesystem::is_regular_file(status)) return true;
+  std::error_code size_error;
+  const auto size = std::filesystem::file_size(path, size_error);
+  if (!size_error && size == 0) return true;
   std::ifstream in{path, std::ios::binary};
   if (!in) return false;
   std::array<char, 4> head{};
@@ -277,8 +307,7 @@ bool has_executable_magic_or_empty(const std::filesystem::path& path) {
   const auto b1 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[1]));
   const auto b2 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[2]));
   const auto b3 = static_cast<std::uint32_t>(static_cast<unsigned char>(head[3]));
-  // Windows PE 実行ファイルは先頭 "MZ" かつ DOS ヘッダ（64 バイト）以上を持つ。
-  if (b0 == 0x4DU && b1 == 0x5AU) return !error && size >= 64;
+  if (b0 == 0x4DU && b1 == 0x5AU) return !size_error && has_pe_signature(in, size);
   const std::uint32_t magic = (b0 << 24U) | (b1 << 16U) | (b2 << 8U) | b3;
   return magic == 0x7F454C46U || magic == 0xFEEDFACEU || magic == 0xFEEDFACFU || magic == 0xCEFAEDFEU ||
          magic == 0xCFFAEDFEU || magic == 0xCAFEBABEU || magic == 0xBEBAFECAU || magic == 0xCAFEBABFU ||
@@ -306,7 +335,8 @@ bool can_emit_target(const std::filesystem::path& target, std::string_view file_
                      std::span<const std::string> source_files) {
   std::error_code error;
   const auto status = std::filesystem::symlink_status(target, error);
-  if (!std::filesystem::exists(status)) return true;
+  if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
+  if (!std::filesystem::status_known(status)) return false;
   if (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) return false;
   for (const std::string& src : source_files) {
     if (same_file(target, path_from_utf8(src))) return false;
