@@ -318,8 +318,11 @@ std::string diff_label(const std::filesystem::path& dir) {
   return label;
 }
 
-bool write_agreement(const std::filesystem::path& json, std::string_view label, const DiffStats& stats) {
-  if (check_agreement_report(json).kind != AgreementReportCheck::Ok) return false;
+AgreementReportStatus write_agreement_report(const std::filesystem::path& json, std::string_view label,
+                                             const DiffStats& stats) {
+  if (const AgreementReportStatus check = check_agreement_report(json); check.kind != AgreementReportCheck::Ok) {
+    return check;
+  }
   std::vector<Section> sections;
   if (std::ifstream in{json, std::ios::binary}) {
     const std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
@@ -330,16 +333,23 @@ bool write_agreement(const std::filesystem::path& json, std::string_view label, 
   sections.push_back(Section{std::string{label}, stats});
   std::sort(sections.begin(), sections.end(),
             [](const Section& left, const Section& right) { return left.label < right.label; });
-  // 書けないことが close で初めて分かることがある。デストラクタの close は結果を返さない。
+  // 書けないことが close で初めて分かることがある。JSON 側で失敗したら隣接 .md は開かず切り詰めを防ぐ。
   std::ofstream out_json{json, std::ios::binary | std::ios::trunc};
-  if (!out_json) return false;
+  if (!out_json) return AgreementReportStatus{AgreementReportCheck::IoError, json};
   write_json(out_json, sections);
   out_json.close();
-  std::ofstream out_md{std::filesystem::path{json}.replace_extension(".md"), std::ios::binary | std::ios::trunc};
-  if (!out_md) return false;
+  if (!out_json) return AgreementReportStatus{AgreementReportCheck::IoError, json};
+  const std::filesystem::path md = std::filesystem::path{json}.replace_extension(".md");
+  std::ofstream out_md{md, std::ios::binary | std::ios::trunc};
+  if (!out_md) return AgreementReportStatus{AgreementReportCheck::IoError, md};
   write_markdown(out_md, sections);
   out_md.close();
-  return static_cast<bool>(out_json) && static_cast<bool>(out_md);
+  if (!out_md) return AgreementReportStatus{AgreementReportCheck::IoError, md};
+  return AgreementReportStatus{AgreementReportCheck::Ok, {}};
+}
+
+bool write_agreement(const std::filesystem::path& json, std::string_view label, const DiffStats& stats) {
+  return write_agreement_report(json, label, stats).kind == AgreementReportCheck::Ok;
 }
 
 }  // namespace mosa

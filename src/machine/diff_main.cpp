@@ -217,17 +217,16 @@ void run_file(const std::filesystem::path& file, const std::filesystem::path& di
   note_file(stats, *entry, count, shown);
 }
 
-bool report_agreement_refusal(const std::string& report) {
-  const AgreementReportStatus check = check_agreement_report(path_from_utf8(report));
-  if (check.kind == AgreementReportCheck::SameName) {
-    std::cerr << message("report_same_name", {report, utf8_from_path(check.culprit)}) << '\n';
-    return true;
+bool report_agreement_error(const std::string& report, const AgreementReportStatus& status) {
+  if (status.kind == AgreementReportCheck::Ok) return false;
+  if (status.kind == AgreementReportCheck::SameName) {
+    std::cerr << message("report_same_name", {report, utf8_from_path(status.culprit)}) << '\n';
+  } else if (status.kind == AgreementReportCheck::Refused) {
+    std::cerr << message("report_refused", {utf8_from_path(status.culprit)}) << '\n';
+  } else {
+    std::cerr << message("bench_cannot_write", {utf8_from_path(status.culprit)}) << '\n';
   }
-  if (check.kind == AgreementReportCheck::Refused) {
-    std::cerr << message("report_refused", {utf8_from_path(check.culprit)}) << '\n';
-    return true;
-  }
-  return false;
+  return true;
 }
 
 }  // namespace
@@ -243,7 +242,10 @@ int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries, std
     std::cerr << message("diff_usage", {args.empty() ? std::string{"mosa_diff"} : args.front()}) << '\n';
     return 1;
   }
-  if (!parsed.report.empty() && report_agreement_refusal(parsed.report)) return 1;
+  if (!parsed.report.empty() &&
+      report_agreement_error(parsed.report, check_agreement_report(path_from_utf8(parsed.report)))) {
+    return 1;
+  }
   const std::filesystem::path dir = path_from_utf8(parsed.dir);
   const std::vector<std::filesystem::path> files = diff_files(dir);
   if (files.empty()) {
@@ -257,10 +259,8 @@ int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries, std
                                       percent_text(stats.translated_predicates, stats.predicates),
                                       std::to_string(stats.differences)})
             << '\n';
-  if (!parsed.report.empty() && !write_agreement(path_from_utf8(parsed.report), diff_label(dir), stats)) {
-    if (!report_agreement_refusal(parsed.report)) {
-      std::cerr << message("bench_cannot_write", {parsed.report}) << '\n';
-    }
+  if (!parsed.report.empty() &&
+      report_agreement_error(parsed.report, write_agreement_report(path_from_utf8(parsed.report), diff_label(dir), stats))) {
     return 1;
   }
   return stats.differences == 0 ? 0 : 1;

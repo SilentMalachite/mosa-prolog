@@ -143,10 +143,10 @@ std::optional<std::int64_t> parse_count(std::string_view text) {
 // 表の ms は画面と同じ丸め。CI はこの値をコミット済みの docs/bench.json と比べる。
 bool write_report(const BenchArgs& args, std::int64_t interpreter, std::int64_t translated, const std::string& ratio) {
   if (args.report.empty()) return true;
-  const std::filesystem::path report_path = path_from_utf8(args.report);
   const BenchResult result{args.file, args.count, round_ms(interpreter), round_ms(translated), ratio};
-  if (write_bench_report(report_path, result)) return true;
-  const std::string_view key = can_write_bench_report(report_path) ? "bench_cannot_write" : "report_refused";
+  const BenchReportStatus status = write_bench_report_checked(path_from_utf8(args.report), result);
+  if (status == BenchReportStatus::Ok) return true;
+  const std::string_view key = status == BenchReportStatus::Refused ? "report_refused" : "bench_cannot_write";
   std::cerr << message(key, {args.report}) << '\n';
   return false;
 }

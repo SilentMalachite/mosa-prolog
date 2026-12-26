@@ -5,9 +5,12 @@
 #include "harness.hpp"
 
 #include "machine/diff.hpp"
+#include "machine/report_text.hpp"
 #include "mosa/diff.hpp"
 #include "mosa/path_text.hpp"
+#include "mosa/runtime.hpp"
 
+#include <array>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -221,6 +225,114 @@ void check_protect_symlinks(const std::filesystem::path& root) {
   mosa_test::check(!exists_any(dir / "work"), "same.json: work not created");
 }
 
+int run_diff_main_capturing(std::vector<std::string> args, std::string& err_out) {
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (std::string& item : args) argv.push_back(item.data());
+  std::ostringstream captured_out;
+  std::ostringstream captured_err;
+  std::streambuf* const saved_out = std::cout.rdbuf(captured_out.rdbuf());
+  std::streambuf* const saved_err = std::cerr.rdbuf(captured_err.rdbuf());
+  const int code = mosa::rt::diff_main(static_cast<int>(argv.size()), argv.data(), {}, {});
+  std::cout.rdbuf(saved_out);
+  std::cerr.rdbuf(saved_err);
+  err_out = captured_err.str();
+  return code;
+}
+
+// BUG-15B ハードニング。diff_main の事前拒否と書き込み時 I/O 失敗（該当パス・非誤診断）を検証する。
+void check_diff_main_guard(const std::filesystem::path& root) {
+  const auto dir = root / "diff_main_guard";
+  const auto pl_dir = dir / "pl";
+  std::filesystem::create_directories(pl_dir);
+  put(pl_dir / "a.pl", "test(a, true, true).\n");
+  put(dir / "README.md", "# KEEP README\n");
+  put(dir / "config.json", "{\"secret\":1}\n");
+  std::string err_out;
+  mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                            mosa::utf8_from_path(dir / "clash.md")},
+                                           err_out) == 1,
+                   "diff_main SameName refused");
+  mosa_test::check(err_out.find("clash.md") != std::string::npos, "diff_main SameName names clash.md, got " + err_out);
+  mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                            mosa::utf8_from_path(dir / "README.json")},
+                                           err_out) == 1,
+                   "diff_main README.json refused");
+  mosa_test::check(err_out.find("README.md") != std::string::npos, "diff_main names README.md, got " + err_out);
+  mosa_test::check(read_text(dir / "README.md") == "# KEEP README\n", "diff_main keeps README.md");
+  mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                            mosa::utf8_from_path(dir / "config.json")},
+                                           err_out) == 1,
+                   "diff_main config.json refused");
+  mosa_test::check(err_out.find("config.json") != std::string::npos, "diff_main names config.json, got " + err_out);
+  mosa_test::check(read_text(dir / "config.json") == "{\"secret\":1}\n", "diff_main keeps config.json");
+  // 生成ヘッダ付き読み取り専用 .md は事前検査を通るが書き込みで失敗する。report_refused ではなく .md の書込失敗を出す。
+  const auto ro_md = dir / "readonly.md";
+  put(ro_md, "# Interpreter / translated agreement\n");
+  std::error_code ec;
+  std::filesystem::permissions(ro_md, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace, ec);
+  if (!ec && !std::ofstream{ro_md, std::ios::binary | std::ios::app}) {
+    mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                              mosa::utf8_from_path(dir / "readonly.json")},
+                                             err_out) == 1,
+                     "diff_main readonly .md fails");
+    mosa_test::check(err_out.find("readonly.md") != std::string::npos,
+                     "diff_main readonly .md reports culprit .md, got " + err_out);
+    mosa_test::check(err_out.find("does not overwrite") == std::string::npos &&
+                         err_out.find("上書きしません") == std::string::npos,
+                     "diff_main readonly .md must not misreport report_refused, got " + err_out);
+  }
+  std::filesystem::permissions(ro_md, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace, ec);
+}
+
+// BUG-15 ハードニング。空プレフィックス指定時に can_overwrite_*_report が UB を起こさず拒否する。
+void check_empty_prefixes(const std::filesystem::path& root) {
+  const auto sample = root / "nonempty.txt";
+  put(sample, "{\"a\":1}\n");
+  const std::span<const std::string_view> none{};
+  const std::array<std::string_view, 1> blank{""};
+  mosa_test::check(!mosa::can_overwrite_json_report(sample, none), "empty prefixes json refused");
+  mosa_test::check(!mosa::can_overwrite_json_report(sample, blank), "blank prefix json refused");
+  mosa_test::check(!mosa::can_overwrite_markdown_report(sample, none), "empty prefixes md refused");
+  mosa_test::check(!mosa::can_overwrite_markdown_report(sample, blank), "blank prefix md refused");
+}
+
+// BUG-15B ハードニング。write_agreement_report が IoError と該当パスを返し、JSON 失敗時に既存 .md を保護する。
+void check_write_agreement_status(const std::filesystem::path& root) {
+  const auto dir = root / "status_guard";
+  std::filesystem::create_directories(dir);
+  mosa::DiffStats stats;
+  stats.files = 1;
+  const auto missing = dir / "no_such_parent" / "out.json";
+  const auto missing_status = mosa::write_agreement_report(missing, "tests/pl", stats);
+  mosa_test::check(missing_status.kind == mosa::AgreementReportCheck::IoError, "missing parent is IoError");
+  mosa_test::check(missing_status.culprit == missing, "missing parent culprit is json");
+  const auto pair_json = dir / "pair.json";
+  const auto pair_md = dir / "pair.md";
+  mosa_test::check(mosa::write_agreement_report(pair_json, "tests/pl", stats).kind == mosa::AgreementReportCheck::Ok,
+                   "seed pair");
+  const std::string original_md = read_text(pair_md);
+  std::error_code ec;
+  const auto rw = std::filesystem::perms::owner_read | std::filesystem::perms::owner_write;
+  std::filesystem::permissions(pair_json, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace, ec);
+  if (!ec && !std::ofstream{pair_json, std::ios::binary | std::ios::app}) {
+    stats.files = 9;
+    const auto status = mosa::write_agreement_report(pair_json, "tests/pl", stats);
+    mosa_test::check(status.kind == mosa::AgreementReportCheck::IoError, "readonly json is IoError");
+    mosa_test::check(status.culprit == pair_json, "readonly json culprit is json");
+    mosa_test::check(read_text(pair_md) == original_md, "existing .md untouched when json fails");
+  }
+  std::filesystem::permissions(pair_json, rw, std::filesystem::perm_options::replace, ec);
+  std::filesystem::permissions(pair_md, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace, ec);
+  if (!ec && !std::ofstream{pair_md, std::ios::binary | std::ios::app}) {
+    const auto status = mosa::write_agreement_report(pair_json, "tests/pl", stats);
+    mosa_test::check(status.kind == mosa::AgreementReportCheck::IoError, "readonly md is IoError");
+    mosa_test::check(status.culprit == pair_md, "readonly md culprit is md");
+  }
+  std::filesystem::permissions(pair_md, rw, std::filesystem::perm_options::replace, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -239,6 +351,9 @@ int main() {
   check_protect_sibling_markdown(root);
   check_protect_unrelated_json(root);
   check_protect_symlinks(root);
+  check_diff_main_guard(root);
+  check_empty_prefixes(root);
+  check_write_agreement_status(root);
   std::filesystem::remove_all(root, error);
   return mosa_test::failures();
 }

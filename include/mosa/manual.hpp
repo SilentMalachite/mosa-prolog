@@ -99,8 +99,9 @@ struct ManualArgs {
 // mosatest --manual の後ろ。<ディレクトリ> [--mosa <パス>] [--work <ディレクトリ>] [--all-tables]。
 [[nodiscard]] ManualArgs parse_manual_args(std::span<const std::string_view> args);
 // 例を動かして比べる。失敗ごとに 1 塊と、最後に件数の 1 行を標準出力に出す。終了コードは失敗が無ければ 0、
-// あれば 1。<ディレクトリ> に en/ か ja/ が無いか読めないとき、どこにも check: の例が無いとき、mosa の版が違うか
-// mosa の隣の lib/ を読めないときは 2（使い方の誤りと同じ。何も確かめずに通ったことにしない）。
+// あれば 1。<ディレクトリ> に en/ か ja/ が無いか読めないとき、作業領域 <work>/mosatest-manual-out が
+// <ディレクトリ> と重なるか準備できないとき（記号リンクや非ディレクトリなど）、どこにも check: の例が無いとき、
+// mosa の版が違うか mosa の隣の lib/ を読めないときは 2（使い方の誤りと同じ。何も確かめずに通ったことにしない）。
 [[nodiscard]] int run_manual(const ManualArgs& args);
 
 }

@@ -75,13 +75,18 @@ struct DiffStats {
 void count_shape(DiffStats& stats, std::string_view shape);
 // 報告の欄の名前。ディレクトリを / で区切った字面にし、末尾の / は落とす（レビュー L-40）。
 [[nodiscard]] std::string diff_label(const std::filesystem::path& dir);
-// json の既存の内容に label の欄を足し（同じ label は置き換え）、json と、拡張子を .md に替えた報告を書く。
-enum class AgreementReportCheck { Ok, SameName, Refused };
+
+// agreement 報告の事前検査および書き込み結果。失敗時は該当パスを culprit に格納する。
+enum class AgreementReportCheck { Ok, SameName, Refused, IoError };
 struct AgreementReportStatus {
   AgreementReportCheck kind = AgreementReportCheck::Ok;
   std::filesystem::path culprit;
 };
+// json と隣接 .md の衝突・既存ファイル保護を事前に検査する。
 [[nodiscard]] AgreementReportStatus check_agreement_report(const std::filesystem::path& json);
+// json の既存の内容に label の欄を足し（同じ label は置き換え）、json と、拡張子を .md に替えた報告を書く。
+[[nodiscard]] AgreementReportStatus write_agreement_report(const std::filesystem::path& json, std::string_view label,
+                                                           const DiffStats& stats);
 [[nodiscard]] bool write_agreement(const std::filesystem::path& json, std::string_view label, const DiffStats& stats);
 
 }  // namespace mosa

@@ -81,6 +81,7 @@ namespace mosa {
   if (first == std::char_traits<char>::eof() || in.bad()) return false;
   std::size_t max_len = 0;
   for (const std::string_view prefix : prefixes) max_len = std::max(max_len, prefix.size());
+  if (max_len == 0) return false;
   std::string head(max_len, '\0');
   head[0] = static_cast<char>(first);
   if (max_len > 1) in.read(head.data() + 1, static_cast<std::streamsize>(max_len - 1));
@@ -88,7 +89,7 @@ namespace mosa {
   const std::size_t got = 1 + static_cast<std::size_t>(max_len > 1 ? in.gcount() : 0);
   const std::string_view view{head.data(), got};
   for (const std::string_view prefix : prefixes) {
-    if (view.starts_with(prefix)) return true;
+    if (!prefix.empty() && view.starts_with(prefix)) return true;
   }
   return false;
 }
@@ -105,12 +106,13 @@ namespace mosa {
   if (!in) return false;
   std::size_t max_len = 0;
   for (const std::string_view prefix : prefixes) max_len = std::max(max_len, prefix.size());
+  if (max_len == 0) return false;
   std::string head(max_len, '\0');
   in.read(head.data(), static_cast<std::streamsize>(max_len));
   if (in.bad()) return false;
   const std::string_view view{head.data(), static_cast<std::size_t>(in.gcount())};
   for (const std::string_view prefix : prefixes) {
-    if (view.starts_with(prefix)) return true;
+    if (!prefix.empty() && view.starts_with(prefix)) return true;
   }
   return false;
 }

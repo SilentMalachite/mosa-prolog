@@ -116,6 +116,24 @@ void check_protect_existing(const std::filesystem::path& dir) {
   mosa_test::check(read_all(live_target) == tsconfig, "live symlink target preserved");
 }
 
+// BUG-15C ハードニング。記号リンク非対応環境でも実行できるよう独立関数で Refused / IoError / Ok を検証する。
+void check_write_status(const std::filesystem::path& dir) {
+  std::error_code error;
+  mosa_test::check(
+      mosa::write_bench_report_checked(dir / "tsconfig.json", {"bench/tak.pl", 1, 10, 2, "5.0"}) ==
+          mosa::BenchReportStatus::Refused,
+      "tsconfig returns Refused");
+  mosa_test::check(
+      mosa::write_bench_report_checked(dir / "no_such_parent" / "bench.json", {"bench/tak.pl", 1, 10, 2, "5.0"}) ==
+          mosa::BenchReportStatus::IoError,
+      "missing parent returns IoError");
+  const auto ok_path = dir / "checked_ok.json";
+  std::filesystem::remove(ok_path, error);
+  mosa_test::check(
+      mosa::write_bench_report_checked(ok_path, {"bench/tak.pl", 1, 10, 2, "5.0"}) == mosa::BenchReportStatus::Ok,
+      "fresh path returns Ok");
+}
+
 int main() {
   const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "bench_report_test";
   std::error_code error;
@@ -126,5 +144,6 @@ int main() {
   check_quote(dir / "quoted.json");
   check_control(dir / "control.json");
   check_protect_existing(dir);
+  check_write_status(dir);
   return mosa_test::failures();
 }

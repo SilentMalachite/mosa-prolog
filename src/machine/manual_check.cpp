@@ -355,6 +355,8 @@ Outcome run_child(const Runner& runner, const std::filesystem::path& chapter, co
   const std::filesystem::path in = runner.io / "input.txt";
   const std::filesystem::path out = runner.io / "output.txt";
   std::error_code error;
+  std::filesystem::remove(in, error);
+  if (error) return broken({}, "bench_cannot_write", {utf8_from_path(in)});
   std::filesystem::remove(out, error);
   if (error) return broken({}, "bench_cannot_write", {utf8_from_path(out)});
   if (!write_file(in, input)) return broken({}, "bench_cannot_write", {utf8_from_path(in)});
@@ -470,24 +472,28 @@ bool same_manual_path(const std::filesystem::path& left, const std::filesystem::
 
 std::filesystem::path canonical_or_normal(const std::filesystem::path& path) {
   std::error_code error;
-  const std::filesystem::path canon = std::filesystem::weakly_canonical(path, error);
-  return error ? path.lexically_normal() : canon;
+  std::filesystem::path canon = std::filesystem::weakly_canonical(path, error);
+  if (error) canon = path.lexically_normal();
+  while (canon.filename().empty() && canon != canon.parent_path()) canon = canon.parent_path();
+  return canon;
 }
 
-// 隔離先 scratch がマニュアル原本やその版、あるいは原本を内包する祖先と重なれば、章の掃除で原本を消しうるため拒否する。
+bool is_same_or_ancestor(const std::filesystem::path& ancestor, const std::filesystem::path& target) {
+  const std::filesystem::path canon_ancestor = canonical_or_normal(ancestor);
+  const std::filesystem::path canon_target = canonical_or_normal(target);
+  for (std::filesystem::path cur = canon_target;; cur = cur.parent_path()) {
+    if (cur == canon_ancestor || same_manual_path(canon_ancestor, cur) || same_manual_path(ancestor, cur)) return true;
+    if (cur == cur.parent_path()) break;
+  }
+  return false;
+}
+
+// 隔離先 scratch がマニュアル原本やその版を内包する、あるいは版ツリー内部に入るときは拒否する。
 bool scratch_overlaps_manual(const std::filesystem::path& scratch, const std::filesystem::path& dir) {
-  const std::filesystem::path canon_dir = canonical_or_normal(dir);
-  const std::filesystem::path canon_scratch = canonical_or_normal(scratch);
+  if (is_same_or_ancestor(scratch, dir)) return true;
   for (const std::string_view edition : kEditions) {
     const std::filesystem::path sub = dir / path_from_utf8(edition);
-    const std::filesystem::path canon_sub = canonical_or_normal(sub);
-    if (canon_scratch == canon_sub || same_manual_path(scratch, sub) || same_manual_path(canon_scratch, sub)) {
-      return true;
-    }
-  }
-  for (std::filesystem::path cur = canon_dir;; cur = cur.parent_path()) {
-    if (cur == canon_scratch || same_manual_path(canon_scratch, cur) || same_manual_path(scratch, cur)) return true;
-    if (cur == cur.parent_path()) break;
+    if (is_same_or_ancestor(scratch, sub) || is_same_or_ancestor(sub, scratch)) return true;
   }
   return false;
 }
@@ -496,19 +502,32 @@ bool scratch_overlaps_manual(const std::filesystem::path& scratch, const std::fi
 bool usable_scratch_dir(const std::filesystem::path& path) {
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
-  if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
-  if (!std::filesystem::status_known(status)) return false;
+  if (error == std::errc::not_a_directory) return false;
+  if (status.type() == std::filesystem::file_type::not_found) return true;
+  if (error || !std::filesystem::status_known(status)) return false;
   return !std::filesystem::is_symlink(status) && std::filesystem::is_directory(status);
+}
+
+bool check_scratch_dirs(const std::filesystem::path& work, const std::filesystem::path& scratch) {
+  std::error_code error;
+  const auto work_status = std::filesystem::status(work, error);
+  if (error == std::errc::not_a_directory ||
+      (!error && work_status.type() != std::filesystem::file_type::not_found &&
+       !std::filesystem::is_directory(work_status))) {
+    std::cerr << message("bench_cannot_write", {utf8_from_path(work)}) << '\n';
+    return false;
+  }
+  for (const std::filesystem::path& dir : {scratch, scratch / "io", scratch / "en", scratch / "ja"}) {
+    if (!usable_scratch_dir(dir)) {
+      std::cerr << message("bench_cannot_write", {utf8_from_path(dir)}) << '\n';
+      return false;
+    }
+  }
+  return true;
 }
 
 std::optional<Runner> make_runner(const ManualArgs& args, const std::filesystem::path& self,
                                   const std::filesystem::path& scratch) {
-  for (const std::filesystem::path& dir : {scratch, scratch / "io", scratch / "en", scratch / "ja"}) {
-    if (!usable_scratch_dir(dir)) {
-      std::cerr << message("bench_cannot_write", {utf8_from_path(dir)}) << '\n';
-      return std::nullopt;
-    }
-  }
   Runner runner;
   std::error_code error;
   runner.suffix = utf8_from_path(self.extension());
@@ -521,9 +540,13 @@ std::optional<Runner> make_runner(const ManualArgs& args, const std::filesystem:
   if (!error && !unresolved) runner.mosa = real;
   runner.tools = runner.mosa.parent_path();
   runner.io = scratch / "io";
-  if (!error) std::filesystem::create_directories(runner.io, error);
   if (error) {
     std::cerr << message("bench_cannot_write", {utf8_from_path(runner.io)}) << '\n';
+    return std::nullopt;
+  }
+  // 既存の io/ 内に記号リンク等が残っていても辿らないよう空から作り直す。
+  if (const auto key = fresh_directory(runner.io)) {
+    std::cerr << message(*key, {utf8_from_path(runner.io)}) << '\n';
     return std::nullopt;
   }
   return runner;
@@ -701,13 +724,14 @@ int run_manual(const ManualArgs& args) {
     std::cerr << message("manual_work_overlaps", {args.work, args.dir}) << '\n';
     return 2;
   }
+  if (!check_scratch_dirs(work, scratch)) return 2;
   std::vector<std::string> problems;
   const std::optional<Edition> en = load_edition(dir, shown, kEditions[0], problems);
   const std::optional<Edition> ja = load_edition(dir, shown, kEditions[1], problems);
   if (!en || !ja) return 2;
   check_editions(*en, *ja, shown, problems);
   std::optional<Runner> runner = make_runner(args, *self, scratch);
-  if (!runner) return 1;
+  if (!runner) return 2;
   if (const int code = check_system(*runner, args.all_tables, *en, *ja, shown, problems); code != 0) return code;
   // 何も確かめずに「失敗 0」で通ったことにしない。誤りがあればそちらを出して 1 にする。
   if (problems.empty() && !has_checks(*en) && !has_checks(*ja)) {

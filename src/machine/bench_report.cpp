@@ -48,8 +48,8 @@ bool can_write_bench_report(const std::filesystem::path& json) {
   return can_overwrite_json_report(json, kBenchJsonPrefixes);
 }
 
-bool write_bench_report(const std::filesystem::path& json, const BenchResult& result) {
-  if (!can_write_bench_report(json)) return false;
+BenchReportStatus write_bench_report_checked(const std::filesystem::path& json, const BenchResult& result) {
+  if (!can_write_bench_report(json)) return BenchReportStatus::Refused;
   std::vector<std::string> entries = read_entries(json);
   // 鍵は行の頭の {"file":"…", までで比べる。ほかのファイルの名がこの名で始まっても、閉じの " と , で分かれる。
   const std::string key = std::string{kEntryPrefix} + json_quote(result.file) + ",";
@@ -57,7 +57,7 @@ bool write_bench_report(const std::filesystem::path& json, const BenchResult& re
   entries.push_back(entry_text(result));
   std::sort(entries.begin(), entries.end());
   std::ofstream out{json, std::ios::binary | std::ios::trunc};
-  if (!out) return false;
+  if (!out) return BenchReportStatus::IoError;
   out << "{\"generated\":\"mosatest --bench --report writes this file. Do not edit by hand.\",\n"
       << " \"unit\":\"median wall-clock milliseconds of 5 runs per side; ratio = interpreter / translated\",\n"
       << " \"programs\":[\n";
@@ -67,7 +67,11 @@ bool write_bench_report(const std::filesystem::path& json, const BenchResult& re
   out << " ]\n}\n";
   // 書けないことが close で初めて分かることがある。デストラクタの close は結果を返さない（レビュー L-39）。
   out.close();
-  return static_cast<bool>(out);
+  return out ? BenchReportStatus::Ok : BenchReportStatus::IoError;
+}
+
+bool write_bench_report(const std::filesystem::path& json, const BenchResult& result) {
+  return write_bench_report_checked(json, result) == BenchReportStatus::Ok;
 }
 
 }  // namespace mosa
