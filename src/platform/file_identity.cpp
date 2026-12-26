@@ -122,12 +122,48 @@ bool resize_handle(HANDLE handle, std::size_t size) {
   return SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN) != 0 && SetEndOfFile(handle) != 0;
 }
 
-// 改名された同一ボリューム上の実体を、親ディレクトリハンドルをヒントに OpenFileById で開き直す（P1-12）。
+// 親ディレクトリが改名・削除されていても同一ボリューム上の既存祖先（最終的に C:\ 等）を hVolumeHint に使う（P2-08）。
+HANDLE open_volume_hint(const std::filesystem::path& path) {
+  std::error_code ec;
+  std::filesystem::path cur = std::filesystem::absolute(path, ec);
+  if (ec || cur.empty()) cur = path;
+  cur = cur.parent_path();
+  while (!cur.empty()) {
+    const HANDLE hint = CreateFileW(cur.c_str(), FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (hint != INVALID_HANDLE_VALUE) return hint;
+    const auto next = cur.parent_path();
+    if (next == cur) break;
+    cur = next;
+  }
+  return CreateFileW(L".", FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+                     nullptr);
+}
+
+// リパースポイントでない 0B 通常ファイル（かつ expected 一致）だけをハンドル経由で安全に削除する（P1-15）。
+void delete_if_created_empty(const std::filesystem::path& path, const std::optional<FileIdentity>& expected) noexcept {
+  const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | DELETE, kWinShare, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return;
+  BY_HANDLE_FILE_INFORMATION info{};
+  bool ok = GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &info) != 0 &&
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+            info.nFileSizeHigh == 0 && info.nFileSizeLow == 0;
+  if (ok && expected) {
+    const ProbeResult probed = probe_handle(handle);
+    ok = probed.status == IdentityProbeStatus::Regular && probed.identity == *expected;
+  }
+  if (ok) {
+    FILE_DISPOSITION_INFO disp{};
+    disp.DeleteFile = TRUE;
+    (void)SetFileInformationByHandle(handle, FileDispositionInfo, &disp, sizeof(disp));
+  }
+  CloseHandle(handle);
+}
+
+// 改名された同一ボリューム上の実体を、既存祖先ディレクトリをヒントに OpenFileById で開き直す（P1-12・P2-08）。
 HANDLE open_by_id_handle(const std::filesystem::path& path, const FileIdentity& expected, DWORD desired_access) {
-  const auto parent =
-      path.has_parent_path() && !path.parent_path().empty() ? path.parent_path() : std::filesystem::path{L"."};
-  const HANDLE hint = CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
-                                  FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  const HANDLE hint = open_volume_hint(path);
   if (hint == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
   FILE_ID_DESCRIPTOR desc{};
   desc.dwSize = sizeof(desc);
@@ -293,6 +329,21 @@ bool ftruncate_fd(int fd, std::size_t size) {
   return rc == 0;
 }
 
+// 自分が新規作成した 0B 通常ファイルが同一実体のまま残っているときだけ削除する（P1-15）。
+// 差し替えられた別ファイル・外部書き込み済みファイル・シンボリックリンク自体は絶対に削除しない。
+void unlink_if_created_empty(const std::filesystem::path& path, const std::optional<FileIdentity>& expected) noexcept {
+  struct stat st{};
+  if (::lstat(path.c_str(), &st) != 0) return;
+  if (!S_ISREG(st.st_mode) || st.st_size != 0) return;
+  if (expected) {
+    if (static_cast<std::uint64_t>(st.st_dev) != expected->volume ||
+        static_cast<std::uint64_t>(st.st_ino) != expected->id_low) {
+      return;
+    }
+  }
+  (void)::unlink(path.c_str());
+}
+
 #endif
 
 }  // namespace
@@ -373,7 +424,7 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   const ProbeResult probed = probe_handle(handle);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
     CloseHandle(handle);
-    if (created_new) DeleteFileW(path.c_str());
+    if (created_new) delete_if_created_empty(path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -391,7 +442,7 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
   const ProbeResult probed = probe_handle(handle);
   if (probed.status != IdentityProbeStatus::Regular) {
     CloseHandle(handle);
-    if (created_new) DeleteFileW(path.c_str());
+    if (created_new) delete_if_created_empty(path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -487,7 +538,7 @@ void WriteTargetHandle::discard_created(const std::filesystem::path& path) noexc
   close_raw(raw_, open_);
   if (created_new_) {
     created_new_ = false;
-    DeleteFileW(path.c_str());
+    delete_if_created_empty(path, identity_);
   }
 }
 
@@ -541,7 +592,7 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   const ProbeResult probed = probe_fd(fd);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
     ::close(fd);
-    if (created_new) ::unlink(path.c_str());
+    if (created_new) unlink_if_created_empty(path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -558,7 +609,7 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
   const ProbeResult probed = probe_fd(fd);
   if (probed.status != IdentityProbeStatus::Regular) {
     ::close(fd);
-    if (created_new) ::unlink(path.c_str());
+    if (created_new) unlink_if_created_empty(path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -660,10 +711,15 @@ bool WriteTargetHandle::rebind_matching(const std::filesystem::path& path, const
 }
 
 void WriteTargetHandle::discard_created(const std::filesystem::path& path) noexcept {
+  bool nonempty = false;
+  if (open_) {
+    struct stat st{};
+    if (::fstat(to_fd(raw_), &st) == 0 && st.st_size != 0) nonempty = true;
+  }
   close_raw(raw_, open_);
   if (created_new_) {
     created_new_ = false;
-    ::unlink(path.c_str());
+    if (!nonempty) unlink_if_created_empty(path, identity_);
   }
 }
 

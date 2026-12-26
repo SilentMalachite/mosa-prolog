@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Fixed BUG-13 P1-10..P1-13/P2-04..P2-06/P3-01 (append sink, OpenFileById, EIO).
+- **Last done:** Fixed BUG-13 P1-14..P1-15/P2-07..P2-08/P3-02 (truncate settle, safe unlink).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 295/295 (9 deep-stack tests run outside the sandbox), diff 7,455/7,455.
 - **Sanitizers:** Debug ASan/UBSan `choice_slim`, `native_*`, `codegen*`, `diff_tests_pl` (8/8) passed.

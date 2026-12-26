@@ -15,7 +15,7 @@
 //   permission_error(input, past_end_of_stream),
 //   permission_error(output, stream), permission_error(output, binary_stream),
 //   representation_error(character), representation_error(in_character_code),
-//   representation_error(character_code)
+//   representation_error(character_code), system_error
 // 壊れた並び（最大の部分）は 1 文字として進む。invalid_utf8 が error なら representation_error(character)、
 // replace なら U+FFFD。peek は進めない。
 // tab(+evaluable) / tab(+stream_or_alias, +evaluable)。非 ISO（SPEC 第7節の段階 G、レビュー M11）。
@@ -27,7 +27,7 @@
 // コードの Big は範囲の外の int64 と同じく representation_error(in_character_code) か
 // representation_error(character_code)、'$stream'(N) の N が Big なら existence_error(stream)（stream_number）。
 // テスト: tests/pl/chars.pl, tests/pl/japanese.pl, tests/pl/utilities.pl, tests/pl/bigint.pl, tests/cpp/stream_test.cpp,
-//   tests/cpp/stream_read_test.cpp
+//   tests/cpp/stream_read_test.cpp, tests/cpp/stream_open_safety_test.cpp
 
 #include "../machine/internal.hpp"
 

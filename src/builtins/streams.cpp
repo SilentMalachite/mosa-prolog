@@ -367,6 +367,18 @@ void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noe
   }
 }
 
+// 0B 切り詰め直後に、同じ実体を開いている write（on_disk > 0）と append の既保存基準位置を 0 へ精算する（P1-14）。
+// unsaved は触らないため、未保存の書き込みや m5_idle 等の既存契約を崩さない。
+void mark_truncated_writers(Impl& machine, const FileIdentity& target) noexcept {
+  for (Stream& stream : machine.streams) {
+    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
+    if (!stream.file_id || *stream.file_id != target) continue;
+    if (stream.mode == Stream::Mode::Write && stream.on_disk == 0) continue;
+    stream.on_disk = 0;
+    stream.overwrite = true;
+  }
+}
+
 bool prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made);
 
 // open の途中で例外や失敗が起きたとき、新規作成した空ファイルだけを確実に削除する（P2-06）。
@@ -415,8 +427,12 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   }
   created_guard.disarm();
   made.file_id = target.identity();
-  if (target.identity()) made.sink.emplace(std::move(target));
-  else target.close();
+  if (target.identity()) {
+    mark_truncated_writers(machine, *target.identity());
+    made.sink.emplace(std::move(target));
+  } else {
+    target.close();
+  }
   commit_staged_readers(machine, staged);
   return false;
 }

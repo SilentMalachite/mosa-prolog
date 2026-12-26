@@ -521,6 +521,96 @@ void check_failed_new_open_leaves_no_file() {
   fresh(path_a);
 }
 
+// BUG-13（P1-14）。open(F, write, W) が 0B に切り詰めた直後に W を空のまま閉じても、同じ実体を開いていた
+// append / write ストリームの on_disk が精算され、先頭欠落や異種データ混合破損が起きない。
+void check_empty_write_open_settles_peers() {
+  const auto path_ap = tmp_path("bug13_p114_ap.txt");
+  put_file(path_ap, "x,");
+  {
+    auto machine = mosa::Machine::create();
+    const auto res = machine->query("open('" + path_ap + "', append, Ap), open('" + path_ap +
+                                    "', write, W), close(W), write(Ap, cc), close(Ap).");
+    mosa_test::check(res.kind == mosa::StopKind::Success, "p114a: append + empty write close");
+    mosa_test::check(holds(path_ap, "x,cc"),
+                     "p114a: append keeps snapshot after empty write truncate, got " + slurp(path_ap).value_or("<missing>"));
+  }
+  const auto path_w = tmp_path("bug13_p114_w.txt");
+  fresh(path_w);
+  {
+    auto machine = mosa::Machine::create();
+    const auto prep = machine->query("open('" + path_w + "', write, _, [alias(p114_w1)]), write(p114_w1, 'HELLO'), "
+                                     "flush_output(p114_w1), open('" + path_w + "', write, W2), close(W2).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "p114b: flush W1 + empty W2");
+    put_file(path_w, "0123456789");
+    const auto done = machine->query("write(p114_w1, '!'), close(p114_w1).");
+    mosa_test::check(done.kind == mosa::StopKind::Success, "p114b: write and close W1");
+    mosa_test::check(holds(path_w, "HELLO!"),
+                     "p114b: W1 must not produce hybrid corruption, got " + slurp(path_w).value_or("<missing>"));
+  }
+  fresh(path_ap);
+  fresh(path_w);
+}
+
+// BUG-13（P1-15）。discard_created は自分が新規作成した 0B 通常ファイルが同一実体のまま残っているときだけ削除し、
+// 差し替えられた別ファイルや外部追記済みファイルを誤削除しない。
+void check_discard_created_never_deletes_swapped_or_nonempty() {
+  const auto path_new = tmp_path("bug13_p115_new.bin");
+  const auto path_b = tmp_path("bug13_p115_b.bin");
+  const std::string data_b(30000, 'Z');
+  fresh(path_new);
+  put_file(path_b, data_b);
+  auto opened1 = mosa::WriteTargetHandle::open(mosa::path_from_utf8(path_new));
+  mosa_test::check(opened1.status == mosa::OpenWriteStatus::Ok && opened1.handle.has_value(), "p115a: create new");
+  std::error_code ec;
+  std::filesystem::rename(mosa::path_from_utf8(path_b), mosa::path_from_utf8(path_new), ec);
+  if (!ec && opened1.handle) {
+    opened1.handle->discard_created(mosa::path_from_utf8(path_new));
+    mosa_test::check(holds(path_new, data_b),
+                     "p115a: discard_created must not delete swapped B, got size=" +
+                         std::to_string(slurp(path_new).value_or("").size()));
+  }
+  fresh(path_new);
+  auto opened2 = mosa::WriteTargetHandle::open(mosa::path_from_utf8(path_new));
+  mosa_test::check(opened2.status == mosa::OpenWriteStatus::Ok && opened2.handle.has_value(), "p115b: create new");
+  std::ofstream(mosa::path_from_utf8(path_new), std::ios::binary | std::ios::app) << "EXTERNAL_DATA";
+  if (opened2.handle) {
+    opened2.handle->discard_created(mosa::path_from_utf8(path_new));
+    mosa_test::check(holds(path_new, "EXTERNAL_DATA"),
+                     "p115b: discard_created must not delete externally written file, got " +
+                         slurp(path_new).value_or("<missing>"));
+  }
+  fresh(path_new);
+  fresh(path_b);
+}
+
+// BUG-13（P2-07）。削除後再作成時の rebind_matching が失敗した場合、同僚 append の file_id だけを更新して
+// sink の実体 ID と分裂させない。
+std::atomic<int> g_p207_probe_calls{0};
+std::optional<mosa::IdentityProbeStatus> fail_second_probe() {
+  if (g_p207_probe_calls.fetch_add(1, std::memory_order_relaxed) == 1) return mosa::IdentityProbeStatus::Error;
+  return std::nullopt;
+}
+
+void check_recreate_rebind_failure_keeps_file_id_consistent() {
+  const auto path = tmp_path("bug13_p207_rebind.txt");
+  put_file(path, "INIT,");
+  auto machine = mosa::Machine::create();
+  const auto opened = machine->query("open('" + path + "', append, _, [alias(p207_s1)]), "
+                                     "open('" + path + "', append, _, [alias(p207_s2)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "p207: open S1 and S2");
+  fresh(path);
+  g_p207_probe_calls.store(0, std::memory_order_relaxed);
+  const auto prev = mosa::set_identity_probe_hook(&fail_second_probe);
+  const auto saved = machine->query("write(p207_s1, s1), close(p207_s1).");
+  mosa::set_identity_probe_hook(prev);
+  mosa_test::check(saved.kind == mosa::StopKind::Success, "p207: S1 recreate succeeds");
+  const auto& s2 = mosa::engine_impl(*machine).streams[4];
+  mosa_test::check(s2.sink.has_value() && s2.file_id == s2.sink->identity(),
+                   "p207: S2 file_id must stay equal to S2 sink identity on rebind failure");
+  (void)machine->query("close(p207_s2, [force(true)]).");
+  fresh(path);
+}
+
 }  // namespace
 
 int main() {
@@ -539,5 +629,8 @@ int main() {
   check_read_io_error_raises_system_error();
   check_deleted_append_recreate_syncs_peer();
   check_failed_new_open_leaves_no_file();
+  check_empty_write_open_settles_peers();
+  check_discard_created_never_deletes_swapped_or_nonempty();
+  check_recreate_rebind_failure_keeps_file_id_consistent();
   return mosa_test::failures();
 }

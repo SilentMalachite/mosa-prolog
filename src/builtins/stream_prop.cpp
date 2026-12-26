@@ -12,16 +12,16 @@
 // at_end_of_stream / at_end_of_stream(+stream_or_alias)
 //   8.11.8.5 は end_of_stream が at か past のとき成功する。
 //   /0 の閉じた現在入力は existence_error(stream, '$stream'(N))。
-//   /1 は instantiation_error, domain_error(stream_or_alias), existence_error(stream)
+//   /1 は instantiation_error, domain_error(stream_or_alias), existence_error(stream), system_error
 // set_stream_position(+stream_or_alias, +stream_position)
 //   検査の順は具体化、流れの項、開いていること、位置の項、reposition、三つ組が流れの上にあること。
 //   カーソルを動かすのは、その後。past_end は下ろす。
 //   instantiation_error, domain_error(stream_or_alias), existence_error(stream),
-//   domain_error(stream_position), permission_error(reposition, stream)
+//   domain_error(stream_position), permission_error(reposition, stream), system_error
 //   位置の Big（フェーズ10、設計の 8）は大きすぎる int64 と同じ順で断る。負なら位置の項の検査で、正なら
 //   reposition の後に流れの上に無い位置として domain_error(stream_position)。
 // stream_property(?stream_or_alias, ?stream_property)
-//   domain_error(stream_or_alias), domain_error(stream_property), existence_error(stream)
+//   domain_error(stream_or_alias), domain_error(stream_property), existence_error(stream), system_error
 // 性質の順は file_name, mode, input または output, alias, position,
 // end_of_stream, eof_action, reposition, type, encoding, bom。
 // input と output は項ではなくアトム。read なら input、write と append なら output。

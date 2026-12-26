@@ -126,8 +126,8 @@ void sync_recreated_append(Impl& machine, std::size_t index, const FileIdentity&
     Stream& stream = machine.streams[other];
     if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Append) continue;
     if (!stream.file_id || *stream.file_id != old_id) continue;
+    if (stream.sink && !stream.sink->rebind_matching(path, new_id)) continue;
     stream.file_id = new_id;
-    if (stream.sink) (void)stream.sink->rebind_matching(path, new_id);
   }
 }
 

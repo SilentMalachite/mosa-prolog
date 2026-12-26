@@ -15,11 +15,11 @@
 //   type_error(list), existence_error(stream),
 //   permission_error(input, stream), permission_error(input, binary_stream),
 //   permission_error(input, past_end_of_stream),
-//   representation_error(character), syntax_error(Key)
+//   representation_error(character), syntax_error(Key), system_error
 // 構文エラーの Key と Extra syntax(stream(S, Line, LinePos, CharNo), Token) は ADR 0007。テストは Formal を比べる。
 // テスト: tests/pl/read.pl, tests/pl/japanese.pl, tests/cpp/stream_test.cpp, tests/cpp/stream_read_test.cpp,
 //   tests/cpp/stdin_read_test.cpp, tests/cpp/stdin_scale_test.cpp, tests/cpp/stream_budget_test.cpp, tests/cpp/lexer_test.cpp,
-//   tests/pl/bigint.pl
+//   tests/pl/bigint.pl, tests/cpp/stream_open_safety_test.cpp
 
 #include "../machine/internal.hpp"
 
@@ -517,6 +517,7 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
   }
   if (intake.io_error) {
     guard.restore();
+    if (machine.heap.size() >= heap_mark) machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
   }
