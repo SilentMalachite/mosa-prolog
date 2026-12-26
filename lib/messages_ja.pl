@@ -170,6 +170,7 @@ message(manual_no_editions, 'mosatest: ~w に en/ と ja/ が要ります').
 message(manual_cannot_list, 'mosatest: ディレクトリ ~w を読めません').
 message(manual_no_examples, 'mosatest: ~w に check: の例がありません').
 message(manual_cannot_clear, 'mosatest: ~w を空にできないので、その章は動かしていません').
+message(manual_chapter_name, '~w: 章のファイル名の語幹に "." や ".." は使えません').
 message(manual_work_overlaps, 'mosatest: 作業ディレクトリ ~w がマニュアルのディレクトリ ~w と重なります。--work には別のディレクトリを渡してください').
 message(manual_abnormal_exit, '~w は異常終了しました（終了コード ~w）').
 message(manual_expected, '期待した出力:').

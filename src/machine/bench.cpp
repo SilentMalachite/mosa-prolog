@@ -180,10 +180,14 @@ BenchArgs parse_bench_args(std::span<const std::string_view> args) {
 }
 
 int run_bench(const BenchArgs& args) {
-  // 非互換な既存 JSON や記号リンクは長い計測やビルドの前に断る（BUG-15C）。
-  if (!args.report.empty() && !can_write_bench_report(path_from_utf8(args.report))) {
-    std::cerr << message("report_refused", {args.report}) << '\n';
-    return 1;
+  // 非互換な既存 JSON や記号リンク、末尾スラッシュ付き等の不正パスは長い計測やビルドの前に断る（BUG-15C）。
+  if (!args.report.empty()) {
+    const BenchReportStatus check = check_bench_report(path_from_utf8(args.report));
+    if (check != BenchReportStatus::Ok) {
+      const std::string_view key = check == BenchReportStatus::Refused ? "report_refused" : "bench_cannot_write";
+      std::cerr << message(key, {args.report}) << '\n';
+      return 1;
+    }
   }
   const auto self = executable_path();
   if (!self) {

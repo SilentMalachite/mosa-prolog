@@ -11,7 +11,6 @@
 #include "mosa/process.hpp"
 
 #include "diff.hpp"
-#include "report_text.hpp"
 
 #include <array>
 #include <filesystem>
@@ -119,12 +118,14 @@ int run_diff(const DiffArgs& args) {
   // 表は JSON の拡張子を .md に替えた名前なので、衝突や既存の無関係な JSON・隣接 .md は長いビルドの前に断る（L-39、BUG-15B）。
   if (!args.report.empty()) {
     const AgreementReportStatus check = check_agreement_report(path_from_utf8(args.report));
-    if (check.kind == AgreementReportCheck::SameName) {
-      std::cerr << message("report_same_name", {args.report, utf8_from_path(check.culprit)}) << '\n';
-      return 1;
-    }
-    if (check.kind == AgreementReportCheck::Refused) {
-      std::cerr << message("report_refused", {utf8_from_path(check.culprit)}) << '\n';
+    if (check.kind != AgreementReportCheck::Ok) {
+      if (check.kind == AgreementReportCheck::SameName) {
+        std::cerr << message("report_same_name", {args.report, utf8_from_path(check.culprit)}) << '\n';
+      } else if (check.kind == AgreementReportCheck::Refused) {
+        std::cerr << message("report_refused", {utf8_from_path(check.culprit)}) << '\n';
+      } else {
+        std::cerr << message("bench_cannot_write", {utf8_from_path(check.culprit)}) << '\n';
+      }
       return 1;
     }
   }

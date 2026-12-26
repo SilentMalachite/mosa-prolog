@@ -288,6 +288,9 @@ constexpr std::array<std::string_view, 2> kAgreementMdPrefixes{
 }  // namespace
 
 AgreementReportStatus check_agreement_report(const std::filesystem::path& json) {
+  if (!has_report_filename(json)) {
+    return AgreementReportStatus{AgreementReportCheck::IoError, json};
+  }
   const std::filesystem::path md = std::filesystem::path{json}.replace_extension(".md");
   if (extension_is(json, ".md") || same_report_file(json, md)) {
     return AgreementReportStatus{AgreementReportCheck::SameName, md};
@@ -324,8 +327,15 @@ AgreementReportStatus write_agreement_report(const std::filesystem::path& json, 
     return check;
   }
   std::vector<Section> sections;
-  if (std::ifstream in{json, std::ios::binary}) {
+  std::error_code status_error;
+  const auto status = std::filesystem::symlink_status(json, status_error);
+  const bool existed =
+      status.type() != std::filesystem::file_type::not_found && status_error != std::errc::not_a_directory;
+  if (existed) {
+    std::ifstream in{json, std::ios::binary};
+    if (!in) return AgreementReportStatus{AgreementReportCheck::IoError, json};
     const std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    if (in.bad()) return AgreementReportStatus{AgreementReportCheck::IoError, json};
     JsonReader reader(text);
     if (!reader.read(sections)) sections.clear();
   }

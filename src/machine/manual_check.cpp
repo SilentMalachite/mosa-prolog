@@ -106,6 +106,12 @@ Chapter load_chapter(const std::filesystem::path& path, std::string shown, std::
   chapter.name = utf8_from_path(path.filename());
   chapter.shown = std::move(shown);
   if (chapter.name == kReadme) return chapter;
+  // ..md や ...md は stem() が "." / ".." となり、章ディレクトリの remove_all が隔離領域の親へ遡るため拒否する。
+  const std::string stem = utf8_from_path(path.stem());
+  if (stem.empty() || stem == "." || stem == "..") {
+    problems.push_back(message("manual_chapter_name", {chapter.shown}));
+    return chapter;
+  }
   const std::optional<std::string> text = read_file(path);
   if (!text) {
     problems.push_back(message("cannot_open_file", {chapter.shown}));
@@ -545,8 +551,8 @@ std::optional<Runner> make_runner(const ManualArgs& args, const std::filesystem:
     return std::nullopt;
   }
   // 既存の io/ 内に記号リンク等が残っていても辿らないよう空から作り直す。
-  if (const auto key = fresh_directory(runner.io)) {
-    std::cerr << message(*key, {utf8_from_path(runner.io)}) << '\n';
+  if (fresh_directory(runner.io).has_value()) {
+    std::cerr << message("bench_cannot_write", {utf8_from_path(runner.io)}) << '\n';
     return std::nullopt;
   }
   return runner;

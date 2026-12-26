@@ -170,6 +170,7 @@ message(manual_no_editions, 'mosatest: ~w must hold en/ and ja/').
 message(manual_cannot_list, 'mosatest: cannot read the directory ~w').
 message(manual_no_examples, 'mosatest: no check: examples in ~w').
 message(manual_cannot_clear, 'mosatest: cannot empty ~w, so its chapter was not run').
+message(manual_chapter_name, '~w: chapter file name cannot have stem "." or ".."').
 message(manual_work_overlaps, 'mosatest: the work directory ~w overlaps the manual directory ~w; give another directory with --work').
 message(manual_abnormal_exit, '~w ended abnormally (exit code ~w)').
 message(manual_expected, 'expected:').

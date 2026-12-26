@@ -203,6 +203,19 @@ if(io_sym_res STREQUAL "0")
   endif()
 endif()
 
+# BUG-15A ハードニング。章ファイル名 ..md / ...md の stem が "." / ".." になっても隔離領域を remove_all させず拒否する。
+set(dot_manual "${WORK}/dot_manual")
+set(dot_work "${WORK}/dot_work")
+file(COPY "${SRC}/tests/manual/good/" DESTINATION "${dot_manual}")
+file(WRITE "${dot_manual}/en/...md" "<!-- check: dot -->\n```text\n?- true.\ntrue.\n```\n")
+file(WRITE "${dot_manual}/ja/...md" "<!-- check: dot -->\n```text\n?- true.\ntrue.\n```\n")
+if(EXISTS "${dot_manual}/en/...md" AND EXISTS "${dot_manual}/ja/...md")
+  mosatest(--manual "${dot_manual}" --work "${dot_work}" ${mosa_opt})
+  if(NOT code EQUAL 1 OR NOT out MATCHES "chapter file name" OR NOT EXISTS "${dot_work}/mosatest-manual-out/io")
+    fail("BUG-15A: chapter ...md with stem '..' must be rejected without deleting scratch/io")
+  endif()
+endif()
+
 # BUG-15B。--diff --report が既存の隣接 README.md や非互換 JSON を上書きせず即拒否する（日英診断）。
 set(diff_dir "${WORK}/diff_guard")
 file(MAKE_DIRECTORY "${diff_dir}/pl_min")
@@ -227,6 +240,13 @@ if(NOT code EQUAL 1 OR NOT err MATCHES "上書きしません" OR NOT config_bef
    OR EXISTS "${diff_dir}/config.md" OR EXISTS "${diff_dir}/w_cfg")
   fail("BUG-15B: --diff --report config.json must fail in Japanese and preserve config.json")
 endif()
+# BUG-15B ハードニング。末尾スラッシュ付きパス（config.json/）もビルド前に即拒否し、既存ファイルを保持する。
+mosatest(--diff "${diff_dir}/pl_min" --report "${diff_dir}/config.json/" --work "${diff_dir}/w_slash" --cmake "${diff_dir}/no-such-cmake")
+file(SHA256 "${diff_dir}/config.json" config_slash_after)
+if(NOT code EQUAL 1 OR NOT err MATCHES "cannot write" OR NOT config_before STREQUAL config_slash_after
+   OR EXISTS "${diff_dir}/w_slash")
+  fail("BUG-15B: --diff --report config.json/ must fail before build and preserve config.json")
+endif()
 
 # BUG-15C。--bench --report が既存の非互換 JSON を計測前に即拒否し保持する。
 file(WRITE "${diff_dir}/tsconfig.json" "{\"compilerOptions\":{\"strict\":true}}\n")
@@ -235,6 +255,13 @@ mosatest(--bench "${SRC}/bench/tak.pl" --count 1 --report "${diff_dir}/tsconfig.
 file(SHA256 "${diff_dir}/tsconfig.json" tsconfig_after)
 if(NOT code EQUAL 1 OR NOT err MATCHES "does not overwrite" OR NOT tsconfig_before STREQUAL tsconfig_after OR EXISTS "${diff_dir}/w_bench")
   fail("BUG-15C: --bench --report tsconfig.json must fail before running and preserve tsconfig.json")
+endif()
+# BUG-15C ハードニング。末尾スラッシュ付きパス（tsconfig.json/）も計測前に即拒否し、既存ファイルを保持する。
+mosatest(--bench "${SRC}/bench/tak.pl" --count 1 --report "${diff_dir}/tsconfig.json/" --work "${diff_dir}/w_bench_slash" --cmake "${diff_dir}/no-such-cmake")
+file(SHA256 "${diff_dir}/tsconfig.json" tsconfig_slash_after)
+if(NOT code EQUAL 1 OR NOT err MATCHES "cannot write" OR NOT tsconfig_before STREQUAL tsconfig_slash_after
+   OR EXISTS "${diff_dir}/w_bench_slash")
+  fail("BUG-15C: --bench --report tsconfig.json/ must fail before running and preserve tsconfig.json")
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

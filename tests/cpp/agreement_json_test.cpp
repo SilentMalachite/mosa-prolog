@@ -266,6 +266,20 @@ void check_diff_main_guard(const std::filesystem::path& root) {
                    "diff_main config.json refused");
   mosa_test::check(err_out.find("config.json") != std::string::npos, "diff_main names config.json, got " + err_out);
   mosa_test::check(read_text(dir / "config.json") == "{\"secret\":1}\n", "diff_main keeps config.json");
+  // 全環境で無条件に踏める IoError 経路（存在しない親ディレクトリ・末尾スラッシュ付き既存ファイル）。
+  mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                            mosa::utf8_from_path(dir / "no_such_parent" / "out.json")},
+                                           err_out) == 1,
+                   "diff_main missing parent fails");
+  mosa_test::check(err_out.find("out.json") != std::string::npos, "diff_main missing parent names out.json, got " + err_out);
+  mosa_test::check(err_out.find("does not overwrite") == std::string::npos &&
+                       err_out.find("上書きしません") == std::string::npos,
+                   "diff_main missing parent must not misreport report_refused, got " + err_out);
+  mosa_test::check(run_diff_main_capturing({"mosa_diff", mosa::utf8_from_path(pl_dir), "--report",
+                                            mosa::utf8_from_path(dir / "config.json") + "/"},
+                                           err_out) == 1,
+                   "diff_main trailing slash refused");
+  mosa_test::check(read_text(dir / "config.json") == "{\"secret\":1}\n", "diff_main trailing slash keeps config.json");
   // 生成ヘッダ付き読み取り専用 .md は事前検査を通るが書き込みで失敗する。report_refused ではなく .md の書込失敗を出す。
   const auto ro_md = dir / "readonly.md";
   put(ro_md, "# Interpreter / translated agreement\n");
@@ -296,6 +310,12 @@ void check_empty_prefixes(const std::filesystem::path& root) {
   mosa_test::check(!mosa::can_overwrite_json_report(sample, blank), "blank prefix json refused");
   mosa_test::check(!mosa::can_overwrite_markdown_report(sample, none), "empty prefixes md refused");
   mosa_test::check(!mosa::can_overwrite_markdown_report(sample, blank), "blank prefix md refused");
+  const std::array<std::string_view, 1> valid{"{\"a\":"};
+  const std::filesystem::path slash_path = mosa::path_from_utf8(mosa::utf8_from_path(sample) + "/");
+  mosa_test::check(!mosa::can_overwrite_json_report(slash_path, valid), "trailing slash json refused");
+  mosa_test::check(!mosa::can_overwrite_markdown_report(slash_path, valid), "trailing slash md refused");
+  mosa_test::check(mosa::check_agreement_report(slash_path).kind == mosa::AgreementReportCheck::IoError,
+                   "check_agreement_report rejects trailing slash as IoError");
 }
 
 // BUG-15B ハードニング。write_agreement_report が IoError と該当パスを返し、JSON 失敗時に既存 .md を保護する。

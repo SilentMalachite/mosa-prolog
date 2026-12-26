@@ -1,6 +1,6 @@
 #pragma once
 
-// 報告書を書く側（diff_report.cpp、bench_report.cpp、iso_suite.cpp、diff_tool.cpp）が共に使う字面。テストランナーの
+// 報告書を書く側（diff_report.cpp、bench_report.cpp、iso_suite.cpp）が共に使う字面。テストランナーの
 // 外には出さない。テスト: tests/cpp/agreement_json_test.cpp、tests/cpp/bench_report_test.cpp、
 // tests/cpp/conformance_badge_test.cpp
 
@@ -60,10 +60,17 @@ namespace mosa {
   return !error && same;
 }
 
+// 末尾スラッシュ付きや . / .. のようにファイル名を持たないパスは報告出力先として拒否する。
+[[nodiscard]] inline bool has_report_filename(const std::filesystem::path& path) {
+  const std::filesystem::path name = path.filename();
+  return !name.empty() && name != "." && name != "..";
+}
+
 // 既存の JSON 報告ファイルの上書き可否を先頭バイトだけで判定する（BUG-15B/C）。
 // 未存在または 0 バイト空ファイルは許可し、記号リンク・非通常ファイル・状態不明・非互換ヘッダは拒否する。
 [[nodiscard]] inline bool can_overwrite_json_report(const std::filesystem::path& path,
                                                     std::span<const std::string_view> prefixes) {
+  if (!has_report_filename(path)) return false;
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
@@ -97,6 +104,7 @@ namespace mosa {
 // 暗黙に隣へ書く Markdown 報告の上書き可否。未存在か生成ヘッダ付き通常ファイルのみ許可し、空ファイルも保護する。
 [[nodiscard]] inline bool can_overwrite_markdown_report(const std::filesystem::path& path,
                                                         std::span<const std::string_view> prefixes) {
+  if (!has_report_filename(path)) return false;
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;

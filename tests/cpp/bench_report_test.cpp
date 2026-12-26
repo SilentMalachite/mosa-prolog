@@ -5,6 +5,7 @@
 #include "bench_report.hpp"
 #include "harness.hpp"
 #include "mosa/bench.hpp"
+#include "mosa/path_text.hpp"
 
 #include <array>
 #include <filesystem>
@@ -132,11 +133,18 @@ void check_write_status(const std::filesystem::path& dir) {
   mosa_test::check(
       mosa::write_bench_report_checked(ok_path, {"bench/tak.pl", 1, 10, 2, "5.0"}) == mosa::BenchReportStatus::Ok,
       "fresh path returns Ok");
+  const auto slash_path = mosa::path_from_utf8(mosa::utf8_from_path(dir / "tsconfig.json") + "/");
+  mosa_test::check(mosa::check_bench_report(slash_path) == mosa::BenchReportStatus::IoError,
+                   "trailing slash check_bench_report returns IoError");
+  mosa_test::check(
+      mosa::write_bench_report_checked(slash_path, {"bench/tak.pl", 1, 10, 2, "5.0"}) == mosa::BenchReportStatus::IoError,
+      "trailing slash write_bench_report_checked returns IoError");
 }
 
 int main() {
   const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "bench_report_test";
   std::error_code error;
+  std::filesystem::remove_all(dir, error);
   std::filesystem::create_directories(dir, error);
   mosa_test::check(!error, "create tests/tmp/bench_report_test");
   check_args();
@@ -145,5 +153,6 @@ int main() {
   check_control(dir / "control.json");
   check_protect_existing(dir);
   check_write_status(dir);
+  std::filesystem::remove_all(dir, error);
   return mosa_test::failures();
 }
