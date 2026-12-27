@@ -23,7 +23,7 @@ All items below currently run on **default A**.
 
 ### Tools, tests, and reviews
 
-- **Open review items**: 17 pending A/B items in [review-2026-11-20.md](review-2026-11-20.md)
+- **Open review items**: 16 pending A/B items in [review-2026-11-20.md](review-2026-11-20.md)
   (including `H-40` gate and `M-59` below) plus 5 in [review-2026-11-23.md](review-2026-11-23.md)
   (`R-M01` shared-cell memory accounting, `R-M09` lone `;` after prefix ops, `R-M14` pretty-printed
   badge JSON, `R-L05` `system:import/1`, `R-N03` hidden `user:op/3` infix; `R-L17` is listed below)

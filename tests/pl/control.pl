@@ -600,3 +600,59 @@ test(embody_wide_shared_assert,
       assertz((wide_dyn(17) :- wide17_shared(S, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, S))),
       wide_dyn(16), wide_dyn(17)),
      true).
+
+% BUG-05（レビュー M-23 決定 B / Cor.2 8.15.4.3 f・ADR 0001）: call/2..8 の max_arity (1024) 検査と '.'/2 正規化。
+:- dynamic(bug05_p1024/1024).
+test(call_max_arity_ok_2,
+     (functor(G, bug05_undef, 1023), catch(call(G, a), error(F, _), true)),
+     solutions([F = existence_error(procedure, bug05_undef/1024)])).
+test(call_max_arity_ok_8,
+     (functor(G, bug05_undef, 1017), catch(call(G, 1, 2, 3, 4, 5, 6, 7), error(F, _), true)),
+     solutions([F = existence_error(procedure, bug05_undef/1024)])).
+test(call_max_arity_run_2,
+     (functor(H, bug05_p1024, 1024), arg(1024, H, ok), retractall(H), assertz(H),
+      functor(G, bug05_p1024, 1023), call(G, X), retractall(H)),
+     solutions([X = ok])).
+test(call_max_arity_run_8,
+     (functor(H, bug05_p1024, 1024), arg(1018, H, 1), arg(1024, H, R), retractall(H), assertz((H :- R = hit)),
+      functor(G, bug05_p1024, 1017), call(G, 1, 2, 3, 4, 5, 6, X), retractall(H)),
+     solutions([X = hit])).
+test(call_max_arity_over_2, (functor(G, p, 1024), call(G, a)), error(representation_error(max_arity))).
+test(call_max_arity_over_3, (functor(G, p, 1023), call(G, 1, 2)), error(representation_error(max_arity))).
+test(call_max_arity_over_4, (functor(G, p, 1022), call(G, 1, 2, 3)), error(representation_error(max_arity))).
+test(call_max_arity_over_5, (functor(G, p, 1021), call(G, 1, 2, 3, 4)), error(representation_error(max_arity))).
+test(call_max_arity_over_6, (functor(G, p, 1020), call(G, 1, 2, 3, 4, 5)), error(representation_error(max_arity))).
+test(call_max_arity_over_7, (functor(G, p, 1019), call(G, 1, 2, 3, 4, 5, 6)), error(representation_error(max_arity))).
+test(call_max_arity_over_8, (functor(G, p, 1018), call(G, 1, 2, 3, 4, 5, 6, 7)), error(representation_error(max_arity))).
+test(call_max_arity_ctx_2,
+     (functor(G, p, 1024), catch(call(G, a), error(representation_error(max_arity), context(PI, _)), true)),
+     solutions([PI = call/2])).
+test(call_max_arity_ctx_8,
+     (functor(G, p, 1024), catch(call(G, 1, 2, 3, 4, 5, 6, 7), error(representation_error(max_arity), context(PI, _)), true)),
+     solutions([PI = call/8])).
+test(call_max_arity_qualified, (functor(G, p, 1024), call(user:G, a)), error(representation_error(max_arity))).
+test(call_max_arity_deep_qualified, (functor(G, p, 1024), call(user:user:G, a)), error(representation_error(max_arity))).
+test(call_max_arity_unknown_fail,
+     (current_prolog_flag(unknown, Old),
+      setup_call_cleanup(set_prolog_flag(unknown, fail),
+                         (functor(G, p, 1024), call(G, a)),
+                         set_prolog_flag(unknown, Old))),
+     error(representation_error(max_arity))).
+test(call_err_order_qual_var, call(user:_, a), error(instantiation_error)).
+test(call_err_order_qual_type, call(user:1, a), error(type_error(callable, user:1))).
+test(call_conj_with_1024_child,
+     (functor(G, p, 1024), catch(call((true, G), a), error(F, _), true)),
+     solutions([F = existence_error(procedure, (',')/3)])).
+test(call_dot_atom_2,
+     catch(call('.', a, []), error(F, _), true),
+     solutions([F = existence_error(procedure, '.'/2)])).
+test(call_dot_unary_2,
+     catch(call('.'(a), []), error(F, _), true),
+     solutions([F = existence_error(procedure, '.'/2)])).
+test(call_dot_qualified_2,
+     catch(call(user:'.', a, []), error(F, _), true),
+     solutions([F = existence_error(procedure, '.'/2)])).
+test(call_dot_1_and_3,
+     (catch(call('.', a), error(F1, _), true), catch(call([a], b), error(F3, _), true),
+      F1 == existence_error(procedure, '.'/1), F3 == existence_error(procedure, '.'/3)),
+     true).

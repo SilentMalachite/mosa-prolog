@@ -49,6 +49,12 @@ std::size_t box_depth(const Impl& machine, std::size_t box_index) { return machi
 // 枠の引数を今の束縛のまま項にする。項はヒープの上の捨て物で、goal_text が書いた後に切り詰める。
 Cell goal_term(Impl& machine, const Goal& goal) {
   if (goal.arity == 0) return machine.heap.atom(goal.name);
+  // '.'/2 の枠はリスト表記で出すため正規形の Tag::Lis に組む（ADR 0001）。
+  if (goal.arity == 2 && machine.atoms.name(goal.name) == ".") {
+    const Cell head = goal.arg(machine, 0);
+    const Cell tail = goal.arg(machine, 1);
+    return machine.heap.list(head, tail);
+  }
   std::vector<Cell> args;
   args.reserve(goal.arity);
   for (std::size_t index = 0; index < goal.arity; ++index) args.push_back(goal.arg(machine, index));

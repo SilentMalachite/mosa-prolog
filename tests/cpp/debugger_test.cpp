@@ -12,6 +12,7 @@
 
 #include <array>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -524,6 +525,89 @@ void check_library_qualified_redo() {
   mosa_test::check(hidden.ports.empty(), "qualified: system:G has no box, [" + hidden.ports + "]");
 }
 
+// BUG-05（ADR 0001）: '.'/2 のデバッグポートはリスト表記 [a] / [a|b] で出し、'.'/1 や '.'/3 は構造体表記を保つ。
+void check_dot_goal_ports() {
+  for (const std::string_view goal :
+       {"trace, catch([a], _, true)", "trace, catch(call('.', a, []), _, true)",
+        "trace, catch(call('.'(a), []), _, true)", "trace, catch(call(user:'.', a, []), _, true)"}) {
+    const Traced traced = trace_goal(std::string{goal});
+    mosa_test::check(traced.ports.find(" Call: (1) [a] ? ") != std::string::npos &&
+                         traced.ports.find(" Exception: (1) [a] ") != std::string::npos &&
+                         traced.ports.find("'.'(a,[])") == std::string::npos,
+                     std::string{goal} + ": dot/2 port uses list notation, [" + traced.ports + "]");
+  }
+  const Traced improper = trace_goal("trace, catch([a|b], _, true)");
+  mosa_test::check(improper.ports.find(" Call: (1) [a|b] ? ") != std::string::npos &&
+                       improper.ports.find("'.'(a,b)") == std::string::npos,
+                   "dot/2 improper list port uses [a|b], [" + improper.ports + "]");
+  const Traced unary = trace_goal("trace, catch(call('.', a), _, true)");
+  mosa_test::check(unary.ports.find(" Call: (1) '.'(a) ? ") != std::string::npos,
+                   "dot/1 keeps structure notation, [" + unary.ports + "]");
+  const Traced ternary = trace_goal("trace, catch(call([a], b), _, true)");
+  mosa_test::check(ternary.ports.find(" Call: (1) '.'(a,[],b) ? ") != std::string::npos,
+                   "dot/3 keeps structure notation, [" + ternary.ports + "]");
+}
+
+// debug_port を介さず control.cpp (with_args) 単体がヒープ上へ Tag::Lis を作ることを直接確かめる。
+void check_call_dot_heap_case(std::string_view query, std::string_view label) {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  // MOSA_GC_STRESS=1 では安全点で一時項 ':'(no_such_mod, built) が回収されるため、このヒープ観察のみ GC を抑止する。
+  impl.gc_stress = 0;
+  impl.gc_trigger = std::numeric_limits<std::size_t>::max();
+  const auto stop = machine->query(query);
+  mosa_test::check(stop.kind == mosa::StopKind::Exception, std::string{label} + ": raises module existence_error");
+  const std::uint32_t colon_id = impl.atoms.intern(":");
+  const std::uint32_t mod_id = impl.atoms.intern("no_such_mod");
+  const std::uint32_t dot_id = impl.atoms.intern(".");
+  const std::uint32_t a_id = impl.atoms.intern("a");
+  const std::uint32_t nil_id = impl.atoms.intern("[]");
+  const std::uint64_t colon_hdr = mosa::pack_functor(colon_id, 2);
+  const std::uint64_t bad_dot_hdr = mosa::pack_functor(dot_id, 2);
+  const std::uint64_t mod_raw = impl.heap.atom(mod_id).raw();
+  const std::uint64_t dot_atom_raw = impl.heap.atom(dot_id).raw();
+  bool found_built = false;
+  bool found_bad_dot = false;
+  for (std::size_t i = 0; i < impl.heap.size(); ++i) {
+    const std::uint64_t word = impl.heap.word_at(i);
+    if (word == bad_dot_hdr) found_bad_dot = true;
+    if (word == colon_hdr && i + 2 < impl.heap.size() && impl.heap.word_at(i + 1) == mod_raw) {
+      const mosa::Cell arg1{impl.heap.word_at(i + 2)};
+      const bool is_input =
+          arg1.raw() == dot_atom_raw ||
+          (arg1.tag() == mosa::Tag::Str && impl.heap.functor_atom(arg1) == dot_id && impl.heap.functor_arity(arg1) == 1);
+      if (is_input) continue;
+      found_built = true;
+      mosa_test::check(arg1.tag() == mosa::Tag::Lis &&
+                           impl.heap.list_head(arg1).raw() == impl.heap.atom(a_id).raw() &&
+                           impl.heap.list_tail(arg1).raw() == impl.heap.atom(nil_id).raw(),
+                       std::string{label} + ": with_args builds Tag::Lis [a]");
+    }
+  }
+  mosa_test::check(found_built && !found_bad_dot, std::string{label} + ": no Tag::Str '.'/2 on heap");
+}
+
+void check_call_dot_and_wide_heap_invariants() {
+  check_call_dot_heap_case("call(no_such_mod:'.', a, []).", "call/3 dot atom");
+  check_call_dot_heap_case("call(no_such_mod:'.'(a), []).", "call/2 dot unary");
+  // C++ 側から kMaxFunctorArity (2047) 引数の項を渡しても、Heap::structure の ResourceLimit で catch/3 を貫通しない。
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const std::vector<mosa::Cell> args(mosa::kMaxFunctorArity, impl.heap.atom(impl.atoms.intern("a")));
+  const mosa::Cell wide = impl.heap.structure(impl.atoms.intern("p"), args);
+  mosa::GlobalValue entry;
+  entry.value = mosa::export_term(impl, wide);
+  impl.globals.insert_or_assign(impl.atoms.intern("wide2047"), std::move(entry));
+  try {
+    const auto stop = machine->query("nb_getval(wide2047, G), catch(call(G, a), error(F, _), true).");
+    const std::string answer = stop.kind == mosa::StopKind::Success ? mosa::format_answer(*machine, stop) : "";
+    mosa_test::check(stop.kind == mosa::StopKind::Success && answer.find("F = representation_error(max_arity)") != std::string::npos,
+                     "wide 2047-arg term raises catchable representation_error(max_arity), got [" + answer + "]");
+  } catch (const mosa::ResourceLimit& err) {
+    mosa_test::check(false, std::string{"wide 2047-arg term pierced catch/3 with ResourceLimit: "} + err.what());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -550,5 +634,7 @@ int main() {
   check_spy_alias_rollback();
   check_library_qualified();
   check_library_qualified_redo();
+  check_dot_goal_ports();
+  check_call_dot_and_wide_heap_invariants();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

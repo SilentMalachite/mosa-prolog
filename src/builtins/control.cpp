@@ -1,5 +1,5 @@
 // 7.8.3 call/1 (+callable_term)、8.15.4 call/2..8 (+callable_term, ?term, ...)
-//   instantiation_error, type_error(callable, Goal)
+//   instantiation_error, type_error(callable, Goal), representation_error(max_arity)（call/2..8、Cor.2 8.15.4.3 f）
 // 8.15.1 (\+)/1 (+callable_term)、8.15.2 once/1 (+callable_term)
 //   instantiation_error, type_error(callable, Goal)
 // どれも、Goal の制御構造か M: の層が巡回すれば、何も動かす前に resource_error(cyclic_term)（iso-notes 7.3.3、
@@ -18,6 +18,7 @@
 #include "../machine/internal.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -25,6 +26,15 @@
 
 namespace mosa {
 namespace {
+
+// SPEC 第3節の max_arity。セルの 11bit は 2047 まで入るが、複合項の上限はここである。
+constexpr std::size_t kMaxArity = 1024;
+
+std::size_t target_arity(const Impl& machine, Cell goal) {
+  if (goal.tag() == Tag::Str) return machine.heap.functor_arity(goal);
+  if (goal.tag() == Tag::Lis) return 2;
+  return 0;
+}
 
 bool is_callable(const Impl& machine, Cell cell) {
   cell = machine.heap.deref(cell);
@@ -58,6 +68,7 @@ std::optional<Cell> unqualified(const Impl& machine, Cell goal) {
 
 Cell with_args(Impl& machine, Cell goal, const Goal& frame) {
   std::vector<Cell> args;
+  args.reserve(target_arity(machine, goal) + static_cast<std::size_t>(frame.arity - 1));
   std::uint32_t name = 0;
   if (goal.tag() == Tag::Atom) {
     name = static_cast<std::uint32_t>(goal.raw() >> 3);
@@ -72,6 +83,8 @@ Cell with_args(Impl& machine, Cell goal, const Goal& frame) {
     args.push_back(machine.heap.list_tail(goal));
   }
   for (std::uint16_t index = 1; index < frame.arity; ++index) args.push_back(frame.arg(machine, index));
+  // '.'/2 は常に Tag::Lis で表す（ADR 0001、レビュー M28）。Str で作ると = と is_list/1 がリストと見ない。
+  if (args.size() == 2 && machine.atoms.name(name) == ".") return machine.heap.list(args[0], args[1]);
   return machine.heap.structure(name, args);
 }
 
@@ -113,6 +126,11 @@ bool run_call(Impl& machine, const Goal& goal) {
     }
     if (target.tag() != Tag::Atom && target.tag() != Tag::Str && target.tag() != Tag::Lis) {
       not_callable(machine, goal, head);
+      return true;
+    }
+    // Cor.2 8.15.4.3 f: 追加後の項数が max_arity を超えるなら、ヒープに項を組む前に拒む。
+    if (target_arity(machine, target) + static_cast<std::size_t>(goal.arity - 1) > kMaxArity) {
+      raise_formal(machine, formal_representation(machine, "max_arity"), goal.name, goal.arity);
       return true;
     }
     callable = appended(machine, head, goal);
