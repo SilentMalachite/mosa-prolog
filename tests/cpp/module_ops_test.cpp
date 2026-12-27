@@ -269,7 +269,7 @@ void check_leading_zero_guard_export() {
   auto& impl = mosa::engine_impl(*c_re);
   const auto* mod4 = mosa::find_module(impl, impl.atoms.intern("moz_r5_m4"));
   const auto* mod1d = mosa::find_module(impl, impl.atoms.intern("moz_r5_m1d"));
-  mosa_test::check(mod4 != nullptr && mod4->export_ops.size() == 3 && mod1d != nullptr && mod1d->export_ops.size() == 3,
+  mosa_test::check(mod4 != nullptr && mod4->export_ops.size() == 3 && mod1d != nullptr && mod1d->export_ops.size() == 2,
                    "repeated reexport export_ops stays bounded");
 }
 
@@ -541,6 +541,90 @@ void check_export_order_warp_and_mask_cancel() {
                    "repeated reexport of overridden cleared span stays bounded");
 }
 
+// BUG-08 R8 Medium 1 & 2: 未閉鎖スパン内の誤閉鎖と reexport による反対分類衝突の消失を防ぐ。
+void check_r8_export_span_and_reexport_conflicts() {
+  const auto f1 = temp_file(
+      "moz_r8_f1.pl",
+      ":- module(moz_r8_f1, [op(450, yfx, r8_w1), op(0, xf, r8_w1), op(300, xfx, r8_w1), "
+      "op(300, xfy, r8_w1), op(0, xfx, r8_w1), op(450, xfy, r8_w1)]).\n");
+  auto m1 = mosa::Machine::create();
+  mosa_test::check(!m1->load_program(":- module(moz_r8_c1, []).\n:- op(300, xf, r8_w1).\n:- use_module('" + f1 + "').\n").ok &&
+                       mentions(*m1, "permission_error(create,operator,r8_w1)") &&
+                       m1->load_program(use_text("moz_r8_c1ok", "", f1, "")).ok &&
+                       succeeds(*m1, "moz_r8_c1ok:current_op(450, xfy, r8_w1), "
+                                     "module_property(moz_r8_f1, exported_operators("
+                                     "[op(0, xf, r8_w1), op(0, xfx, r8_w1), op(450, xfy, r8_w1)]))."),
+                   "R8 M1: open span deletion does not fabricate false closed span");
+  const auto f2a = temp_file("moz_r8_f2a.pl", ":- module(moz_r8_f2a, [op(450, xfx, r8_w2), op(0, yf, r8_w2)]).\n");
+  const auto f2b = temp_file("moz_r8_f2b.pl", ":- module(moz_r8_f2b, [op(300, yf, r8_w2), op(0, yf, r8_w2)]).\n");
+  const auto f2re = temp_file("moz_r8_f2re.pl",
+                              ":- module(moz_r8_f2re, []).\n:- reexport('" + f2a + "').\n:- reexport('" + f2b + "').\n");
+  auto m2 = mosa::Machine::create();
+  mosa_test::check(!m2->load_program(":- module(moz_r8_c2, []).\n:- op(200, yf, r8_w2).\n:- use_module('" + f2re + "').\n").ok &&
+                       mentions(*m2, "permission_error(create,operator,r8_w2)"),
+                   "R8 M2-A: reexport preserves unguarded leading infix conflict");
+  const auto f2ma = temp_file("moz_r8_f2ma.pl", ":- module(moz_r8_f2ma, [op(0, yf, r8_w2m), op(450, xfx, r8_w2m)]).\n");
+  const auto f2mb = temp_file("moz_r8_f2mb.pl",
+                              ":- module(moz_r8_f2mb, [op(300, yf, r8_w2m), op(300, xf, r8_w2m), op(0, xf, r8_w2m)]).\n");
+  const auto f2mre = temp_file("moz_r8_f2mre.pl",
+                               ":- module(moz_r8_f2mre, []).\n:- reexport('" + f2ma + "').\n:- reexport('" + f2mb + "').\n");
+  auto m2m = mosa::Machine::create();
+  mosa_test::check(!m2m->load_program(":- module(moz_r8_c2m, []).\n:- op(200, xf, r8_w2m).\n:- use_module('" + f2mre + "').\n").ok &&
+                       mentions(*m2m, "permission_error(create,operator,r8_w2m)") &&
+                       m2m->load_program(use_text("moz_r8_c2mok", "", f2mre, "")).ok &&
+                       succeeds(*m2m, "catch(op(200, yf, r8_w2m), error(permission_error(create, operator, r8_w2m), _), true)."),
+                   "R8 M2-A: multi-specifier unmask leaves yf unmasked and rejects 200 xf");
+  const auto f2b1 = temp_file(
+      "moz_r8_f2b1.pl",
+      ":- module(moz_r8_f2b1, [op(300, xfy, r8_w2b), op(0, xfy, r8_w2b), op(450, xfx, r8_w2b), op(0, yf, r8_w2b)]).\n");
+  const auto f2bre = temp_file("moz_r8_f2bre.pl",
+                               ":- module(moz_r8_f2bre, []).\n:- reexport('" + f2b1 + "').\n:- reexport('" + f2b1 + "').\n");
+  auto m2b = mosa::Machine::create();
+  mosa_test::check(m2b->load_program(":- use_module('" + f2bre + "', []).\n").ok &&
+                       !m2b->load_program(":- module(moz_r8_c2b, []).\n:- op(200, yf, r8_w2b).\n:- use_module('" + f2bre + "').\n").ok &&
+                       mentions(*m2b, "permission_error(create,operator,r8_w2b)"),
+                   "R8 M2-B: repeated reexport does not close unguarded infix");
+  auto& impl = mosa::engine_impl(*m2b);
+  const auto* bre_mod = mosa::find_module(impl, impl.atoms.intern("moz_r8_f2bre"));
+  mosa_test::check(bre_mod != nullptr && bre_mod->export_ops.size() <= 6,
+                   "R8 M2-B: repeated reexport stays bounded");
+}
+
+// BUG-08 R8 Low 1 & 2: exported_operators(L) の実効順と複数名バッチの最左 culprit 順を保つ。
+void check_r8_export_visible_and_culprit_order() {
+  const auto f3 = temp_file(
+      "moz_r8_f3.pl",
+      ":- module(moz_r8_f3, [op(450, xfx, r8_w3), op(450, xfy, r8_w3), op(0, xfy, r8_w3), "
+      "op(450, yf, r8_w3), op(0, yf, r8_w3), op(450, xfx, r8_w3), op(450, xfy, r8_w3), op(0, xfy, r8_w3)]).\n");
+  const auto f3re = temp_file("moz_r8_f3re.pl",
+                              ":- module(moz_r8_f3re, []).\n:- reexport('" + f3 + "').\n:- reexport('" + f3 + "').\n"
+                              ":- reexport('" + f3 + "').\n");
+  auto m3 = mosa::Machine::create();
+  mosa_test::check(m3->load_program(":- use_module('" + f3re + "', []).\n").ok &&
+                       succeeds(*m3, "module_property(moz_r8_f3, exported_operators([op(0, yf, r8_w3), op(0, xfy, r8_w3)])), "
+                                     "module_property(moz_r8_f3re, exported_operators([op(0, yf, r8_w3), op(0, xfy, r8_w3)]))."),
+                   "R8 L1: duplicate closed spans preserve latest effective exported_operators order");
+  auto& impl = mosa::engine_impl(*m3);
+  const auto* f3re_mod = mosa::find_module(impl, impl.atoms.intern("moz_r8_f3re"));
+  mosa_test::check(f3re_mod != nullptr && f3re_mod->export_ops.size() <= 6,
+                   "R8 L1: repeated reexport of duplicate closed spans stays bounded");
+  const auto f4 = temp_file("moz_r8_f4.pl",
+                            ":- module(moz_r8_f4, [op(450, xf, r8_a4), op(300, xfx, r8_b4), op(300, xf, r8_a4)]).\n");
+  auto m4_loc = mosa::Machine::create();
+  mosa_test::check(!m4_loc->load_program(":- module(moz_r8_c4, []).\n:- op(200, xfy, r8_a4).\n"
+                                         ":- op(200, xf, r8_b4).\n:- use_module('" + f4 + "').\n")
+                        .ok &&
+                       mentions(*m4_loc, "permission_error(create,operator,r8_a4)") &&
+                       m4_loc->load_program(use_text("moz_r8_c4ok", "", f4, "")).ok &&
+                       succeeds(*m4_loc, "module_property(moz_r8_f4, exported_operators([op(300, xfx, r8_b4), op(300, xf, r8_a4)]))."),
+                   "R8 L2: client import reports leftmost culprit r8_a4 while exported_operators keeps final order");
+  auto m4_usr = mosa::Machine::create();
+  mosa_test::check(m4_usr->load_program(":- op(200, xfy, r8_a4).\n:- op(200, xf, r8_b4).\n").ok &&
+                       !m4_usr->load_program(":- use_module('" + f4 + "').\n").ok &&
+                       mentions(*m4_usr, "permission_error(create,operator,r8_a4)"),
+                   "R8 L2: user import reports leftmost culprit r8_a4");
+}
+
 }  // namespace
 
 int main() {
@@ -560,5 +644,7 @@ int main() {
   check_declare_module_op_failure_atomic();
   check_batch_unreachable_failure_cutoff();
   check_export_order_warp_and_mask_cancel();
+  check_r8_export_span_and_reexport_conflicts();
+  check_r8_export_visible_and_culprit_order();
   return mosa_test::failures();
 }

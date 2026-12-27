@@ -231,12 +231,12 @@ std::optional<Cell> add_reexports(Impl& machine, std::uint32_t from, std::uint32
   // 既に検証済みの target->export_ops の上に source->export_ops を段階適用して共存を確かめてから統合する。
   if (spec.kind != ImportSpec::Kind::Only && !source->export_ops.empty()) {
     OperatorTable check;
-    const OpResult base_ok = check.define_batch(target->export_ops);
+    const OpResult base_ok = apply_export_ops(check, target->export_ops);
     assert(base_ok == OpResult::Ok);
     (void)base_ok;
     std::size_t failed = 0;
-    const OpResult result = check.define_batch(source->export_ops, &failed);
-    if (result != OpResult::Ok) return op_permission_formal(machine, result, source->export_ops[failed].name);
+    const OpResult result = apply_export_ops(check, source->export_ops, &failed);
+    if (result != OpResult::Ok) return op_permission_formal(machine, result, source->export_ops[failed].def.name);
     for (const Import& item : items) put_export(*target, Export{item.alias, item.arity, item.from, item.name});
     merge_export_ops(target->export_ops, source->export_ops);
     return std::nullopt;

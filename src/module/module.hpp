@@ -58,6 +58,13 @@ struct PendingMeta {
   std::vector<MetaArg> args;
 };
 
+// 公開演算子列の 1 ステップ。cleared が真の正定義は、バッチ内または再公開統合で消去済みの一時定義であり、
+// 取り込み時に既存表との中置・後置衝突検査だけを後回しにする（単一バッチ再解析による誤閉鎖や順序破壊を防ぐ）。
+struct ExportOp {
+  OpDef def;
+  bool cleared = false;
+};
+
 struct Module {
   std::uint32_t name = 0;
   std::uint32_t default_import = 0;
@@ -74,9 +81,9 @@ struct Module {
   std::vector<PendingMeta> pending_meta;
   // 固有層の演算子。優先度 0 は下の層を隠す印。
   OperatorTable ops;
-  // 公開リストと reexport の op(P, T, N) を再生可能な順で保持する列。merge_export_ops が維持し、
+  // 公開リストと reexport の op(P, T, N) を消去フラグ付きで保持する列。merge_export_ops が維持し、
   // module_property/2 の exported_operators(L) へは visible_export_ops で実効列にして返す。
-  std::vector<OpDef> export_ops;
+  std::vector<ExportOp> export_ops;
 };
 
 // user と system を作る。system の既定の取り込み元は自分自身で、引く連鎖をそこで止める。
@@ -217,11 +224,15 @@ struct UserOpFailure {
 // モジュールの固有層 local へ ops を一括で入れる。列内で op(0, ...) により消去される一時定義は中間衝突させない。
 [[nodiscard]] std::optional<UserOpFailure> define_local_ops(const Machine::Impl& machine, OperatorTable& local,
                                                             std::span<const OpDef> ops);
-// 検査済みの公開演算子バッチを export_ops へ統合する。上書き消滅済みの同分類正定義は除き、
-// 一時正定義を閉じる op(0, ...) の対と単一バッチ再生可能性を保ったまま末尾順へ整理する。
-void merge_export_ops(std::vector<OpDef>& export_ops, std::span<const OpDef> batch);
-// exported_operators(L) 向けに、後続の op(0, ...) で消された一時正定義を除いた実効公開列を返す。
-[[nodiscard]] std::vector<OpDef> visible_export_ops(std::span<const OpDef> export_ops);
+// 単一モジュールの公開演算子バッチを消去フラグ付き ExportOp 列へ変換する。
+[[nodiscard]] std::vector<ExportOp> make_export_ops(std::span<const OpDef> batch);
+// 検証済み ExportOp 列を単一 OperatorTable へ段階適用する（reexport 共存検査用）。
+[[nodiscard]] OpResult apply_export_ops(OperatorTable& table, std::span<const ExportOp> ops,
+                                        std::size_t* failed_index = nullptr);
+// 検査済みの公開演算子列を export_ops へ統合し、意味・culprit 順・visible 順を保ったまま有界に圧縮する。
+void merge_export_ops(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch);
+// exported_operators(L) 向けに、後続の上書き・削除で消された一時正定義を除いた実効公開列を返す。
+[[nodiscard]] std::vector<OpDef> visible_export_ops(std::span<const ExportOp> export_ops);
 // 演算子の許可エラー Formal 項を作る（ModifyComma は modify、ほかは create）。
 [[nodiscard]] Cell op_permission_formal(Machine::Impl& machine, OpResult result, std::string_view name);
 

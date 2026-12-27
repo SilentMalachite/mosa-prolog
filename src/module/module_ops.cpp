@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,10 +34,6 @@ bool infix_and_postfix(const OperatorView& view, std::string_view name) {
   return infix && postfix;
 }
 
-bool opposite_infix_postfix(Specifier left, Specifier right) {
-  return !is_prefix_specifier(left) && !is_prefix_specifier(right) && !same_op_class(left, right);
-}
-
 std::uint8_t spec_bit(Specifier specifier) {
   const auto rank = static_cast<unsigned>(specifier);
   assert(rank < 7U);
@@ -49,273 +46,498 @@ int class_group(Specifier specifier) {
   return 1;
 }
 
-// index の正定義より後ろに未見の反対分類 op(0, S_opp, N) があり、前に同じ (N, Spec) 正定義が無いなら順序制約を持つ。
-bool has_unseen_opposite_zero_after(std::span<const OpDef> export_ops, std::size_t index) {
-  const OpDef& target = export_ops[index];
-  for (std::size_t prev = 0; prev < index; ++prev) {
-    if (export_ops[prev].name == target.name && export_ops[prev].priority > 0 &&
-        export_ops[prev].specifier == target.specifier) {
-      return false;
-    }
-  }
-  for (std::size_t next = index + 1; next < export_ops.size(); ++next) {
-    const OpDef& cur = export_ops[next];
-    if (cur.name != target.name || cur.priority != 0 || !opposite_infix_postfix(cur.specifier, target.specifier)) {
-      continue;
-    }
-    bool seen_before = false;
-    for (std::size_t prev = 0; prev < index; ++prev) {
-      if (export_ops[prev].name == target.name && export_ops[prev].specifier == cur.specifier) {
-        seen_before = true;
-        break;
-      }
-    }
-    if (!seen_before) return true;
-  }
-  return false;
+int opposite_group(int cls) {
+  if (cls == 1) return 2;
+  if (cls == 2) return 1;
+  return -1;
 }
 
-// 消去対象の指定子集合 spec_bits 以外の指定子を含む閉じた同分類スパンは、片方だけ消すと未閉鎖になるため保護する。
-std::vector<bool> protected_closed_span_mask(std::span<const OpDef> export_ops, std::string_view name,
-                                             Specifier sample_spec, std::uint8_t spec_bits) {
-  std::vector<bool> protected_idx(export_ops.size(), false);
-  std::optional<Specifier> active;
-  std::vector<std::size_t> span;
-  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
-    const OpDef& cur = export_ops[idx];
-    if (cur.name != name || !same_op_class(cur.specifier, sample_spec)) continue;
-    if (cur.priority > 0) {
-      active = cur.specifier;
-      span.push_back(idx);
-    } else if (active && cur.specifier == *active) {
-      bool has_other = false;
-      for (const std::size_t pos : span) {
-        if ((spec_bit(export_ops[pos].specifier) & spec_bits) == 0) has_other = true;
-      }
-      if (has_other) {
-        for (const std::size_t pos : span) protected_idx[pos] = true;
-        protected_idx[idx] = true;
-      }
-      span.clear();
-      active.reset();
-    }
+std::uint8_t all_class_bits(int cls) {
+  if (cls == 0) return static_cast<std::uint8_t>(spec_bit(Specifier::Fx) | spec_bit(Specifier::Fy));
+  if (cls == 1) {
+    return static_cast<std::uint8_t>(spec_bit(Specifier::Xfx) | spec_bit(Specifier::Xfy) | spec_bit(Specifier::Yfx));
   }
-  return protected_idx;
+  return static_cast<std::uint8_t>(spec_bit(Specifier::Xf) | spec_bit(Specifier::Yf));
 }
 
-// 同じ名前・指定子集合に属する古い重複項目だけを除き、異指定子のマスク解除作用・順序制約・混在スパンは残す。
-void erase_specs_export(std::vector<OpDef>& export_ops, std::string_view name, Specifier sample_spec,
-                        std::uint8_t spec_bits, std::size_t keep_zero_after, std::uint8_t keep_zero_bits) {
-  const std::vector<BatchOpFate> exp_fates = analyze_op_batch(export_ops);
-  const std::vector<bool> protected_span = protected_closed_span_mask(export_ops, name, sample_spec, spec_bits);
+bool is_unchecked_conflict_pos(const ExportOp& eop) {
+  return eop.def.priority > 0 && !eop.cleared && !is_prefix_specifier(eop.def.specifier);
+}
+
+void apply_drop(std::vector<ExportOp>& seq, const std::vector<bool>& drop) {
   std::size_t write = 0;
-  for (std::size_t read = 0; read < export_ops.size(); ++read) {
-    const OpDef& old = export_ops[read];
-    bool drop = false;
-    if (old.name == name && (spec_bit(old.specifier) & spec_bits) != 0 && !protected_span[read]) {
-      if (old.priority == 0) {
-        drop = !(read > keep_zero_after && (spec_bit(old.specifier) & keep_zero_bits) != 0);
-      } else {
-        drop = exp_fates[read].cleared || !has_unseen_opposite_zero_after(export_ops, read);
-      }
-    }
-    if (!drop) {
-      if (write != read) export_ops[write] = std::move(export_ops[read]);
-      ++write;
-    }
+  for (std::size_t read = 0; read < seq.size(); ++read) {
+    if (drop[read]) continue;
+    if (write != read) seq[write] = std::move(seq[read]);
+    ++write;
   }
-  export_ops.resize(write);
+  seq.resize(write);
 }
 
-bool has_later_same_class_before_close(std::span<const OpDef> batch, std::size_t index) {
-  const OpDef& cur = batch[index];
-  for (std::size_t next = index + 1; next < batch.size(); ++next) {
-    if (batch[next].name != cur.name) continue;
-    if (batch[next].priority > 0 && same_op_class(batch[next].specifier, cur.specifier)) return true;
-    if (batch[next].priority == 0 && batch[next].specifier == cur.specifier) return false;
-  }
-  return false;
-}
-
-// 生存する反対分類より手前へ移す閉じた一時スパン（同分類の正定義群）と、スパン途中で再設定された他指定子 0 を集める。
-std::uint8_t collect_cleared_span(std::span<const OpDef> batch, std::size_t index, std::vector<OpDef>& span_ops,
-                                  std::uint8_t& remasked_bits) {
-  span_ops.clear();
-  remasked_bits = 0;
-  std::optional<Specifier> active;
-  const OpDef& target = batch[index];
-  for (std::size_t prev = 0; prev <= index; ++prev) {
-    const OpDef& cur = batch[prev];
-    if (cur.name != target.name || !same_op_class(cur.specifier, target.specifier)) continue;
-    if (cur.priority > 0) {
-      std::erase_if(span_ops, [&cur](const OpDef& kept) { return kept.specifier == cur.specifier; });
-      span_ops.push_back(cur);
-      remasked_bits = static_cast<std::uint8_t>(remasked_bits & ~spec_bit(cur.specifier));
-      active = cur.specifier;
-    } else if (active && cur.specifier == *active) {
-      span_ops.clear();
-      remasked_bits = 0;
-      active.reset();
-    } else if (active) {
-      remasked_bits = static_cast<std::uint8_t>(remasked_bits | spec_bit(cur.specifier));
-    }
-  }
-  std::uint8_t bits = 0;
-  for (const OpDef& op : span_ops) bits = static_cast<std::uint8_t>(bits | spec_bit(op.specifier));
-  return bits;
-}
-
-std::optional<std::size_t> find_surviving_opposite(std::span<const OpDef> export_ops, std::string_view name,
-                                                   Specifier specifier) {
-  const std::vector<BatchOpFate> exp_fates = analyze_op_batch(export_ops);
-  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
-    const OpDef& old = export_ops[idx];
-    if (old.name == name && old.priority > 0 && opposite_infix_postfix(old.specifier, specifier) &&
-        !exp_fates[idx].cleared) {
-      return idx;
-    }
-  }
-  return std::nullopt;
-}
-
-struct ClosedSpan {
+struct ClearedSpan {
+  std::string_view name;
+  int cls = 0;
   std::vector<std::size_t> pos_indices;
   std::uint8_t pos_bits = 0;
   Specifier close_spec = Specifier::Xfx;
   std::size_t close_idx = 0;
 };
 
-// 間に反対分類の正定義が無い上位閉鎖スパンへ吸収される手前スパンと、再マスクを挟まない後続重複スパンを取り除く。
-void mark_redundant_spans(std::span<const OpDef> export_ops, std::string_view name,
-                          std::span<const ClosedSpan> spans, std::vector<bool>& drop) {
-  std::vector<bool> dropped(spans.size(), false);
-  for (std::size_t i = 0; i < spans.size(); ++i) {
-    for (std::size_t j = i + 1; j < spans.size(); ++j) {
-      if ((spans[i].pos_bits & ~spans[j].pos_bits) != 0) continue;
-      bool opp_between = false;
-      for (std::size_t k = spans[i].close_idx + 1; k < spans[j].pos_indices.front(); ++k) {
-        if (export_ops[k].name == name && export_ops[k].priority > 0 &&
-            opposite_infix_postfix(export_ops[k].specifier, spans[i].close_spec)) {
-          opp_between = true;
-          break;
-        }
+// cleared な正定義群が対応する op(0, ...) で閉じられた区間だけを抽出する。
+std::vector<ClearedSpan> find_cleared_spans(std::span<const ExportOp> seq) {
+  std::vector<ClearedSpan> spans;
+  std::unordered_map<std::string_view, std::array<std::vector<std::size_t>, 3>> open_pos;
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& op = seq[idx].def;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    auto& active_slot = active[op.name][cls];
+    auto& open_slot = open_pos[op.name][cls];
+    if (op.priority > 0) {
+      if (seq[idx].cleared) {
+        open_slot.push_back(idx);
+      } else {
+        open_slot.clear();
       }
-      if (!opp_between) {
-        dropped[i] = true;
-        for (const std::size_t p : spans[i].pos_indices) drop[p] = true;
-        drop[spans[i].close_idx] = true;
-        break;
+      active_slot = op.specifier;
+    } else if (active_slot && *active_slot == op.specifier) {
+      if (!open_slot.empty()) {
+        std::uint8_t bits = 0;
+        for (const std::size_t pos : open_slot) bits = static_cast<std::uint8_t>(bits | spec_bit(seq[pos].def.specifier));
+        spans.push_back(ClearedSpan{op.name, static_cast<int>(cls), std::move(open_slot), bits, op.specifier, idx});
+        open_slot.clear();
       }
+      active_slot.reset();
     }
   }
-  std::vector<std::size_t> kept;
-  for (std::size_t i = 0; i < spans.size(); ++i) {
-    if (dropped[i]) continue;
-    bool duplicate = false;
-    for (const std::size_t prev : kept) {
-      if (spans[prev].close_spec != spans[i].close_spec || (spans[i].pos_bits & ~spans[prev].pos_bits) != 0) continue;
-      bool remasked = false;
-      for (std::size_t k = spans[prev].close_idx + 1; k < spans[i].pos_indices.front(); ++k) {
-        if (export_ops[k].name == name && export_ops[k].priority == 0 &&
-            (spec_bit(export_ops[k].specifier) & spans[i].pos_bits) != 0 &&
-            export_ops[k].specifier != spans[i].close_spec) {
-          remasked = true;
-          break;
-        }
-      }
-      if (!remasked) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (duplicate) {
-      for (const std::size_t p : spans[i].pos_indices) drop[p] = true;
-      drop[spans[i].close_idx] = true;
-    } else {
-      kept.push_back(i);
-    }
-  }
+  return spans;
 }
 
-void dedup_closed_spans(std::vector<OpDef>& export_ops) {
-  if (export_ops.size() < 4) return;
-  std::unordered_map<std::string_view, std::array<std::vector<std::size_t>, 3>> by_name;
-  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
-    by_name[export_ops[idx].name][static_cast<std::size_t>(class_group(export_ops[idx].specifier))].push_back(idx);
-  }
-  std::vector<bool> drop(export_ops.size(), false);
-  for (const auto& [name, groups] : by_name) {
-    for (const auto& idxs : groups) {
-      std::vector<ClosedSpan> spans;
-      std::optional<Specifier> active;
-      ClosedSpan cur_span;
-      for (const std::size_t idx : idxs) {
-        const OpDef& op = export_ops[idx];
-        if (op.priority > 0) {
-          active = op.specifier;
-          cur_span.pos_indices.push_back(idx);
-          cur_span.pos_bits = static_cast<std::uint8_t>(cur_span.pos_bits | spec_bit(op.specifier));
-        } else if (active && op.specifier == *active) {
-          cur_span.close_spec = op.specifier;
-          cur_span.close_idx = idx;
-          spans.push_back(std::move(cur_span));
-          cur_span = ClosedSpan{};
-          active.reset();
-        }
-      }
-      if (spans.size() >= 2) mark_redundant_spans(export_ops, name, spans, drop);
+std::vector<bool> closing_zero_mask(std::span<const ExportOp> seq) {
+  std::vector<bool> closing(seq.size(), false);
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& op = seq[idx].def;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    auto& active_slot = active[op.name][cls];
+    if (op.priority > 0) {
+      active_slot = op.specifier;
+    } else if (active_slot && *active_slot == op.specifier) {
+      closing[idx] = true;
+      active_slot.reset();
     }
   }
-  std::size_t write = 0;
-  for (std::size_t read = 0; read < export_ops.size(); ++read) {
-    if (drop[read]) continue;
-    if (write != read) export_ops[write] = std::move(export_ops[read]);
-    ++write;
-  }
-  export_ops.resize(write);
+  return closing;
 }
 
-// 後続の反対分類（中置と後置）の正定義より手前で基底を隠す op(0, ...) か。
-// 途中に同じ指定子の op(0, ...) があればそちらが守るため偽を返す。
-bool guards_later_opposite(std::span<const OpDef> export_ops, std::size_t index) {
-  const OpDef& target = export_ops[index];
-  for (std::size_t next = index + 1; next < export_ops.size(); ++next) {
-    if (export_ops[next].name != target.name) continue;
-    if (export_ops[next].priority == 0 && export_ops[next].specifier == target.specifier) return false;
-    if (export_ops[next].priority > 0 && opposite_infix_postfix(export_ops[next].specifier, target.specifier)) {
-      return true;
-    }
+// limit より手前で target_cls に効いている消去・マスク集合を返す。正定義があれば同分類全体を覆う。
+std::uint8_t opp_guard_mask_before(std::span<const ExportOp> seq, std::size_t limit, std::string_view name,
+                                   int target_cls, const std::vector<bool>* drop = nullptr) {
+  std::uint8_t mask = 0;
+  for (std::size_t i = 0; i < limit; ++i) {
+    if (drop != nullptr && (*drop)[i]) continue;
+    const OpDef& op = seq[i].def;
+    if (op.name != name || class_group(op.specifier) != target_cls) continue;
+    if (op.priority > 0) return all_class_bits(target_cls);
+    mask = static_cast<std::uint8_t>(mask | spec_bit(op.specifier));
+  }
+  return mask;
+}
+
+bool has_unchecked_opp_between(std::span<const ExportOp> seq, std::size_t start, std::size_t end,
+                               std::string_view name, int opp_cls) {
+  if (opp_cls < 0) return false;
+  for (std::size_t k = start; k < end; ++k) {
+    const OpDef& op = seq[k].def;
+    if (op.name == name && class_group(op.specifier) == opp_cls && op.priority > 0 && !seq[k].cleared) return true;
   }
   return false;
 }
 
-// 一時正定義を閉じる op(0, ...) や後続の反対分類正定義を守る op(0, ...) はその場に残し、
-// それ以外の重複 0 定義だけを末尾へ寄せる。
-void append_zero_export(std::vector<OpDef>& export_ops, const OpDef& def) {
-  bool class_open = false;
-  Specifier active = def.specifier;
-  std::size_t write = 0;
-  for (std::size_t read = 0; read < export_ops.size(); ++read) {
-    OpDef& cur = export_ops[read];
-    if (cur.name == def.name && same_op_class(cur.specifier, def.specifier)) {
-      if (cur.priority > 0) {
-        class_open = true;
-        active = cur.specifier;
-      } else if (cur.specifier == def.specifier) {
-        const bool closes_open = class_open && active == def.specifier;
-        if (closes_open) class_open = false;
-        if (!closes_open && !guards_later_opposite(export_ops, read)) continue;
+// Pass 0: 前置の閉鎖定義や、既に同指定子の未消去正定義が先行している閉鎖定義を cleared=true へ昇格する。
+bool promote_subsumed_closed_ops(std::vector<ExportOp>& seq) {
+  std::unordered_map<std::string_view, std::array<std::vector<std::size_t>, 3>> open_pos;
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active;
+  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 7>> first_unc;
+  std::vector<std::vector<std::size_t>> closed_spans;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& op = seq[idx].def;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    auto& active_slot = active[op.name][cls];
+    auto& open_slot = open_pos[op.name][cls];
+    if (op.priority > 0) {
+      if (!seq[idx].cleared) {
+        auto& first = first_unc[op.name][static_cast<std::size_t>(op.specifier)];
+        if (!first) first = idx;
+      }
+      open_slot.push_back(idx);
+      active_slot = op.specifier;
+    } else if (active_slot && *active_slot == op.specifier) {
+      closed_spans.push_back(std::move(open_slot));
+      open_slot.clear();
+      active_slot.reset();
+    }
+  }
+  bool changed = false;
+  for (const auto& pos_indices : closed_spans) {
+    for (const std::size_t pos : pos_indices) {
+      if (seq[pos].cleared) continue;
+      const OpDef& op = seq[pos].def;
+      const auto first = first_unc[op.name][static_cast<std::size_t>(op.specifier)];
+      if (is_prefix_specifier(op.specifier) || (first && *first < pos)) {
+        seq[pos].cleared = true;
+        changed = true;
       }
     }
-    if (write != read) export_ops[write] = std::move(cur);
-    ++write;
   }
-  export_ops.resize(write);
-  if (!export_ops.empty() && export_ops.back().priority == 0 &&
-      export_ops.back().specifier == def.specifier && export_ops.back().name == def.name) {
-    return;
+  return changed;
+}
+
+// Pass 1: 閉鎖 cleared スパン内で、閉鎖より前に上書き・マスク済みの古い正定義を落とす。
+bool compact_inside_cleared_spans(std::vector<ExportOp>& seq) {
+  const std::vector<ClearedSpan> spans = find_cleared_spans(seq);
+  std::vector<bool> drop(seq.size(), false);
+  bool changed = false;
+  for (const ClearedSpan& span : spans) {
+    std::uint8_t seen_after = 0;
+    const std::size_t first_pos = span.pos_indices.front();
+    const std::size_t last_pos = span.pos_indices.back();
+    for (std::size_t k = span.close_idx; k > first_pos; --k) {
+      const std::size_t idx = k - 1;
+      const OpDef& op = seq[idx].def;
+      if (op.name != span.name || class_group(op.specifier) != span.cls) continue;
+      const std::uint8_t bit = spec_bit(op.specifier);
+      if (std::binary_search(span.pos_indices.begin(), span.pos_indices.end(), idx)) {
+        if (idx != last_pos && (seen_after & bit) != 0) {
+          drop[idx] = true;
+          changed = true;
+        }
+        seen_after = static_cast<std::uint8_t>(seen_after | bit);
+      } else if (op.priority == 0) {
+        seen_after = static_cast<std::uint8_t>(seen_after | bit);
+      }
+    }
   }
-  export_ops.push_back(def);
+  if (changed) apply_drop(seq, drop);
+  return changed;
+}
+
+// Pass 2a: 後続の同分類操作に吸収される閉鎖 cleared スパンを丸ごと除く（未消去の反対分類より先は越えない）。
+bool drop_absorbed_cleared_spans(std::vector<ExportOp>& seq) {
+  const std::vector<ClearedSpan> spans = find_cleared_spans(seq);
+  std::vector<bool> drop(seq.size(), false);
+  bool changed = false;
+  for (const ClearedSpan& span : spans) {
+    const int opp_cls = opposite_group(span.cls);
+    bool wiped_before = false;
+    std::optional<Specifier> active_before;
+    for (std::size_t prev = 0; prev < span.pos_indices.front(); ++prev) {
+      if (drop[prev]) continue;
+      const OpDef& pop = seq[prev].def;
+      if (pop.name != span.name || class_group(pop.specifier) != span.cls) continue;
+      if (pop.priority > 0) {
+        wiped_before = true;
+        active_before = pop.specifier;
+      } else if (active_before && *active_before == pop.specifier) {
+        active_before.reset();
+      }
+    }
+    std::size_t limit = seq.size();
+    if (opp_cls >= 0 && (!wiped_before || active_before.has_value())) {
+      for (std::size_t k = span.close_idx + 1; k < seq.size(); ++k) {
+        const OpDef& kop = seq[k].def;
+        if (kop.name == span.name && class_group(kop.specifier) == opp_cls && kop.priority > 0 && !seq[k].cleared) {
+          limit = k;
+          break;
+        }
+      }
+    }
+    bool has_later_pos = false;
+    std::uint8_t touched_bits = 0;
+    for (std::size_t k = span.close_idx + 1; k < limit; ++k) {
+      const OpDef& kop = seq[k].def;
+      if (kop.name != span.name || class_group(kop.specifier) != span.cls) continue;
+      if (kop.priority > 0) has_later_pos = true;
+      touched_bits = static_cast<std::uint8_t>(touched_bits | spec_bit(kop.specifier));
+    }
+    if (has_later_pos && (span.pos_bits & ~touched_bits) == 0) {
+      for (const std::size_t pos : span.pos_indices) drop[pos] = true;
+      drop[span.close_idx] = true;
+      changed = true;
+    }
+  }
+  if (changed) apply_drop(seq, drop);
+  return changed;
+}
+
+// Pass 2b: 先行操作で既に必要な解除状態が成立している閉鎖 cleared スパンは、正定義群だけ削って末尾 0 を残す。
+bool simplify_redundant_cleared_spans(std::vector<ExportOp>& seq) {
+  const std::vector<ClearedSpan> spans = find_cleared_spans(seq);
+  std::vector<bool> drop(seq.size(), false);
+  bool changed = false;
+  for (const ClearedSpan& span : spans) {
+    const auto need_unmask = static_cast<std::uint8_t>(span.pos_bits & ~spec_bit(span.close_spec));
+    bool wiped = false;
+    std::uint8_t unmasked = 0;
+    std::optional<Specifier> active_before;
+    for (std::size_t k = 0; k < span.pos_indices.front(); ++k) {
+      if (drop[k]) continue;
+      const OpDef& kop = seq[k].def;
+      if (kop.name != span.name || class_group(kop.specifier) != span.cls) continue;
+      const std::uint8_t bit = spec_bit(kop.specifier);
+      if (kop.priority > 0) {
+        wiped = true;
+        unmasked = static_cast<std::uint8_t>(unmasked | bit);
+        active_before = kop.specifier;
+      } else {
+        unmasked = static_cast<std::uint8_t>(unmasked & ~bit);
+        if (active_before && *active_before == kop.specifier) active_before.reset();
+      }
+    }
+    if (!wiped || (need_unmask & ~unmasked) != 0) continue;
+    bool safe_active = !active_before.has_value() || *active_before == span.close_spec;
+    if (!safe_active) {
+      const int opp_cls = opposite_group(span.cls);
+      for (std::size_t k = span.close_idx + 1; k < seq.size(); ++k) {
+        const OpDef& kop = seq[k].def;
+        if (kop.name == span.name && class_group(kop.specifier) == span.cls && kop.priority > 0) {
+          safe_active = !has_unchecked_opp_between(seq, span.close_idx + 1, k, span.name, opp_cls);
+          break;
+        }
+      }
+    }
+    if (safe_active) {
+      for (const std::size_t pos : span.pos_indices) drop[pos] = true;
+      changed = true;
+    }
+  }
+  if (changed) apply_drop(seq, drop);
+  return changed;
+}
+
+// Pass 3: 閉鎖役でなく後続の反対分類衝突も守っていない重複 op(0, ...) を落とす。
+bool drop_redundant_zeros(std::vector<ExportOp>& seq) {
+  const std::vector<bool> closing = closing_zero_mask(seq);
+  std::vector<bool> drop(seq.size(), false);
+  bool changed = false;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& op = seq[idx].def;
+    if (op.priority != 0 || closing[idx]) continue;
+    const int cls = class_group(op.specifier);
+    const int opp_cls = opposite_group(cls);
+    std::optional<std::size_t> nxt_same;
+    for (std::size_t k = idx + 1; k < seq.size(); ++k) {
+      if (seq[k].def.name == op.name && seq[k].def.specifier == op.specifier) {
+        nxt_same = k;
+        break;
+      }
+    }
+    if (!nxt_same) continue;
+    bool guards = false;
+    if (opp_cls >= 0 && (opp_guard_mask_before(seq, idx, op.name, cls, &drop) & spec_bit(op.specifier)) == 0) {
+      guards = has_unchecked_opp_between(seq, idx + 1, *nxt_same, op.name, opp_cls);
+    }
+    if (!guards) {
+      drop[idx] = true;
+      changed = true;
+    }
+  }
+  if (changed) apply_drop(seq, drop);
+  return changed;
+}
+
+// Pass 4 補助: 非閉鎖正定義 idx を衝突意味・culprit 順を崩さず除去できるか判定する。
+bool can_drop_positive(std::span<const ExportOp> seq, std::size_t idx, std::size_t later_same_class_pos,
+                       const std::vector<bool>& drop) {
+  const OpDef& op = seq[idx].def;
+  const int cls = class_group(op.specifier);
+  const int opp_cls = opposite_group(cls);
+  if (opp_cls < 0) return true;
+  if (seq[idx].cleared) {
+    for (std::size_t p = 0; p < idx; ++p) {
+      if (!drop[p] && seq[p].def.name == op.name && class_group(seq[p].def.specifier) == cls &&
+          seq[p].def.priority > 0) {
+        return true;
+      }
+    }
+    return !has_unchecked_opp_between(seq, idx + 1, later_same_class_pos, op.name, opp_cls);
+  }
+  for (std::size_t p = 0; p < idx; ++p) {
+    if (!drop[p] && seq[p].def.name == op.name && seq[p].def.specifier == op.specifier &&
+        seq[p].def.priority > 0 && !seq[p].cleared) {
+      return true;
+    }
+  }
+  std::optional<std::size_t> nxt_unc;
+  for (std::size_t k = idx + 1; k < seq.size(); ++k) {
+    const OpDef& kop = seq[k].def;
+    if (kop.name == op.name && kop.specifier == op.specifier && kop.priority > 0 && !seq[k].cleared) {
+      nxt_unc = k;
+      break;
+    }
+  }
+  if (!nxt_unc) return false;
+  if (opp_guard_mask_before(seq, idx, op.name, opp_cls, &drop) !=
+      opp_guard_mask_before(seq, *nxt_unc, op.name, opp_cls, &drop)) {
+    return false;
+  }
+  for (std::size_t k = idx + 1; k < *nxt_unc; ++k) {
+    if (!drop[k] && seq[k].def.name != op.name && is_unchecked_conflict_pos(seq[k])) return false;
+  }
+  return true;
+}
+
+// Pass 4: 名前ごとに 1 周 1 件ずつ、非閉鎖で後続に上書き・参照される冗長な正定義を落とす。
+bool drop_redundant_positives(std::vector<ExportOp>& seq) {
+  const std::vector<bool> closing = closing_zero_mask(seq);
+  std::vector<bool> drop(seq.size(), false);
+  std::unordered_set<std::string_view> touched_names;
+  bool changed = false;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& op = seq[idx].def;
+    if (op.priority <= 0 || touched_names.contains(op.name)) continue;
+    const int cls = class_group(op.specifier);
+    bool closed_by_zero = false;
+    std::optional<std::size_t> later_same_class_pos;
+    std::optional<std::size_t> later_same_spec;
+    for (std::size_t k = idx + 1; k < seq.size(); ++k) {
+      const OpDef& kop = seq[k].def;
+      if (kop.name != op.name || class_group(kop.specifier) != cls) continue;
+      if (!later_same_class_pos && kop.priority > 0) later_same_class_pos = k;
+      if (!later_same_spec && kop.specifier == op.specifier) later_same_spec = k;
+      if (!later_same_class_pos && closing[k]) {
+        closed_by_zero = true;
+        break;
+      }
+    }
+    if (closed_by_zero || !later_same_class_pos || !later_same_spec) continue;
+    if (can_drop_positive(seq, idx, *later_same_class_pos, drop)) {
+      drop[idx] = true;
+      touched_names.insert(op.name);
+      changed = true;
+    }
+  }
+  if (changed) apply_drop(seq, drop);
+  return changed;
+}
+
+// Pass 0 は cleared 数を単調増加させ、Pass 1〜4 は要素数を単調減少させるため有限回で必ず不動点に達する。
+void compact_export_ops(std::vector<ExportOp>& seq) {
+  bool changed = true;
+  while (changed) {
+    changed = promote_subsumed_closed_ops(seq);
+    if (compact_inside_cleared_spans(seq)) {
+      changed = true;
+      continue;
+    }
+    if (drop_absorbed_cleared_spans(seq)) {
+      changed = true;
+      continue;
+    }
+    if (simplify_redundant_cleared_spans(seq)) {
+      changed = true;
+      continue;
+    }
+    if (drop_redundant_zeros(seq)) {
+      changed = true;
+      continue;
+    }
+    if (drop_redundant_positives(seq)) changed = true;
+  }
+}
+
+void assert_valid_export_ops(std::span<const ExportOp> export_ops) {
+#ifndef NDEBUG
+  OperatorTable check;
+  assert(apply_export_ops(check, export_ops) == OpResult::Ok);
+  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> active_idx;
+  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
+    const OpDef& op = export_ops[idx].def;
+    auto& slot = active_idx[op.name][static_cast<std::size_t>(class_group(op.specifier))];
+    if (op.priority > 0) {
+      slot = idx;
+    } else if (slot && export_ops[*slot].def.specifier == op.specifier) {
+      slot.reset();
+    }
+  }
+  for (const auto& [name, slots] : active_idx) {
+    (void)name;
+    for (const auto slot : slots) {
+      if (slot) assert(!export_ops[*slot].cleared);
+    }
+  }
+#else
+  (void)export_ops;
+#endif
+}
+
+std::optional<UserOpFailure> define_local_export_ops(const Impl& machine, OperatorTable& local,
+                                                     std::span<const ExportOp> ops) {
+  if (ops.empty()) return std::nullopt;
+  std::vector<const OperatorTable*> bases;
+  bases.reserve(machine.set_aside_ops.size() + 1);
+  bases.push_back(&machine.operators);
+  for (const OperatorTable& aside : machine.set_aside_ops) bases.push_back(&aside);
+  OperatorTable trial = local;
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    const OpDef& op = ops[index].def;
+    if (!ops[index].cleared) {
+      for (const OperatorTable* base : bases) {
+        const OpResult result = OperatorView{*base, &trial}.admits(op.priority, op.specifier, op.name);
+        if (result != OpResult::Ok) return UserOpFailure{index, result};
+      }
+    }
+    trial.define_local(op.priority, op.specifier, op.name, bases);
+  }
+  local = std::move(trial);
+  return std::nullopt;
+}
+
+std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> final_surviving_specifiers(
+    std::span<const ExportOp> ops) {
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active;
+  for (const ExportOp& eop : ops) {
+    const OpDef& op = eop.def;
+    auto& slot = active[op.name][static_cast<std::size_t>(class_group(op.specifier))];
+    if (op.priority > 0) {
+      slot = op.specifier;
+    } else if (slot && *slot == op.specifier) {
+      slot.reset();
+    }
+  }
+  return active;
+}
+
+std::optional<UserOpFailure> define_user_export_ops(Impl& machine, std::span<const ExportOp> ops) {
+  if (ops.empty()) return std::nullopt;
+  std::vector<OperatorTable> trials;
+  trials.reserve(machine.set_aside_ops.size() + 1);
+  trials.push_back(machine.operators);
+  trials.insert(trials.end(), machine.set_aside_ops.begin(), machine.set_aside_ops.end());
+  const OperatorTable& user_trial = machine.set_aside_ops.empty() ? trials[0] : trials[1];
+  const auto surviving_map = final_surviving_specifiers(ops);
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    const OpDef& op = ops[index].def;
+    for (OperatorTable& trial : trials) {
+      const OpResult result = trial.apply_batch_step(op, ops[index].cleared);
+      if (result != OpResult::Ok) return UserOpFailure{index, result};
+    }
+    if (op.priority == 0 || is_prefix_specifier(op.specifier) || ops[index].cleared) continue;
+    const auto it = surviving_map.find(op.name);
+    const std::optional<Specifier> surviving =
+        it == surviving_map.end() ? std::nullopt : it->second[static_cast<std::size_t>(class_group(op.specifier))];
+    for (const Module& module : machine.modules) {
+      if (module.name == machine.user_module) continue;
+      if (!infix_and_postfix(OperatorView{user_trial, &module.ops}, op.name)) continue;
+      if (surviving && *surviving != op.specifier && module.ops.hides(op.name, *surviving)) continue;
+      return UserOpFailure{index, OpResult::InfixAndPostfix};
+    }
+  }
+  machine.operators = std::move(trials.front());
+  for (std::size_t index = 0; index < machine.set_aside_ops.size(); ++index) {
+    machine.set_aside_ops[index] = std::move(trials[index + 1]);
+  }
+  return std::nullopt;
 }
 
 }  // namespace
@@ -325,39 +547,64 @@ Cell op_permission_formal(Impl& machine, OpResult result, std::string_view name)
   return formal_permission(machine, result == OpResult::ModifyComma ? "modify" : "create", "operator", culprit);
 }
 
-void merge_export_ops(std::vector<OpDef>& export_ops, std::span<const OpDef> batch) {
+std::vector<ExportOp> make_export_ops(std::span<const OpDef> batch) {
   const std::vector<BatchOpFate> fates = analyze_op_batch(batch);
-  for (std::size_t index = 0; index < batch.size(); ++index) {
-    const OpDef& def = batch[index];
-    if (def.priority == 0) {
-      append_zero_export(export_ops, def);
-      continue;
-    }
-    if (fates[index].cleared) {
-      if (const auto opp_index = find_surviving_opposite(export_ops, def.name, def.specifier)) {
-        if (has_later_same_class_before_close(batch, index)) continue;
-        std::vector<OpDef> span_ops;
-        std::uint8_t remasked_bits = 0;
-        const std::uint8_t span_bits = collect_cleared_span(batch, index, span_ops, remasked_bits);
-        erase_specs_export(export_ops, def.name, def.specifier, span_bits, *opp_index, remasked_bits);
-        const auto pos = find_surviving_opposite(export_ops, def.name, def.specifier);
-        assert(pos.has_value());
-        span_ops.push_back(OpDef{0, def.specifier, def.name});
-        export_ops.insert(export_ops.begin() + static_cast<std::ptrdiff_t>(*pos), span_ops.begin(), span_ops.end());
-        continue;
-      }
-    }
-    erase_specs_export(export_ops, def.name, def.specifier, spec_bit(def.specifier), export_ops.size(), 0);
-    export_ops.push_back(def);
-  }
-  dedup_closed_spans(export_ops);
-  assert(OperatorTable{}.define_batch(export_ops) == OpResult::Ok);
+  std::vector<ExportOp> out;
+  out.reserve(batch.size());
+  for (std::size_t i = 0; i < batch.size(); ++i) out.push_back(ExportOp{batch[i], fates[i].cleared});
+  return out;
 }
 
-std::vector<OpDef> visible_export_ops(std::span<const OpDef> export_ops) {
+OpResult apply_export_ops(OperatorTable& table, std::span<const ExportOp> ops, std::size_t* failed_index) {
+  OperatorTable trial = table;
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    const OpResult result = trial.apply_batch_step(ops[i].def, ops[i].cleared);
+    if (result != OpResult::Ok) {
+      if (failed_index != nullptr) *failed_index = i;
+      return result;
+    }
+  }
+  table = std::move(trial);
+  return OpResult::Ok;
+}
+
+void merge_export_ops(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch) {
+  if (batch.empty()) return;
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active_old;
+  for (const ExportOp& eop : export_ops) {
+    auto& slot = active_old[eop.def.name][static_cast<std::size_t>(class_group(eop.def.specifier))];
+    if (eop.def.priority > 0) {
+      slot = eop.def.specifier;
+    } else if (slot && *slot == eop.def.specifier) {
+      slot.reset();
+    }
+  }
+  auto active_end = active_old;
+  for (const ExportOp& eop : batch) {
+    auto& slot = active_end[eop.def.name][static_cast<std::size_t>(class_group(eop.def.specifier))];
+    if (eop.def.priority > 0) {
+      slot = eop.def.specifier;
+    } else if (slot && *slot == eop.def.specifier) {
+      slot.reset();
+    }
+  }
+  // insert による再確保で std::string_view キーが無効になる前に cleared 昇格を終える。
+  for (ExportOp& eop : export_ops) {
+    const OpDef& op = eop.def;
+    if (op.priority <= 0) continue;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    if (active_old[op.name][cls].has_value() && !active_end[op.name][cls].has_value()) eop.cleared = true;
+  }
+  export_ops.insert(export_ops.end(), batch.begin(), batch.end());
+  compact_export_ops(export_ops);
+  assert_valid_export_ops(export_ops);
+}
+
+std::vector<OpDef> visible_export_ops(std::span<const ExportOp> export_ops) {
   std::vector<OpDef> out;
   out.reserve(export_ops.size());
-  for (const OpDef& def : export_ops) {
+  for (const ExportOp& eop : export_ops) {
+    const OpDef& def = eop.def;
     std::erase_if(out, [&def](const OpDef& old) {
       if (old.name != def.name) return false;
       if (def.priority > 0) {
@@ -427,17 +674,17 @@ OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier 
 std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t into) {
   const Module* source = find_module(machine, from);
   if (source == nullptr || source->export_ops.empty()) return std::nullopt;
-  const std::vector<OpDef> ops = source->export_ops;
+  const std::vector<ExportOp> ops = source->export_ops;
   Module* target = into == machine.user_module ? nullptr : find_module(machine, into);
   if (target == nullptr) {
-    // user への取り込みは一括で define_user_ops に渡し、公開列途中の仮状態での自己衝突や部分適用を防ぐ。
-    if (const auto failure = define_user_ops(machine, ops)) {
-      return op_permission_formal(machine, failure->result, ops[failure->index].name);
+    // user への取り込みは一括で define_user_export_ops に渡し、公開列途中の仮状態での自己衝突や部分適用を防ぐ。
+    if (const auto failure = define_user_export_ops(machine, ops)) {
+      return op_permission_formal(machine, failure->result, ops[failure->index].def.name);
     }
     return std::nullopt;
   }
-  if (const auto failure = define_local_ops(machine, target->ops, ops)) {
-    return op_permission_formal(machine, failure->result, ops[failure->index].name);
+  if (const auto failure = define_local_export_ops(machine, target->ops, ops)) {
+    return op_permission_formal(machine, failure->result, ops[failure->index].def.name);
   }
   return std::nullopt;
 }
