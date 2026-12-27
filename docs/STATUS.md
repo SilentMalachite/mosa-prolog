@@ -4,9 +4,9 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 3 Task 8 (BUG-08) R6: atomic declare_module, batch failure cutoff, M-09 docs.
+- **Last done:** Wave 3 Task 8 (BUG-08) R7: export order/mask merge, O(N) analyze_op_batch, M-09 docs.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
-- **Verified:** macOS 300/300 CTest (diff 7,514/7,514; 0 differences).
+- **Verified:** macOS 300/300 CTest (diff 7,515/7,515; 0 differences).
 - **Sanitizers:** Debug ASan/UBSan 6/6 pass (operator, module_load, module_ops, library_ops, prolog).
 - **GC stress:** modules/operators/japanese.pl, library_ops, module_load/ops pass at MOSA_GC_STRESS=1.
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.

@@ -4,7 +4,7 @@
 //         ファイルを開くのは load.cpp）。
 // エラー: instantiation_error、type_error(list, L)、type_error(predicate_indicator, PI)、type_error(atom, Alias)、
 //         permission_error(import_into, procedure, From:N/A)、existence_error(procedure, M:N/A)。
-// テスト: tests/pl/modules.pl、tests/pl/japanese.pl、tests/cpp/module_load_test.cpp
+// テスト: tests/pl/modules.pl、tests/pl/japanese.pl、tests/cpp/module_load_test.cpp、tests/cpp/module_ops_test.cpp
 #include "module.hpp"
 
 #include "../machine/internal.hpp"

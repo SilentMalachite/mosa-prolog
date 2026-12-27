@@ -496,6 +496,51 @@ void check_batch_unreachable_failure_cutoff() {
                    "define_user_ops does not treat aborted override sequence as surviving");
 }
 
+// BUG-08 R7 Low 1: merge_export_ops は反対分類 op(0) との順序制約と異指定子の明示マスク解除作用を保つ。
+void check_export_order_warp_and_mask_cancel() {
+  const auto warp = temp_file("moz_r7_warp.pl",
+                              ":- module(moz_r7_warp, [op(400, xfx, r7_w), op(0, xf, r7_w), op(450, yfx, r7_w)]).\n");
+  const auto warp2 = temp_file("moz_r7_warp2.pl",
+                               ":- module(moz_r7_warp2, [op(400, xfx, r7_w2), op(0, xf, r7_w2), op(450, xfx, r7_w2)]).\n");
+  auto m_warp = mosa::Machine::create();
+  mosa_test::check(!m_warp->load_program(":- module(moz_r7_cw, []).\n:- op(300, xf, r7_w).\n:- use_module('" + warp + "').\n").ok &&
+                       mentions(*m_warp, "permission_error(create,operator,r7_w)"),
+                   "infix before op(0, xf, ...) still conflicts even when later overwritten by yfx");
+  mosa_test::check(!m_warp->load_program(":- module(moz_r7_cw2, []).\n:- op(300, xf, r7_w2).\n:- use_module('" + warp2 + "').\n").ok &&
+                       mentions(*m_warp, "permission_error(create,operator,r7_w2)"),
+                   "infix before op(0, xf, ...) still conflicts even when later overwritten by same xfx");
+  mosa_test::check(m_warp->load_program(use_text("moz_r7_ok", "", warp, "")).ok &&
+                       succeeds(*m_warp, "moz_r7_ok:current_op(450, yfx, r7_w), "
+                                         "module_property(moz_r7_warp, exported_operators([op(0, xf, r7_w), op(450, yfx, r7_w)]))."),
+                   "warp module still imports cleanly into clean module and reports effective exported_operators");
+  const auto ma = temp_file("moz_r7_ma.pl", ":- module(moz_r7_ma, [op(300, xfx, r7_f)]).\n");
+  const auto mb = temp_file("moz_r7_mb.pl", ":- module(moz_r7_mb, [op(450, yfx, r7_f), op(0, yfx, r7_f)]).\n");
+  const auto mre = temp_file("moz_r7_mre.pl",
+                             ":- module(moz_r7_mre, []).\n:- reexport('" + ma + "').\n:- reexport('" + mb + "').\n");
+  const auto mrep = temp_file("moz_r7_mrep.pl",
+                              ":- module(moz_r7_mrep, []).\n:- reexport('" + mre + "').\n"
+                              ":- reexport('" + mre + "').\n:- reexport('" + mre + "').\n");
+  const auto msingle = temp_file("moz_r7_msingle.pl",
+                                 ":- module(moz_r7_msingle, [op(300, xfx, r7_f), op(450, yfx, r7_f), op(0, yfx, r7_f)]).\n");
+  auto m_mask = mosa::Machine::create();
+  mosa_test::check(
+      m_mask->load_program(":- module(moz_r7_cseq, []).\n:- op(0, xfx, r7_f).\n:- use_module('" + ma + "').\n:- use_module('" + mb + "').\n").ok &&
+          m_mask->load_program(":- module(moz_r7_cmrg, []).\n:- op(0, xfx, r7_f).\n:- use_module('" + mre + "').\n").ok &&
+          m_mask->load_program(":- module(moz_r7_csng, []).\n:- op(0, xfx, r7_f).\n:- use_module('" + msingle + "').\n").ok &&
+          m_mask->load_program(":- use_module('" + mrep + "', []).\n").ok &&
+          succeeds(*m_mask, "op(500, xfx, r7_f), "
+                            "findall(P-T, moz_r7_cseq:current_op(P, T, r7_f), [500-xfx]), "
+                            "findall(P-T, moz_r7_cmrg:current_op(P, T, r7_f), [500-xfx]), "
+                            "findall(P-T, moz_r7_csng:current_op(P, T, r7_f), [500-xfx]), "
+                            "module_property(moz_r7_mre, exported_operators([op(0, yfx, r7_f)])), "
+                            "module_property(moz_r7_msingle, exported_operators([op(0, yfx, r7_f)]))."),
+      "merged reexport and single export preserve explicit op(0, xfx) mask cancellation");
+  auto& impl = mosa::engine_impl(*m_mask);
+  const auto* rep_mod = mosa::find_module(impl, impl.atoms.intern("moz_r7_mrep"));
+  mosa_test::check(rep_mod != nullptr && rep_mod->export_ops.size() <= 4,
+                   "repeated reexport of overridden cleared span stays bounded");
+}
+
 }  // namespace
 
 int main() {
@@ -514,5 +559,6 @@ int main() {
   check_define_user_ops_surviving_culprit();
   check_declare_module_op_failure_atomic();
   check_batch_unreachable_failure_cutoff();
+  check_export_order_warp_and_mask_cancel();
   return mosa_test::failures();
 }

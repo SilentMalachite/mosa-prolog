@@ -506,6 +506,27 @@ void check_batch_fate_cutoff() {
                    "batch fate reports final surviving specifier on valid override");
 }
 
+// BUG-08 R7 Low 2: analyze_op_batch は同名反復を含む長大バッチでも 1 パス O(N) で正確な運命を返す。
+void check_batch_fate_linear_scale() {
+  std::vector<mosa::OpDef> repeated(5000, mosa::OpDef{500, mosa::Specifier::Xfx, "rep_a"});
+  const auto rep_fates = mosa::analyze_op_batch(repeated);
+  mosa_test::check(rep_fates.size() == repeated.size() && !rep_fates.front().cleared &&
+                       !rep_fates.front().surviving_other.has_value(),
+                   "5000 repeated same-specifier entries have no cleared or surviving_other");
+  auto ops = mosa::OperatorTable::iso_core();
+  mosa_test::check(ops.define_batch(repeated) == mosa::OpResult::Ok, "define_batch handles 5000 repeated entries");
+  repeated.push_back(mosa::OpDef{480, mosa::Specifier::Yfx, "rep_a"});
+  const auto ov_fates = mosa::analyze_op_batch(repeated);
+  mosa_test::check(!ov_fates.front().cleared && ov_fates.front().surviving_other == mosa::Specifier::Yfx &&
+                       !ov_fates.back().surviving_other.has_value(),
+                   "linear analyze_op_batch marks all prior same-class entries with final surviving specifier");
+  repeated.push_back(mosa::OpDef{0, mosa::Specifier::Yfx, "rep_a"});
+  const auto clr_fates = mosa::analyze_op_batch(repeated);
+  mosa_test::check(clr_fates.front().cleared && clr_fates[4999].cleared && clr_fates[5000].cleared &&
+                       !clr_fates.back().cleared,
+                   "linear analyze_op_batch marks entire open span cleared on matching op(0)");
+}
+
 }  // namespace
 
 int main() {
@@ -521,5 +542,6 @@ int main() {
   check_define_batch();
   check_apply_batch_step_rejections();
   check_batch_fate_cutoff();
+  check_batch_fate_linear_scale();
   return mosa_test::failures();
 }

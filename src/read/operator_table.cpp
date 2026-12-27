@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -125,33 +126,64 @@ void upsert(std::vector<OpDef>& ops, int priority, Specifier specifier, std::str
   ops.push_back(OpDef{priority, specifier, std::move(name)});
 }
 
-struct BatchOpFate {
-  bool cleared = false;
-  std::optional<Specifier> surviving_other;
+int op_class_index(Specifier specifier) {
+  if (is_prefix(specifier)) return 0;
+  if (is_infix(specifier)) return 1;
+  return 2;
+}
+
+struct NameFateState {
+  bool failed = false;
+  std::array<std::optional<Specifier>, 3> active;
+  std::array<std::vector<std::size_t>, 3> open_indices;
 };
 
-// 名前 ops[index].name のサブ列を空の OperatorTable へ左から右に適用し、
-// 到達不能な後続失敗を飛び越えずに index 番目の正定義の消去・最終置換を判定する。
-BatchOpFate analyze_batch_op(std::span<const OpDef> ops, std::size_t index) {
+// 1 名前分の自己整合と消去を O(1) で進める。途中で失敗した名前は以降と未閉鎖区間をすべて打ち切る。
+void step_name_fate(NameFateState& state, std::size_t index, const OpDef& op, std::vector<BatchOpFate>& fates) {
+  if (state.failed) return;
+  if (rejection({}, op.priority, op.specifier, op.name)) {
+    state.failed = true;
+    for (auto& open : state.open_indices) open.clear();
+    return;
+  }
+  const int cls = op_class_index(op.specifier);
+  if (op.priority > 0) {
+    if ((cls == 1 && state.active[2]) || (cls == 2 && state.active[1])) {
+      state.failed = true;
+      for (auto& open : state.open_indices) open.clear();
+      return;
+    }
+    state.active[cls] = op.specifier;
+    state.open_indices[cls].push_back(index);
+    return;
+  }
+  if (state.active[cls] == op.specifier) {
+    for (const std::size_t open_index : state.open_indices[cls]) fates[open_index].cleared = true;
+    state.open_indices[cls].clear();
+    state.active[cls].reset();
+  }
+}
+
+void finish_name_fate(const NameFateState& state, std::span<const OpDef> ops, std::vector<BatchOpFate>& fates) {
+  if (state.failed) return;
+  for (int cls = 0; cls < 3; ++cls) {
+    if (!state.active[cls]) continue;
+    for (const std::size_t open_index : state.open_indices[cls]) {
+      if (ops[open_index].specifier != *state.active[cls]) fates[open_index].surviving_other = state.active[cls];
+    }
+  }
+}
+
+BatchOpFate analyze_single_op(std::span<const OpDef> ops, std::size_t index) {
   if (index >= ops.size() || ops[index].priority <= 0) return {};
   const std::string_view name = ops[index].name;
-  OperatorTable self;
-  for (std::size_t i = 0; i <= index; ++i) {
-    if (ops[i].name != name) continue;
-    if (self.define(ops[i].priority, ops[i].specifier, ops[i].name) != OpResult::Ok) return {};
+  std::vector<BatchOpFate> fates(ops.size());
+  NameFateState state;
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    if (ops[i].name == name) step_name_fate(state, i, ops[i], fates);
   }
-  Specifier active = ops[index].specifier;
-  for (std::size_t next = index + 1; next < ops.size(); ++next) {
-    if (ops[next].name != name) continue;
-    if (self.define(ops[next].priority, ops[next].specifier, ops[next].name) != OpResult::Ok) return {};
-    if (ops[next].priority > 0) {
-      if (same_class(ops[next].specifier, active)) active = ops[next].specifier;
-      continue;
-    }
-    if (ops[next].specifier == active) return BatchOpFate{true, std::nullopt};
-  }
-  if (active != ops[index].specifier) return BatchOpFate{false, active};
-  return {};
+  finish_name_fate(state, ops, fates);
+  return fates[index];
 }
 
 }
@@ -160,12 +192,24 @@ bool is_prefix_specifier(Specifier specifier) { return is_prefix(specifier); }
 
 bool same_op_class(Specifier left, Specifier right) { return same_class(left, right); }
 
+std::vector<BatchOpFate> analyze_op_batch(std::span<const OpDef> ops) {
+  std::vector<BatchOpFate> fates(ops.size());
+  if (ops.empty()) return fates;
+  std::unordered_map<std::string_view, NameFateState> by_name;
+  by_name.reserve(ops.size());
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    step_name_fate(by_name[ops[index].name], index, ops[index], fates);
+  }
+  for (const auto& [name, state] : by_name) finish_name_fate(state, ops, fates);
+  return fates;
+}
+
 bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index) {
-  return analyze_batch_op(ops, index).cleared;
+  return analyze_single_op(ops, index).cleared;
 }
 
 std::optional<Specifier> surviving_batch_specifier(std::span<const OpDef> ops, std::size_t index) {
-  return analyze_batch_op(ops, index).surviving_other;
+  return analyze_single_op(ops, index).surviving_other;
 }
 
 OperatorTable OperatorTable::iso_core() {
@@ -190,30 +234,34 @@ OpResult OperatorTable::define(int priority, Specifier specifier, std::string na
   return OpResult::Ok;
 }
 
-OpResult OperatorTable::apply_batch_step(std::span<const OpDef> ops, std::size_t index) {
-  assert(index < ops.size());
-  if (cleared_in_op_batch(ops, index)) {
+OpResult OperatorTable::apply_batch_step(const OpDef& op, bool cleared) {
+  if (cleared) {
     // 列単体検査を通さず直接呼ばれても、状態非依存の ISO 8.14.3 拒否は必ず効かせ、
     // 既存表との中置・後置共存検査だけを後回しにする。
-    if (const std::optional<OpResult> rejected =
-            rejection({}, ops[index].priority, ops[index].specifier, ops[index].name)) {
+    if (const std::optional<OpResult> rejected = rejection({}, op.priority, op.specifier, op.name)) {
       return *rejected;
     }
-    erase_class(ops_, ops[index].name, ops[index].specifier);
-    upsert(ops_, ops[index].priority, ops[index].specifier, ops[index].name);
+    erase_class(ops_, op.name, op.specifier);
+    upsert(ops_, op.priority, op.specifier, op.name);
     return OpResult::Ok;
   }
-  return define(ops[index].priority, ops[index].specifier, ops[index].name);
+  return define(op.priority, op.specifier, op.name);
+}
+
+OpResult OperatorTable::apply_batch_step(std::span<const OpDef> ops, std::size_t index) {
+  assert(index < ops.size());
+  return apply_batch_step(ops[index], cleared_in_op_batch(ops, index));
 }
 
 OpResult OperatorTable::define_batch(std::span<const OpDef> ops, std::size_t* failed_index) {
   if (ops.empty()) return OpResult::Ok;
-  // 左から右の評価順で最初の失敗添字を返すため、列単体の自己整合検査と既存表への適用を同じ添字で進める。
+  // 1 パス O(N) で消去運命を前計算し、左から右の評価順で最初の失敗添字を返す。
+  const std::vector<BatchOpFate> fates = analyze_op_batch(ops);
   OperatorTable self;
   OperatorTable trial = *this;
   for (std::size_t index = 0; index < ops.size(); ++index) {
     OpResult result = self.define(ops[index].priority, ops[index].specifier, ops[index].name);
-    if (result == OpResult::Ok) result = trial.apply_batch_step(ops, index);
+    if (result == OpResult::Ok) result = trial.apply_batch_step(ops[index], fates[index].cleared);
     if (result != OpResult::Ok) {
       if (failed_index != nullptr) *failed_index = index;
       return result;

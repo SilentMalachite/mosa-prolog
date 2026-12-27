@@ -23,9 +23,16 @@ struct OpDef {
   std::string name;
 };
 
+struct BatchOpFate {
+  bool cleared = false;
+  std::optional<Specifier> surviving_other;
+};
+
 // 指定子が前置（fx / fy）か、また二つの指定子が同じ構文分類（前置・中置・後置）に属するか。
 [[nodiscard]] bool is_prefix_specifier(Specifier specifier);
 [[nodiscard]] bool same_op_class(Specifier left, Specifier right);
+// 列全体の各要素について消去・最終置換の運命を 1 パス O(N) で計算する。
+[[nodiscard]] std::vector<BatchOpFate> analyze_op_batch(std::span<const OpDef> ops);
 // 同じ列の後続要素で同分類の正定義が op(0, ...) により消去される一時定義か。
 [[nodiscard]] bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index);
 // 同じ列の後続要素で同分類の別指定子に最終的に置き換わるなら、その最終生存指定子を返す。
@@ -40,9 +47,10 @@ class OperatorTable {
   // 0 以外は、同じ類（前置、中置、後置）の古い指定子を置き換える。
   [[nodiscard]] OpResult define(int priority, Specifier specifier, std::string name);
 
-  // バッチの index 番目を 1 段適用する（列内自己整合 self 検査は呼び手が先に済ませておく）。
-  // cleared_in_op_batch が真の一時定義でも状態非依存の拒否検査は必ず行い、
+  // バッチの 1 要素を適用する（列内自己整合 self 検査は呼び手が先に済ませておく）。
+  // cleared が真の一時定義でも状態非依存の拒否検査は必ず行い、
   // 既存表に対する中置・後置の共存検査（InfixAndPostfix）だけを後回しにして同分類を上書きする。
+  [[nodiscard]] OpResult apply_batch_step(const OpDef& op, bool cleared);
   [[nodiscard]] OpResult apply_batch_step(std::span<const OpDef> ops, std::size_t index);
 
   // 演算子列を一括で適用する。列内で後から op(0, ...) により消去される一時定義は、
