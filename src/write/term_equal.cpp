@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -36,8 +37,22 @@ std::size_t saturating_mul(std::size_t a, std::size_t b) {
 }
 
 using Pair = std::pair<std::uint64_t, std::uint64_t>;
-// 比べ残しの組。C++ の再帰を使わず手で積む（ADR 0011）。積む順は比べる順の逆。
-using Todo = std::vector<std::pair<Cell, Cell>>;
+
+// C++ の再帰を使わず複合項の子を 1 つずつ辿る歩行枠（ADR 0011、order.cpp の compare_deep と同じ方式）。
+// 全引数を一括で積まないため、高アリティの循環項でも枠数は訪問した複合項の組数を超えない。
+struct Frame {
+  Cell left;
+  Cell right;
+  std::uint16_t next;
+  std::uint16_t arity;
+};
+
+using Frames = std::vector<Frame>;
+
+Cell child_of(const Heap& heap, Cell cell, std::uint16_t index) {
+  if (cell.tag() == Tag::Lis) return index == 0 ? heap.list_head(cell) : heap.list_tail(cell);
+  return heap.arg(cell, index);
+}
 
 struct Side {
   const Heap& heap;
@@ -114,7 +129,7 @@ class VarPairs {
 
 // 辿った複合項の組を覚える表。巡回する項の戻り辺と共有 DAG の合流を二度辿らないようにする。
 // Str（タグ 3）と Lis（タグ 4）の生値は必ず非 0 なので、first == 0 を空枠の印にする。
-// 使用中ヒープ語数を超えた枠バイト数は PairNumbers と同様に上限に数える（ADR 0010 改訂 6）。
+// 使用中ヒープ語数を超えた組表と歩行枠のバイト数は PairNumbers と同様に上限に数える（ADR 0010 改訂 6）。
 class SeenPairs {
  public:
   enum class Visit : std::uint8_t { Seen, Added, Mismatch };
@@ -123,7 +138,7 @@ class SeenPairs {
 
   // 既訪問なら match_head を呼ばず Seen を返し、初訪問は match_head が真のときだけ登録・拡張する。
   template <class MatchHead>
-  Visit visit(std::uint64_t left, std::uint64_t right, MatchHead&& match_head) {
+  Visit visit(std::uint64_t left, std::uint64_t right, std::size_t stack_bytes, MatchHead&& match_head) {
     assert(left != 0 && right != 0);
     if (slots_.empty()) {
       for (std::size_t index = 0; index < few_count_; ++index) {
@@ -134,7 +149,7 @@ class SeenPairs {
         few_[few_count_++] = {left, right};
         return Visit::Added;
       }
-      grow();
+      grow(stack_bytes);
       for (const Pair& item : few_) slots_[find_index(slots_, item.first, item.second)] = item;
       count_ = few_.size();
       slots_[find_index(slots_, left, right)] = {left, right};
@@ -145,12 +160,18 @@ class SeenPairs {
     if (slots_[at].first != 0) return Visit::Seen;
     if (!match_head()) return Visit::Mismatch;
     if ((count_ + 1) * 2 > slots_.size()) {
-      grow();
+      grow(stack_bytes);
       at = find_index(slots_, left, right);
     }
     slots_[at] = {left, right};
     ++count_;
     return Visit::Added;
+  }
+
+  // 64 組を超えて歩行枠スタックが伸びるとき、表の現在バイト数と合わせたピークを上限に照らす。
+  void charge_stack(std::size_t stack_bytes) const {
+    if (slots_.empty()) return;
+    charge(saturating_add(slots_.size() * sizeof(Pair), stack_bytes));
   }
 
  private:
@@ -179,14 +200,14 @@ class SeenPairs {
     return at;
   }
 
-  void grow() {
+  void grow(std::size_t stack_bytes) {
     const std::size_t size = slots_.empty() ? kFirstSlots : slots_.size() * 2;
     constexpr std::size_t kMaxPairs = std::numeric_limits<std::size_t>::max() / sizeof(Pair);
     if (size < slots_.size() || slots_.size() > kMaxPairs || size > kMaxPairs - slots_.size()) {
       throw ResourceLimit("heap_limit");
     }
-    // 再確保中は新しい表と古い表の両方が存在するので、両方の枠数を上限に照らす。
-    charge((size + slots_.size()) * sizeof(Pair));
+    // 再確保中は新しい表と古い表の両方が存在するので、両方の枠数と歩行枠を上限に照らす。
+    charge(saturating_add((size + slots_.size()) * sizeof(Pair), stack_bytes));
     std::vector<Pair> wider(size, Pair{0, 0});
     for (const Pair& item : slots_) {
       if (item.first != 0) wider[find_index(wider, item.first, item.second)] = item;
@@ -202,6 +223,20 @@ class SeenPairs {
   std::size_t count_ = 0;
 };
 
+void push_frame(Frames& frames, Frame frame, const SeenPairs& seen) {
+  if (frames.size() == frames.capacity()) {
+    const std::size_t current = frames.capacity();
+    const std::size_t next = current == 0 ? 16 : current * 2;
+    constexpr std::size_t kMaxFrames = std::numeric_limits<std::size_t>::max() / sizeof(Frame);
+    if (next < current || current > kMaxFrames || next > kMaxFrames - current) {
+      throw ResourceLimit("heap_limit");
+    }
+    seen.charge_stack((current + next) * sizeof(Frame));
+    frames.reserve(next);
+  }
+  frames.push_back(frame);
+}
+
 bool match_vars(Side& left_side, Cell left, Side& right_side, Cell right, VarPairs& pairs) {
   if (!left_side.heap.unbound(left) || !right_side.heap.unbound(right)) return false;
   const auto left_label = left_side.name_of(left);
@@ -213,29 +248,29 @@ bool match_vars(Side& left_side, Cell left, Side& right_side, Cell right, VarPai
   return pairs.match(left.raw(), right.raw());
 }
 
-// 初訪問の複合項ペアだけタグ・アリティ・関数子名を確かめ、一致した組だけ登録して子を逆順に積む。
-// 既に見た組は初回に一致を確かめ終えているので、再訪問では名前比較も飛ばして即座に返す。
-bool push_children(const Side& left_side, Cell left, const Side& right_side, Cell right, SeenPairs& seen, Todo& todo) {
+// 初訪問の複合項ペアだけタグ・アリティ・関数子名を確かめ、一致した組だけ登録して子の個数を返す。
+// 既に見た組は初回に一致を確かめ終えているので、再訪問では名前比較も飛ばして arity = 0 で即座に返す。
+bool enter_compound(const Side& left_side, Cell left, const Side& right_side, Cell right, SeenPairs& seen,
+                    std::size_t stack_bytes, std::uint16_t& arity) {
+  arity = 0;
   const Heap& left_heap = left_side.heap;
   const Heap& right_heap = right_side.heap;
   if (left.tag() == Tag::Lis) {
-    if (seen.visit(left.raw(), right.raw(), [] { return true; }) == SeenPairs::Visit::Seen) return true;
-    todo.emplace_back(left_heap.list_tail(left), right_heap.list_tail(right));
-    todo.emplace_back(left_heap.list_head(left), right_heap.list_head(right));
+    if (seen.visit(left.raw(), right.raw(), stack_bytes, [] { return true; }) == SeenPairs::Visit::Added) arity = 2;
     return true;
   }
-  const auto status = seen.visit(left.raw(), right.raw(), [&] {
+  const auto status = seen.visit(left.raw(), right.raw(), stack_bytes, [&] {
     return left_heap.functor_arity(left) == right_heap.functor_arity(right) &&
            same_atom(left_heap, left_heap.functor_atom(left), right_heap, right_heap.functor_atom(right));
   });
-  if (status != SeenPairs::Visit::Added) return status == SeenPairs::Visit::Seen;
-  for (std::uint16_t index = left_heap.functor_arity(left); index > 0; --index) {
-    todo.emplace_back(left_heap.arg(left, index - 1U), right_heap.arg(right, index - 1U));
-  }
+  if (status == SeenPairs::Visit::Mismatch) return false;
+  if (status == SeenPairs::Visit::Added) arity = left_heap.functor_arity(left);
   return true;
 }
 
-bool match_one(Side& left_side, Cell left, Side& right_side, Cell right, VarPairs& pairs, SeenPairs& seen, Todo& todo) {
+bool match_one(Side& left_side, Cell& left, Side& right_side, Cell& right, VarPairs& pairs, SeenPairs& seen,
+               std::size_t stack_bytes, std::uint16_t& arity) {
+  arity = 0;
   const Heap& left_heap = left_side.heap;
   const Heap& right_heap = right_side.heap;
   left = left_heap.deref(left);
@@ -258,7 +293,7 @@ bool match_one(Side& left_side, Cell left, Side& right_side, Cell right, VarPair
   }
   if (left.tag() == Tag::Big) return same_big_term(left_heap, left, right_heap, right);
   if (left.tag() == Tag::Lis || left.tag() == Tag::Str) {
-    return push_children(left_side, left, right_side, right, seen, todo);
+    return enter_compound(left_side, left, right_side, right, seen, stack_bytes, arity);
   }
   return false;
 }
@@ -271,13 +306,26 @@ bool same_term(const Heap& left_heap, Cell left, std::span<const VarName> left_n
   Side right_side{right_heap, right_names, std::nullopt};
   VarPairs pairs;
   SeenPairs seen{left_heap, right_heap};
-  Todo todo{{left, right}};
-  while (!todo.empty()) {
-    const auto [left_cell, right_cell] = todo.back();
-    todo.pop_back();
-    if (!match_one(left_side, left_cell, right_side, right_cell, pairs, seen, todo)) return false;
+  Frames frames;
+  while (true) {
+    std::uint16_t arity = 0;
+    if (!match_one(left_side, left, right_side, right, pairs, seen, frames.capacity() * sizeof(Frame), arity)) {
+      return false;
+    }
+    if (arity > 0) {
+      // 単項または最後の引数は枠を積まずそのまま次へ降り、右再帰リストや単項鎖の枠消費を定数に保つ。
+      if (arity > 1) push_frame(frames, Frame{left, right, 1, arity}, seen);
+      left = child_of(left_heap, left, 0);
+      right = child_of(right_heap, right, 0);
+      continue;
+    }
+    if (frames.empty()) return true;
+    Frame& top = frames.back();
+    const std::uint16_t index = top.next++;
+    left = child_of(left_heap, top.left, index);
+    right = child_of(right_heap, top.right, index);
+    if (top.next == top.arity) frames.pop_back();
   }
-  return true;
 }
 
 }

@@ -24,6 +24,21 @@ mosa::Cell make_unary_cycle(mosa::AtomTable& atoms, mosa::Heap& heap, std::strin
   return root;
 }
 
+// 全引数が次ノードを指すアリティ arity・周期 period の高アリティ循環項を作る。
+mosa::Cell make_wide_cycle(mosa::AtomTable& atoms, mosa::Heap& heap, std::string_view functor, std::size_t arity,
+                           std::size_t period) {
+  const auto f = atoms.intern(functor);
+  const mosa::Cell root = heap.fresh_ref();
+  mosa::Cell term = root;
+  std::vector<mosa::Cell> args(arity);
+  for (std::size_t step = 0; step < period; ++step) {
+    args.assign(arity, term);
+    term = heap.structure(f, args);
+  }
+  heap.bind(root, term);
+  return root;
+}
+
 // 要素列 elems を繰り返す循環リストを作る。
 mosa::Cell make_list_cycle(mosa::Heap& heap, std::span<const mosa::Cell> elems) {
   const mosa::Cell root = heap.fresh_ref();
@@ -350,6 +365,75 @@ void check_mismatch_at_65th_str_no_grow() {
                    "65th matching Str still grows and hits tiny heap limit");
 }
 
+// 256 枠へ昇格後に 128 組埋めた直後の 129 個目が不一致の Str なら、再拡張・課金せず false を返す（L-1）。
+void check_mismatch_at_129th_str_no_grow() {
+  mosa::AtomTable atoms;
+  mosa::Heap bounded_heap(atoms, 500);
+  const mosa::Cell a = bounded_heap.atom(atoms.intern("a"));
+  const std::vector<mosa::Cell> elems7(7, a);
+  const std::vector<mosa::Cell> elems18(18, a);
+  const mosa::Cell c7 = make_list_cycle(bounded_heap, elems7);
+  const mosa::Cell c18 = make_list_cycle(bounded_heap, elems18);
+
+  // pair/2（1 組）+ C7×C18（126 組）+ wrap/1（128 組目）で 256 枠の半数をちょうど埋め、129 個目で中身を比べる。
+  const auto pair_fn = atoms.intern("pair");
+  const auto wrap_fn = atoms.intern("wrap");
+  const auto f = atoms.intern("f");
+  const auto g = atoms.intern("g");
+  const mosa::Cell w_fa = bounded_heap.structure(wrap_fn, std::array<mosa::Cell, 1>{
+                                                              bounded_heap.structure(f, std::array<mosa::Cell, 1>{a})});
+  const mosa::Cell w_ga = bounded_heap.structure(wrap_fn, std::array<mosa::Cell, 1>{
+                                                              bounded_heap.structure(g, std::array<mosa::Cell, 1>{a})});
+  const mosa::Cell w_faa =
+      bounded_heap.structure(wrap_fn, std::array<mosa::Cell, 1>{
+                                          bounded_heap.structure(f, std::array<mosa::Cell, 2>{a, a})});
+
+  const mosa::Cell left = bounded_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c7, w_fa});
+  const mosa::Cell right_diff_fn = bounded_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c18, w_ga});
+  const mosa::Cell right_diff_arity = bounded_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c18, w_faa});
+  const mosa::Cell right_same_fn = bounded_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c18, w_fa});
+
+  mosa_test::check(!mosa::same_term(bounded_heap, left, {}, bounded_heap, right_diff_fn, {}),
+                   "129th mismatching functor returns false without regrowing");
+  mosa_test::check(!mosa::same_term(bounded_heap, left, {}, bounded_heap, right_diff_arity, {}),
+                   "129th mismatching arity returns false without regrowing");
+  mosa_test::check(hits_heap_limit(bounded_heap, left, bounded_heap, right_same_fn),
+                   "129th matching Str still regrows and hits bounded heap limit");
+}
+
+// 高アリティ×異周期の循環項でもイテレータ枠により OOM せず、歩行枠を含めた上限で止まる（M-1）。
+void check_high_arity_cycle_limit() {
+  constexpr std::size_t kLimit1MiB = std::size_t{1} << 17;
+  constexpr std::size_t kLimit16MiB = std::size_t{16} << 17;
+  constexpr std::size_t kArity = 1024;
+
+  // 1 MiB 上限の周期 60 vs 61（合計 124,027 語）が省メモリで正常完了し、末尾引数だけの差も検出する。
+  mosa::AtomTable small_atoms;
+  mosa::Heap small_heap(small_atoms, kLimit1MiB);
+  const mosa::Cell s60 = make_wide_cycle(small_atoms, small_heap, "f", kArity, 60);
+  const mosa::Cell s61 = make_wide_cycle(small_atoms, small_heap, "f", kArity, 61);
+  mosa_test::check(mosa::same_term(small_heap, s60, {}, small_heap, s61, {}),
+                   "1 MiB arity-1024 cycle 60 == 61 succeeds without todo blowup");
+
+  const mosa::Cell a = small_heap.atom(small_atoms.intern("a"));
+  const mosa::Cell b = small_heap.atom(small_atoms.intern("b"));
+  std::vector<mosa::Cell> wide_a(kArity, a);
+  std::vector<mosa::Cell> wide_b(kArity, a);
+  wide_b.back() = b;
+  const auto f = small_atoms.intern("f");
+  mosa_test::check(!mosa::same_term(small_heap, small_heap.structure(f, wide_a), {}, small_heap,
+                                    small_heap.structure(f, wide_b), {}),
+                   "arity-1024 mismatch at last argument is detected");
+
+  // 16 MiB 上限の周期 800 vs 801（合計 1,641,027 語）は組表＋歩行枠の合算が上限を超え、OOM 前に止まる。
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms, kLimit16MiB);
+  const mosa::Cell p800 = make_wide_cycle(atoms, heap, "f", kArity, 800);
+  const mosa::Cell p801 = make_wide_cycle(atoms, heap, "f", kArity, 801);
+  mosa_test::check(hits_heap_limit(heap, p800, heap, p801),
+                   "16 MiB arity-1024 cycle 800 vs 801 stops at heap_limit");
+}
+
 mosa::Cell make_var_list(mosa::Heap& heap, std::span<const mosa::Cell> vars, mosa::Cell tail) {
   mosa::Cell list = tail;
   for (std::size_t index = vars.size(); index > 0; --index) {
@@ -459,6 +543,8 @@ int main() {
   check_shifted_atom_ids();
   check_heap_limit();
   check_mismatch_at_65th_str_no_grow();
+  check_mismatch_at_129th_str_no_grow();
+  check_high_arity_cycle_limit();
   check_many_vars_and_names();
   check_many_vars_bijection_mismatch();
   return mosa_test::failures();
