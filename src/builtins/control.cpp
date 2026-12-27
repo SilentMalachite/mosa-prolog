@@ -13,7 +13,7 @@
 //   instantiation_error, type_error(callable, Goal)
 // '$once'/1 と '$not'/1 は 13211-1 に無い（ADR 0028）。setup_call_cleanup/3 と forall/2 が自分のために積む once/1 と
 //   (\+)/1 の別名で、働きも誤りも元の述語と同じ。デバッガが組込の中のゴールに箱を作らないようにする
-// テスト: tests/pl/control.pl、tests/pl/bigint.pl（halt_*）
+// テスト: tests/pl/control.pl、tests/pl/modules.pl（m28_dot_call_*）、tests/pl/bigint.pl（halt_*）、tests/cpp/debugger_test.cpp
 
 #include "../machine/internal.hpp"
 

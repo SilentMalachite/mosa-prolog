@@ -186,6 +186,10 @@ test(between_needs_use, between(1, 2, _), error(existence_error(procedure, betwe
 :- consult('modules/m28_dot_back.pl').
 test(m28_dot_meta, predicate_property(m28_dot:'.'(_, _), meta_predicate(M)), solutions([M = '.'(0, ?)])).
 test(m28_dot_meta_call, m28_dot:'.'(X = 1, _), solutions([X = 1])).
+test(m28_dot_call_atom_3, call(m28_dot:'.', X = 1, _), solutions([X = 1])).
+test(m28_dot_call_unary_2, call(m28_dot:'.'(X = 1), _), solutions([X = 1])).
+test(m28_dot_back_call_atom_3, m28_dot_back:call('.', X = 1, _), solutions([X = 1])).
+test(m28_dot_back_call_unary_2, m28_dot_back:call('.'(X = 1), _), solutions([X = 1])).
 test(m28_dot_alias_meta, predicate_property(m28_q(_, _), meta_predicate(M)), solutions([M = m28_q(0, ?)])).
 test(m28_dot_alias_call, m28_q(X = 1, _), solutions([X = 1])).
 test(m28_dot_back_meta, m28_back_meta(M), solutions([M = '.'(0, ?)])).

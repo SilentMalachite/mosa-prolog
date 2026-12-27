@@ -546,6 +546,38 @@ void check_dot_goal_ports() {
   const Traced ternary = trace_goal("trace, catch(call([a], b), _, true)");
   mosa_test::check(ternary.ports.find(" Call: (1) '.'(a,[],b) ? ") != std::string::npos,
                    "dot/3 keeps structure notation, [" + ternary.ports + "]");
+  // ライブラリ修飾付き '.'/2 も Tag::Lis (IrTag::List) のまま debug_box_qualified の対象になる（BUG-05 レビュー修正）。
+  for (const std::string_view goal :
+       {"trace, catch(lists:[a], _, true)", "trace, catch(call(lists:'.', a, []), _, true)",
+        "trace, catch(call(lists:'.'(a), []), _, true)", "spy(lists:'.'/2), catch(call(lists:'.', a, []), _, true)",
+        "spy(lists:'.'/2), catch(lists:[a], _, true)"}) {
+    const Traced traced = trace_goal(std::string{goal});
+    mosa_test::check(traced.ports.find(" Call: (1) [a] ? ") != std::string::npos &&
+                         traced.ports.find(" Exception: (1) [a] ") != std::string::npos &&
+                         occurrences(traced.ports, " Call: ") == 1 &&
+                         traced.ports.find("'.'(a,[])") == std::string::npos,
+                     std::string{goal} + ": library-qualified dot/2 opens a list-notation box, [" + traced.ports + "]");
+  }
+}
+
+// 無修飾（layers.empty()）の call('.', a, []) / call('.'(a), []) でもヒープに Tag::Str '.'/2 が現れないことを確かめる。
+void check_call_dot_unqualified_heap_case(std::string_view query, std::string_view label) {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  impl.gc_stress = 0;
+  impl.gc_trigger = std::numeric_limits<std::size_t>::max();
+  const auto stop = machine->query(query);
+  const std::string text = stop_text(*machine, stop);
+  mosa_test::check(stop.kind == mosa::StopKind::Exception &&
+                       text.find("existence_error(procedure,'.'/2)") != std::string::npos,
+                   std::string{label} + ": raises existence_error for '.'/2, got [" + text + "]");
+  const std::uint32_t dot_id = impl.atoms.intern(".");
+  const std::uint64_t bad_dot_hdr = mosa::pack_functor(dot_id, 2);
+  bool found_bad_dot = false;
+  for (std::size_t i = 0; i < impl.heap.size(); ++i) {
+    if (impl.heap.word_at(i) == bad_dot_hdr) found_bad_dot = true;
+  }
+  mosa_test::check(!found_bad_dot, std::string{label} + ": no Tag::Str '.'/2 on heap");
 }
 
 // debug_port を介さず control.cpp (with_args) 単体がヒープ上へ Tag::Lis を作ることを直接確かめる。
@@ -590,6 +622,8 @@ void check_call_dot_heap_case(std::string_view query, std::string_view label) {
 void check_call_dot_and_wide_heap_invariants() {
   check_call_dot_heap_case("call(no_such_mod:'.', a, []).", "call/3 dot atom");
   check_call_dot_heap_case("call(no_such_mod:'.'(a), []).", "call/2 dot unary");
+  check_call_dot_unqualified_heap_case("call('.', a, []).", "call/3 unqualified dot atom");
+  check_call_dot_unqualified_heap_case("call('.'(a), []).", "call/2 unqualified dot unary");
   // C++ 側から kMaxFunctorArity (2047) 引数の項を渡しても、Heap::structure の ResourceLimit で catch/3 を貫通しない。
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
