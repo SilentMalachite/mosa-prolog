@@ -3,9 +3,11 @@
 // 1 バイトずつ読むと、read/1 の残した改行や `;` の後の Enter が次の促しの答えになっていた。
 // 標準入力から読む場面は std::cin の入力元を差し替え、パイプと同じく端末でない入力として読ませる（stdin_read_test と同じ）。
 #include "harness.hpp"
+#include "mosa/console.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/repl.hpp"
 
+#include <cstdio>
 #include <iostream>
 #include <sstream>
 #include <streambuf>
@@ -23,15 +25,41 @@ mosa::SessionResult talk(const std::vector<std::string>& words, std::string_view
   return mosa::run_session(args, input, true);
 }
 
+// console.cpp の先読み返却バッファはプロセス全体で共有されるため、各セッションの前後で必ず空にする。
+class StdinScope {
+ public:
+  explicit StdinScope(std::streambuf& buf) : old_(std::cin.rdbuf()) {
+    drain_returned();
+    std::cin.rdbuf(&buf);
+    std::cin.clear();
+  }
+  StdinScope(const StdinScope&) = delete;
+  StdinScope& operator=(const StdinScope&) = delete;
+  ~StdinScope() {
+    drain_returned();
+    std::cin.rdbuf(old_);
+    std::cin.clear();
+  }
+
+ private:
+  static void drain_returned() {
+    std::stringstream empty;
+    std::cin.rdbuf(empty.rdbuf());
+    std::cin.clear();
+    while (mosa::standard_input_get() != EOF) {
+    }
+    mosa::standard_input_clear();
+  }
+
+  std::streambuf* old_;
+};
+
 // 端末の対話で、REPL の行もゴールの読みも同じ標準入力（std::cin）から読む。mosa を端末で動かしたときと同じ。
 mosa::SessionResult talk_stdin(const std::vector<std::string>& words, std::string_view input) {
   std::stringstream feed;
   feed << input;
-  auto* old = std::cin.rdbuf(feed.rdbuf());
-  const mosa::SessionResult result = talk(words, "");
-  std::cin.rdbuf(old);
-  std::cin.clear();
-  return result;
+  StdinScope scope(*feed.rdbuf());
+  return talk(words, "");
 }
 
 // parts を順に渡し、間で 1 度ずつ入力の終わりを返す。端末で行の途中を Ctrl+D で送り、もう 1 度 Ctrl+D を押してから
@@ -62,11 +90,8 @@ class PausedInput final : public std::streambuf {
 
 mosa::SessionResult talk_paused(std::vector<std::string> parts) {
   PausedInput feed(std::move(parts));
-  auto* old = std::cin.rdbuf(&feed);
-  const mosa::SessionResult result = talk({}, "");
-  std::cin.rdbuf(old);
-  std::cin.clear();
-  return result;
+  StdinScope scope(feed);
+  return talk({}, "");
 }
 
 bool has(const mosa::SessionResult& result, std::string_view text) {
@@ -148,40 +173,53 @@ void check_after_read() {
   check_has(enter, "Z = 3.", "query after a peeked Enter");
 }
 
-// 再読み込みで複数行を give_back したとき、先読み行として捨てるのは終止符直後の行末までに限り、
-// 後続の ; 応答や次の問い合わせ行を先読み扱いして捨てない（BUG-04 2次レビュー M1）。
+// 再読み込みで複数行を give_back したとき、先読み行として捨てるのは終止符直後の行末 1 行分までに限り、
+// 後続の ; 応答・2 行目の空行 Enter 停止・次の問い合わせ行を先読み扱いして捨てない（BUG-04 2次/3次レビュー M1・M2）。
 void check_after_multiline_give_back() {
-  const std::string goal =
-      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+  const std::string pct_goal =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', '%'), "
       "set_prolog_flag(invalid_utf8, replace), read(A), (X = 1 ; X = 2 ; X = 3)";
-  const auto multi = talk_stdin({"-g", goal}, "a.\x80\n;\n;\nY = ok.\nhalt.\n");
+  const auto multi = talk_stdin({"-g", pct_goal}, "\x80 /*\na.\n;\n;\nY = ok.\nhalt.\n");
   check_has(multi, "A = a, X = 3.", "multiline give_back reaches third answer");
   check_lacks(multi, "A = a, X = 2.", "multiline give_back does not stop at second answer");
   check_has(multi, "Y = ok.", "multiline give_back preserves next query");
-  const auto same_line = talk_stdin({"-g", goal}, "a.\x80 ;\n;\nhalt.\n");
-  check_has(same_line, "A = a, X = 3.", "same-line semicolon after shrunk splice");
-  const auto crlf = talk_stdin({"-g", goal}, "a.\x80\r\n;\r\n;\r\nhalt.\r\n");
+  const auto same_line = talk_stdin({"-g", pct_goal}, "\x80 /*\na. ;\n;\nhalt.\n");
+  check_has(same_line, "A = a, X = 3.", "same-line semicolon after multiline shrink");
+  const auto crlf = talk_stdin({"-g", pct_goal}, "\x80 /*\na.\r\n;\r\n;\r\nhalt.\r\n");
   check_has(crlf, "A = a, X = 3.", "crlf multiline give_back reaches third answer");
+  const auto cr_stop = talk_stdin({"-g", pct_goal}, "\x80 /*\na.\r\r\nY = ok.\r\nhalt.\r\n");
+  check_has(cr_stop, "A = a, X = 1.", "cr line then empty crlf stops at first answer");
+  check_lacks(cr_stop, "X = 2", "cr line then empty crlf does not advance");
+  check_has(cr_stop, "Y = ok.", "cr line then empty crlf keeps next query");
+  const auto space_cr_stop = talk_stdin({"-g", pct_goal}, "\x80 /*\na. \r\r\nY = ok.\r\nhalt.\r\n");
+  check_has(space_cr_stop, "A = a, X = 1.", "space-cr line then empty crlf stops at first answer");
+  check_has(space_cr_stop, "Y = ok.", "space-cr line then empty crlf keeps next query");
+  const auto cr_semi = talk_stdin({"-g", pct_goal}, "\x80 /*\na.\r;\r\n;\r\nhalt.\r\n");
+  check_has(cr_semi, "A = a, X = 3.", "cr line then semicolon reaches third answer");
   const std::string peek_goal =
-      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', '%'), "
       "set_prolog_flag(invalid_utf8, replace), read(A), peek_char(_), (X = 1 ; X = 2 ; X = 3)";
-  const auto peeked = talk_stdin({"-g", peek_goal}, "a.\x80\n;\n;\nhalt.\n");
+  const auto peeked = talk_stdin({"-g", peek_goal}, "\x80 /*\na.\n;\n;\nhalt.\n");
   check_has(peeked, "A = a, X = 3.", "peek after multiline give_back keeps next replies");
   mosa_test::check(peeked.err.empty(), "peek after multiline give_back err: " + peeked.err);
+  const std::string space_goal =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+      "set_prolog_flag(invalid_utf8, replace), read(A), (X = 1 ; X = 2 ; X = 3)";
+  const auto trunc_stop = talk_stdin({"-g", space_goal}, "a.\xE3\r\r\nY = ok.\r\nhalt.\r\n");
+  check_has(trunc_stop, "A = a, X = 1.", "truncated utf8 cr then empty crlf stops");
+  check_has(trunc_stop, "Y = ok.", "truncated utf8 cr then empty crlf keeps next query");
 }
 
 // mosac build --interactive の実行ファイルは run_prepared_session で同じ促しを使う。
 void check_prepared_session() {
   std::stringstream feed;
   feed << "read(X), (Y = 1 ; Y = 2).\nfoo.\n;\n";
-  auto* old = std::cin.rdbuf(feed.rdbuf());
   std::ostringstream out;
   {
+    StdinScope scope(*feed.rdbuf());
     auto machine = mosa::Machine::create();
     (void)mosa::run_prepared_session(*machine, &out, nullptr);
   }
-  std::cin.rdbuf(old);
-  std::cin.clear();
   mosa_test::check(out.str().find("X = foo, Y = 2.") != std::string::npos,
                    "prepared session after read/1: [" + out.str() + "]");
 }

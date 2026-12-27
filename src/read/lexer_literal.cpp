@@ -392,6 +392,7 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
   // 閉じ引用符を次の引用の始まりと誤認すると、読み飛ばしが後続の項や入力待ちにまで及ぶ。
   // 最初の誤りを覚え、二重の引用符とエスケープは正常時と同じ規則で通る。
   std::optional<Scan> first_error;
+  bool ended_quote = false;
   unit_ = index_;
   while (index_ < source_.size()) {
     unit_ = index_;
@@ -410,7 +411,10 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
         continue;
       }
       advance(ch.code, ch.bytes);
-      if (first_error) break;
+      if (first_error) {
+        ended_quote = true;
+        break;
+      }
       const TokenKind kind = quote == U'\'' || quote == U'」' ? TokenKind::Name : TokenKind::String;
       return token_at(kind, start, std::move(text));
     }
@@ -423,17 +427,22 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
     if (raw_quote_break(ch.code)) {
       // トークンはその字そのもの。名前を付けるのは表示の側（messages_*.pl）。
       if (!first_error) first_error = fail_at(SyntaxReason::IllegalCharacter, ch.code == U'\t' ? "\t" : "\n", here());
-      if (ch.code != U'\t') break;
+      if (ch.code != U'\t') {
+        ended_quote = true;
+        break;
+      }
     }
     if (!first_error) append_utf8_code(text, ch.code);
     advance(ch.code, ch.bytes);
+  }
+  if (!ended_quote) {
+    cut_ = Inside::Quote;
+    cut_quote_ = quote;
   }
   if (first_error) {
     failure_ = first_error;
     return *first_error;
   }
-  cut_ = Inside::Quote;
-  cut_quote_ = quote;
   return fail_at(SyntaxReason::UnterminatedQuote, opener_text, start);
 }
 

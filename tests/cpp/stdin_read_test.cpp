@@ -19,19 +19,42 @@
 
 namespace {
 
+// console.cpp の先読み返却バッファはプロセス全体で共有されるため、全テストケースの前後で必ず空にする。
+class StdinScope {
+ public:
+  explicit StdinScope(std::streambuf& buf) : old_(std::cin.rdbuf()) {
+    drain_returned();
+    std::cin.rdbuf(&buf);
+    std::cin.clear();
+  }
+  StdinScope(const StdinScope&) = delete;
+  StdinScope& operator=(const StdinScope&) = delete;
+  ~StdinScope() {
+    drain_returned();
+    std::cin.rdbuf(old_);
+    std::cin.clear();
+  }
+
+ private:
+  static void drain_returned() {
+    std::stringstream empty;
+    std::cin.rdbuf(empty.rdbuf());
+    std::cin.clear();
+    while (mosa::standard_input_get() != EOF) {
+    }
+    mosa::standard_input_clear();
+  }
+
+  std::streambuf* old_;
+};
+
 // input を標準入力に置き、新しいマシンで goal を一度だけ問う。
 bool holds(std::string_view input, std::string_view goal) {
   std::stringstream feed;
   feed << input;
-  auto* old = std::cin.rdbuf(feed.rdbuf());
-  bool ok = false;
-  {
-    auto machine = mosa::Machine::create();
-    ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
-  }
-  std::cin.rdbuf(old);
-  std::cin.clear();
-  return ok;
+  StdinScope scope(*feed.rdbuf());
+  auto machine = mosa::Machine::create();
+  return machine->query(std::string{goal}).kind == mosa::StopKind::Success;
 }
 
 void check(std::string_view input, std::string_view goal, std::string_view label) {
@@ -70,17 +93,13 @@ void check_ends() {
 std::string left_after(std::string_view input, std::string_view goal, bool& ok) {
   std::stringstream feed;
   feed << input;
-  auto* old = std::cin.rdbuf(feed.rdbuf());
+  StdinScope scope(*feed.rdbuf());
   std::string rest;
-  {
-    auto machine = mosa::Machine::create();
-    ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
-    for (int ch = mosa::standard_input_get(); ch != EOF; ch = mosa::standard_input_get()) {
-      rest.push_back(static_cast<char>(ch));
-    }
+  auto machine = mosa::Machine::create();
+  ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
+  for (int ch = mosa::standard_input_get(); ch != EOF; ch = mosa::standard_input_get()) {
+    rest.push_back(static_cast<char>(ch));
   }
-  std::cin.rdbuf(old);
-  std::cin.clear();
   return rest;
 }
 
@@ -137,17 +156,13 @@ class TerminalBuf : public std::streambuf {
 
 std::string after_end(std::vector<std::string> chunks, std::string_view goal, bool& ok) {
   TerminalBuf feed(std::move(chunks));
-  auto* old = std::cin.rdbuf(&feed);
+  StdinScope scope(feed);
   std::string rest;
-  {
-    auto machine = mosa::Machine::create();
-    ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
-    for (int ch = mosa::standard_input_get(); ch != EOF; ch = mosa::standard_input_get()) {
-      rest.push_back(static_cast<char>(ch));
-    }
+  auto machine = mosa::Machine::create();
+  ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
+  for (int ch = mosa::standard_input_get(); ch != EOF; ch = mosa::standard_input_get()) {
+    rest.push_back(static_cast<char>(ch));
   }
-  std::cin.rdbuf(old);
-  std::cin.clear();
   return rest;
 }
 
@@ -202,20 +217,10 @@ void check_mapped_ends() {
 std::size_t pulled(std::string_view input, std::string_view goal, bool& ok) {
   std::stringstream feed;
   feed << input;
-  auto* old = std::cin.rdbuf(feed.rdbuf());
-  std::size_t taken = 0;
-  {
-    auto machine = mosa::Machine::create();
-    ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
-    taken = static_cast<std::size_t>(feed.rdbuf()->pubseekoff(0, std::ios::cur, std::ios::in));
-    std::stringstream empty;
-    std::cin.rdbuf(empty.rdbuf());
-    while (mosa::standard_input_get() != EOF) {
-    }
-  }
-  std::cin.rdbuf(old);
-  std::cin.clear();
-  return taken;
+  StdinScope scope(*feed.rdbuf());
+  auto machine = mosa::Machine::create();
+  ok = machine->query(std::string{goal}).kind == mosa::StopKind::Success;
+  return static_cast<std::size_t>(feed.rdbuf()->pubseekoff(0, std::ios::cur, std::ios::in));
 }
 
 // term は終止符の後ろの字まで。その先の z. は取らない。
@@ -296,34 +301,7 @@ class LivePipeBuf : public std::streambuf {
   char current_ = 0;
 };
 
-// console.cpp の先読み返却バッファはプロセス全体で共有されるため、開始前・終了時の両方で必ず空にする。
-class LivePipeScope {
- public:
-  explicit LivePipeScope(LivePipeBuf& pipe) : old_(std::cin.rdbuf()) {
-    drain_returned();
-    std::cin.rdbuf(&pipe);
-    std::cin.clear();
-  }
-  LivePipeScope(const LivePipeScope&) = delete;
-  LivePipeScope& operator=(const LivePipeScope&) = delete;
-  ~LivePipeScope() {
-    drain_returned();
-    std::cin.rdbuf(old_);
-    std::cin.clear();
-  }
-
- private:
-  static void drain_returned() {
-    std::stringstream empty;
-    std::cin.rdbuf(empty.rdbuf());
-    std::cin.clear();
-    while (mosa::standard_input_get() != EOF) {
-    }
-    mosa::standard_input_clear();
-  }
-
-  std::streambuf* old_;
-};
+using LivePipeScope = StdinScope;
 
 void check_open_pipe_case(std::string_view first_chunk, std::string_view first_goal, std::string_view label) {
   LivePipeBuf pipe;
@@ -357,6 +335,52 @@ void check_open_pipe_invalid_utf8() {
   check_open_pipe_case("f(a, /* \x80 ' */ b).\n", rep_mid, "open pipe mid-term block comment quote (replace)");
 }
 
+void check_open_pipe_converted_invalid_utf8() {
+  const std::string_view space = "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), ";
+  const std::string_view dot = "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', '.'), ";
+  const std::string_view rep_a = "set_prolog_flag(invalid_utf8, replace), read(X), X == a.";
+  const std::string_view err_a = "read(X), X == a.";
+  const std::string_view err_bad = "catch(read(_), error(representation_error(character), _), true).";
+  // 未閉鎖パイプに a.\x80\n だけを送ったとき、char_conversion('\xFFFD\', ' ') 下でも永久ハングせず a が返ること。
+  {
+    LivePipeBuf pipe;
+    LivePipeScope scope(pipe);
+    auto machine = mosa::Machine::create();
+    pipe.push("a.\x80\n");
+    const bool first_ok = machine->query(std::string{space} + std::string{err_a}).kind == mosa::StopKind::Success;
+    mosa_test::check(first_ok && !pipe.blocked(), "open pipe a.\\x80\\n (error Option A) does not block");
+    pipe.push("b.\n");
+    const bool second_ok = machine->query(std::string{err_bad}).kind == mosa::StopKind::Success;
+    mosa_test::check(second_ok && !pipe.blocked(), "open pipe a.\\x80\\n second read faults once");
+  }
+  {
+    LivePipeBuf pipe;
+    LivePipeScope scope(pipe);
+    auto machine = mosa::Machine::create();
+    pipe.push("a.\x80");
+    const bool first_ok = machine->query(std::string{space} + std::string{rep_a}).kind == mosa::StopKind::Success;
+    mosa_test::check(first_ok && !pipe.blocked(), "open pipe a.\\x80 without newline (replace) does not block");
+    pipe.push("\nb.\n");
+    const bool second_ok = machine->query("read(Y), Y == b.").kind == mosa::StopKind::Success;
+    mosa_test::check(second_ok && !pipe.blocked(), "open pipe a.\\x80 then b (replace)");
+  }
+  check_open_pipe_case("a.\xE3\n", std::string{space} + std::string{rep_a}, "open pipe a.\\xE3\\n (replace)");
+  check_open_pipe_case("a.\xE3\x81\n", std::string{space} + std::string{rep_a}, "open pipe a.\\xE3\\x81\\n (replace)");
+  check_open_pipe_case("a\x80\n", std::string{dot} + std::string{rep_a}, "open pipe a\\x80\\n mapped to dot (replace)");
+  check_open_pipe_case("a\xE3\n", std::string{dot} + std::string{rep_a}, "open pipe a\\xE3\\n mapped to dot (replace)");
+  // 正常な 3 バイト UTF-8 が終止符の直後に来ても、先頭バイトを不正と誤認せず項全体を正しく読むこと。
+  check_open_pipe_case("a.\xE3\x81\x82.\n",
+                       std::string{space} + "set_prolog_flag(invalid_utf8, replace), "
+                                            "op(500, xfx, '.'), read(X), X == '.'(a, '\xE3\x81\x82').",
+                       "open pipe valid multibyte after dot is not split");
+}
+
+void check_holds_isolation() {
+  // 前の holds が標準入力の先読み返却バッファに非空白文字を残しても、次の holds へ漏れないこと（Low 2）。
+  check("a.%stale\n", "read(A), A == a.", "holds leaves percent in returned buffer");
+  check("b.\n", "read(B), B == b.", "next holds is not polluted by previous returned buffer");
+}
+
 void check_comment_invalid_utf8_and_watermark() {
   const std::string_view err = "catch(read(_), error(representation_error(character), _), true).";
   const std::string_view rep = "set_prolog_flag(invalid_utf8, replace), read(X), X == a.";
@@ -374,6 +398,11 @@ void check_comment_invalid_utf8_and_watermark() {
   const std::string_view conv_rep =
       "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
       "set_prolog_flag(invalid_utf8, replace), read(A), A == a.";
+  check_pulled("a.\x80", conv_rep, "converted invalid follower stops without pulling past it");
+  check_left("\x80 /*\na.\nb.\n",
+             "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', '%'), "
+             "set_prolog_flag(invalid_utf8, replace), read(A), A == a.",
+             "\nb.\n", "watermark returns raw bytes past multiline comment shrink");
   check_left("a.\x80\nb.\n", conv_rep, "\x80\nb.\n", "watermark returns raw bytes past shrunk splice");
   check_left("a.\x80\nb.\n",
              "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
@@ -446,6 +475,8 @@ int main() {
   check_scouted_ends();
   check_resumed_close();
   check_open_pipe_invalid_utf8();
+  check_open_pipe_converted_invalid_utf8();
+  check_holds_isolation();
   check_comment_invalid_utf8_and_watermark();
   check_unconsumed_lookahead_splice();
   return mosa_test::failures();

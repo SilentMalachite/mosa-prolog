@@ -416,6 +416,36 @@ void test_next_marks() {
   mosa_test::check(mark("a!\n", 0, false, &conv) == 3u && !mark("a!\n", 0), "a char converted to a dot marks");
 }
 
+void test_invalid_utf8_marks() {
+  const auto marks = [](std::string_view source, bool fullwidth, const mosa::CharConv* conv) {
+    return mosa::Lexer::may_end_before_last(source, conv, fullwidth);
+  };
+  const auto mark = [](std::string_view source, std::size_t from, bool fullwidth, const mosa::CharConv* conv) {
+    return mosa::Lexer::next_mark(source, from, conv, fullwidth);
+  };
+  mosa::CharConv space;
+  space.enabled = true;
+  space.map.emplace_back(U'\uFFFD', U' ');
+  mosa_test::check(marks("a.\x80", false, &space) && !marks("a.\x80", false, nullptr),
+                   "confirmed invalid utf-8 mapped to space marks an end");
+  mosa_test::check(!marks("a.\xE3", false, &space) && !marks("a.\xE3\x81", false, &space),
+                   "unfinished multibyte prefix does not mark an end");
+  mosa_test::check(marks("a.\xE3\n", false, &space) && marks("a.\xE3\x81\n", false, &space) &&
+                       marks("a.\xE0\x80", false, &space),
+                   "confirmed truncated utf-8 mapped to space marks an end");
+  mosa_test::check(mark("a.\x80%rest", 0, false, &space) == 3u && !mark("a.\xE3", 0, false, &space),
+                   "next_mark finds confirmed invalid follower");
+  mosa_test::check(mark("a.\xE3\nrest", 3, false, &space) == 4u && mark("a.\xE3\x81\nrest", 4, false, &space) == 5u,
+                   "next_mark finds truncated follower confirmed across chunk boundary");
+  mosa::CharConv dot;
+  dot.enabled = true;
+  dot.map.emplace_back(U'\uFFFD', U'.');
+  mosa_test::check(marks("a\x80\n", false, &dot) && marks("a\xE3\n", false, &dot) && !marks("a\xE3", false, &dot),
+                   "confirmed invalid utf-8 mapped to dot marks an end");
+  mosa_test::check(mark("a\x80\n", 0, false, &dot) == 3u && mark("a\xE3\n", 2, false, &dot) == 3u,
+                   "next_mark finds confirmed invalid dot");
+}
+
 // read の下見（標準入力とファイル、read_pred.cpp の pull_to_mark）。読み手が止まりうる所があれば真。なければ、終わりで切れた
 // 空白の始まりか、引用か注釈の中で最後に読み始めた字か escape へ from を進め、その引用か注釈を inside に置く。
 using Inside = mosa::Lexer::Inside;
@@ -533,6 +563,7 @@ int main() {
   test_graphic_full_stop();
   test_end_marks();
   test_next_marks();
+  test_invalid_utf8_marks();
   test_scout();
   test_invalid_utf8_in_comments();
   return mosa_test::failures();

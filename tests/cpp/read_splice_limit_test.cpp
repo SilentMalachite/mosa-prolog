@@ -44,6 +44,17 @@ bool write_straddle_file(const std::filesystem::path& path) {
   return static_cast<bool>(output) && text.find('.') == 65534;
 }
 
+// 終止符直後の不正 UTF-8 が char_conversion('\xFFFD\', ' ') で空白に写像されるとき、
+// 後ろに 20 MB のコメントが続いても最初の終止符で止まりヒープ上限を超えないこと（BUG-04 3次レビュー M1）。
+bool write_converted_bad_follower_file(const std::filesystem::path& path) {
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  std::string text = "a.\x80%";
+  text += std::string(std::size_t{20} << 20, 'y');
+  text += "\nb.\n";
+  output.write(text.data(), static_cast<std::streamsize>(text.size()));
+  return static_cast<bool>(output);
+}
+
 // パスは Prolog の引用の原子にして埋める。' と \ を含むパスでも読める（R-L23 と同じ形）。
 std::string prolog_path(const std::filesystem::path& path) {
   std::string out = "'";
@@ -94,6 +105,21 @@ int main() {
       read = false;
     }
     mosa_test::check(read, "a full stop before a split U+3000 ends the read");
+  }
+  {
+    const std::filesystem::path bad_follow = root / "bad-follow.txt";
+    mosa_test::check(write_converted_bad_follower_file(bad_follow), "write the converted bad follower file");
+    auto machine = mosa::Machine::create(k_limit);
+    const std::string goal =
+        "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+        "open(" + prolog_path(bad_follow) + ", read, S), read(S, T), close(S), T == a.";
+    bool read = false;
+    try {
+      read = machine->query(goal).kind == mosa::StopKind::Success;
+    } catch (const mosa::ResourceLimit&) {
+      read = false;
+    }
+    mosa_test::check(read, "a full stop before a converted invalid utf-8 stops before a 20 MB tail");
   }
   std::error_code error;
   std::filesystem::remove_all(root, error);

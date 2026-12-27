@@ -711,4 +711,20 @@ void check_repl_line_terms() {
   const auto spaced = run("       foo(.\n");
   mosa_test::check(!second.err.empty() && second.err == spaced.err,
                    "error position after a goal on a line, got [" + second.err + "] and [" + spaced.err + "]");
+  // BUG-04 3次レビュー L1: 複数行ブロックコメントや行継続クォート内の不正 UTF-8 でも、閉じるまで次行を待つ。
+  const auto bad_block = run("/* \x80 '\n*/\nY = ok.\n");
+  mosa_test::check(!bad_block.err.empty() && bad_block.out.find("Y = ok.") != std::string::npos,
+                   "multiline block comment with invalid utf-8 waits for close, got [" + bad_block.out + "][" +
+                       bad_block.err + "]");
+  mosa_test::check(bad_block.err.find("予期しないトークン") == std::string::npos,
+                   "multiline block comment close is not misparsed outside comment, got [" + bad_block.err + "]");
+  const auto bad_block_same = run("/* \x80 '\n*/ Y = ok.\nZ = done.\n");
+  mosa_test::check(!bad_block_same.err.empty() && bad_block_same.out.find("Z = done.") != std::string::npos &&
+                       bad_block_same.err.find("予期しないトークン") == std::string::npos,
+                   "multiline block comment with trailing goal recovers cleanly, got [" + bad_block_same.out + "][" +
+                       bad_block_same.err + "]");
+  const auto bad_quote = run("X = 'a\x80\\\nb'.\nY = ok.\n");
+  mosa_test::check(count_of(bad_quote.err, "\n") == 1 && bad_quote.out.find("Y = ok.") != std::string::npos,
+                   "multiline continued quote with invalid utf-8 reports once and recovers, got [" + bad_quote.out +
+                       "][" + bad_quote.err + "]");
 }

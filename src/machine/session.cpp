@@ -388,6 +388,7 @@ std::string prompt_text(const Machine& machine) {
 struct BufferRead {
   std::optional<ReadOutcome> outcome;
   std::size_t consumed = 0;
+  bool unclosed = false;
 };
 
 BufferRead read_buffer(Machine& machine, const std::string& buffer, Echo& echo) {
@@ -398,18 +399,20 @@ BufferRead read_buffer(Machine& machine, const std::string& buffer, Echo& echo) 
     BufferRead read;
     read.outcome = reader.next();
     read.consumed = reader.consumed();
+    read.unclosed = reader.unclosed_at_end();
     return read;
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
     recover_heap(machine);
     warn_resource(machine, echo);
-    return BufferRead{std::nullopt, buffer.size()};
+    return BufferRead{std::nullopt, buffer.size(), false};
   }
 }
 
 // 次の行を待つ失敗。閉じない /* と、行末の継続の \ で終わる引用も、項が閉じていないのと同じく続きの行で閉じうる
-// （レビュー L-19、6.4.2.1）。生の改行は引用の中で illegal_character なので、引用が閉じないのは継続の後か入力の終わり。
+// （レビュー L-19、6.4.2.1）。不正 UTF-8 を含む未閉鎖の注釈や引用も unclosed で次行を待ち、文脈を失わない。
 bool needs_more(const BufferRead& read) {
+  if (read.unclosed) return true;
   if (!read.outcome || !read.outcome->failure) return false;
   const SyntaxReason reason = read.outcome->failure->reason;
   return reason == SyntaxReason::IncompleteTerm || reason == SyntaxReason::UnterminatedComment ||

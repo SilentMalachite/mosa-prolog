@@ -41,6 +41,8 @@ class Lexer {
   [[nodiscard]] Scan next();
   // 終止符の位置はドットの直後。確認した空白は含めない。
   [[nodiscard]] std::size_t offset() const { return index_; }
+  // ブロック注釈または引用が閉じずに入力末尾へ達したか（REPL の複数行継続判定に使う）。
+  [[nodiscard]] bool unclosed_at_end() const { return cut_ == Inside::Block || cut_ == Inside::Quote; }
   // 張り付いた失敗を外す。位置が動いていなければ 1 字捨てる。
   // 捨てないと次の next が同じ失敗を返し、終止符まで届かない。
   bool release_failure();
@@ -81,6 +83,15 @@ class Lexer {
     bool valid = false;
   };
 
+  // may_end_before_last / next_mark 用の確定文字。確定済みの不正 UTF-8 も U+FFFD として扱う。
+  // confirmed_end はその文字の確定に使った最後のバイトの直後（マルチバイト先頭打切りなら次の 1 バイト先）。
+  struct MarkChar {
+    char32_t code = 0;
+    std::size_t bytes = 0;
+    std::size_t confirmed_end = 0;
+    bool valid = false;
+  };
+
   struct Place {
     std::size_t line = 1;
     std::size_t column = 1;
@@ -113,6 +124,8 @@ class Lexer {
   [[nodiscard]] SourceChar peek_char() const;
   [[nodiscard]] SourceChar peek_raw_at(std::size_t byte) const;
   [[nodiscard]] SourceChar peek_char_at(std::size_t byte) const;
+  [[nodiscard]] MarkChar peek_mark_at(std::size_t byte) const;
+  [[nodiscard]] bool ends_mark(MarkChar end, MarkChar follower) const;
   void advance(char32_t code, std::size_t bytes);
   void skip_bom();
   [[nodiscard]] std::optional<Scan> skip_ignorable();

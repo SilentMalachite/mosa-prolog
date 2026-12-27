@@ -79,6 +79,44 @@ Decoded decode_utf8(std::string_view source, std::size_t index) {
   return {};
 }
 
+// 末尾で切れた未完結の有効 UTF-8 プレフィックスは次バイト到着で正常文字になり得るため valid = false のまま待つ。
+// 既に不正が確定した並び（RFC 3629 表 3-7 の maximal subpart）は U+FFFD とし、確定に要した末尾位置を返す。
+struct ConfirmedInvalid {
+  std::size_t bytes = 0;
+  std::size_t confirmed_end = 0;
+  bool confirmed = false;
+};
+
+ConfirmedInvalid confirm_invalid_utf8(std::string_view source, std::size_t index) {
+  const auto lead = static_cast<unsigned char>(source[index]);
+  std::size_t need = 0;
+  unsigned char low = 0x80U;
+  unsigned char high = 0xBFU;
+  if (lead >= 0xC2U && lead <= 0xDFU) {
+    need = 2;
+  } else if (lead >= 0xE0U && lead <= 0xEFU) {
+    need = 3;
+    if (lead == 0xE0U) low = 0xA0U;
+    if (lead == 0xEDU) high = 0x9FU;
+  } else if (lead >= 0xF0U && lead <= 0xF4U) {
+    need = 4;
+    if (lead == 0xF0U) low = 0x90U;
+    if (lead == 0xF4U) high = 0x8FU;
+  } else {
+    return ConfirmedInvalid{1, index + 1, true};
+  }
+  std::size_t taken = 1;
+  while (taken < need && index + taken < source.size()) {
+    const auto unit = static_cast<unsigned char>(source[index + taken]);
+    if (unit < low || unit > high) break;
+    low = 0x80U;
+    high = 0xBFU;
+    ++taken;
+  }
+  if (index + taken >= source.size()) return {};
+  return ConfirmedInvalid{taken, index + taken + 1, true};
+}
+
 }  // namespace
 
 Lexer::Lexer(std::string_view source, const CharConv* conv) : source_(source), conv_(conv) {}
@@ -136,6 +174,28 @@ Lexer::SourceChar Lexer::peek_char_at(std::size_t byte) const {
   if (!fullwidth_) return ch;
   if (const std::optional<char32_t> half = halfwidth_punctuation(ch.code)) ch.code = *half;
   return ch;
+}
+
+Lexer::MarkChar Lexer::peek_mark_at(std::size_t byte) const {
+  if (byte >= source_.size()) return {};
+  MarkChar ch;
+  if (const Decoded decoded = decode_utf8(source_, byte); decoded.valid) {
+    ch = MarkChar{decoded.code, decoded.bytes, byte + decoded.bytes, true};
+  } else {
+    const ConfirmedInvalid bad = confirm_invalid_utf8(source_, byte);
+    if (!bad.confirmed) return {};
+    ch = MarkChar{U'\uFFFD', bad.bytes, bad.confirmed_end, true};
+  }
+  if (conv_ != nullptr && byte < conv_end_) ch.code = conv_->apply(ch.code);
+  if (fullwidth_) {
+    if (const std::optional<char32_t> half = halfwidth_punctuation(ch.code)) ch.code = *half;
+  }
+  return ch;
+}
+
+bool Lexer::ends_mark(MarkChar end, MarkChar follower) const {
+  const bool is_end = end.code == U'.' || (fullwidth_ && end.code == U'。');
+  return is_end && (classify(follower.code) == CharClass::Layout || follower.code == U'%');
 }
 
 void Lexer::advance(char32_t code, std::size_t bytes) {
@@ -282,18 +342,24 @@ bool Lexer::ends_clause(SourceChar ch) const {
   return fullwidth_ && ch.code == U'。' && end_follows(ch.bytes);
 }
 
-// 終止符の判定は ends_clause をそのまま使う。別に書くと、写像や全角の旗が変わったとき片方だけずれる。
+// 終止符と直後の文字の組は、最大 4+4 バイト（または 4+3+確定 1 バイト）で末尾に現れる。
+// char_conversion が U+FFFD を空白・%・終止符に写す場合も、確定済みの不正 UTF-8 で止まれるよう末尾 8 バイト内を見る。
 bool Lexer::may_end_before_last(std::string_view source, const CharConv* conv, bool fullwidth) {
-  const std::size_t last = scalar_start(source, source.size());
-  if (last == 0) return false;
+  if (source.size() < 2) return false;
   Lexer lexer(source, conv);
   lexer.fullwidth_ = fullwidth;
-  lexer.index_ = scalar_start(source, last);
-  const SourceChar end = lexer.peek_char();
-  const SourceChar follower = lexer.peek_char_at(last);
-  // ends_clause は終止符が入力の最後でも真を返す。後ろの字が揃って初めて終止符と決まるので、その字の長さも確かめる。
-  return end.valid && follower.valid && lexer.index_ + end.bytes == last && last + follower.bytes == source.size() &&
-         lexer.ends_clause(end);
+  std::size_t at = source.size() > 8 ? scalar_start(source, source.size() - 8) : 0;
+  while (at < source.size()) {
+    const MarkChar end = lexer.peek_mark_at(at);
+    if (!end.valid) break;
+    const std::size_t next = at + end.bytes;
+    if (next < source.size()) {
+      const MarkChar follower = lexer.peek_mark_at(next);
+      if (follower.valid && follower.confirmed_end == source.size() && lexer.ends_mark(end, follower)) return true;
+    }
+    at = next;
+  }
+  return false;
 }
 
 // ファイルの塊は終止符の後ろの字の所で切れるとは限らないので、足した所の 2 字前から各字を終止符として試す。
@@ -307,12 +373,14 @@ std::optional<std::size_t> Lexer::next_mark(std::string_view source, std::size_t
   std::size_t at = scalar_start(source, std::min(from, source.size()));
   if (at > 0) at = scalar_start(source, at);
   while (at < source.size()) {
-    lexer.index_ = at;
-    const SourceChar end = lexer.peek_char();
-    const std::size_t next = at + std::max<std::size_t>(end.bytes, 1);
-    if (end.valid && next < source.size()) {
-      const SourceChar follower = lexer.peek_char_at(next);
-      if (follower.valid && next + follower.bytes > from && lexer.ends_clause(end)) return next + follower.bytes;
+    const MarkChar end = lexer.peek_mark_at(at);
+    if (!end.valid) break;
+    const std::size_t next = at + end.bytes;
+    if (next < source.size()) {
+      const MarkChar follower = lexer.peek_mark_at(next);
+      if (follower.valid && follower.confirmed_end > from && lexer.ends_mark(end, follower)) {
+        return follower.confirmed_end;
+      }
     }
     at = next;
   }

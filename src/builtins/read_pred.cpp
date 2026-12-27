@@ -235,11 +235,10 @@ struct Splice {
 // 次に置き換える壊れた並びの、読む字の中の位置。字句の誤りはその位置。構文の誤りは、読み飛ばした所の中の最初の
 // 壊れた並び。読み飛ばしは注釈の中の壊れた並びを注釈の終わりと取り、注釈の中の終止符で止まって、次の read が
 // 注釈の中を項として読んだ（L6 の Codex レビュー）。置き換えて読み直せば、注釈を最後まで飛ばす。
-std::optional<std::size_t> next_fault(const Stream& stream, const Intake& intake) {
-  const SyntaxFailure& failure = *intake.outcome.failure;
+std::optional<std::size_t> next_fault(const Stream& stream, const SyntaxFailure& failure, std::size_t consumed) {
   if (failure.reason == SyntaxReason::InvalidUtf8) return failure.byte;
   const std::string_view slice = rest(stream);
-  const std::size_t limit = std::min(intake.consumed, slice.size());
+  const std::size_t limit = std::min(consumed, slice.size());
   std::size_t index = 0;
   while (index < limit) {
     char32_t code = 0;
@@ -248,6 +247,19 @@ std::optional<std::size_t> next_fault(const Stream& stream, const Intake& intake
     index += width;
   }
   return std::nullopt;
+}
+
+// 末尾で切れた有効な UTF-8 プレフィックスか。後続バイトの到着で正常文字になり得るため、まだ U+FFFD に確定しない。
+bool pending_utf8_prefix(std::string_view bytes, std::size_t index) {
+  if (index >= bytes.size()) return false;
+  const auto lead = static_cast<unsigned char>(bytes[index]);
+  const std::size_t need = lead >= 0xC2U && lead <= 0xDFU   ? 2
+                           : lead >= 0xE0U && lead <= 0xEFU ? 3
+                           : lead >= 0xF0U && lead <= 0xF4U ? 4
+                                                            : 0;
+  if (need == 0) return false;
+  const std::size_t taken = ill_formed_width(bytes, index);
+  return taken < need && index + taken == bytes.size();
 }
 
 // 壊れた並びの最大の部分を U+FFFD の UTF-8 1 つにし、その位置から読み直す（get_char と同じ幅、レビュー L6）。
@@ -302,19 +314,21 @@ bool spliced_before(const std::vector<Splice>& splices, std::size_t end) {
   return false;
 }
 
-// 終止符確認の先読み 1 文字（と同じ行末の空白・改行まで）だけを REPL 応答前で捨てる対象にする。
-// 再読み込みで余分に引いた後続行まで先読み扱いにすると、REPL の ; 応答や次の問い合わせが捨てられる。
+// 終止符確認の先読み 1 文字（と同じ行末の空白・改行 1 行分まで）だけを REPL 応答前で捨てる対象にする。
+// 再読み込みで余分に引いた後続行や 2 行目の空行（CR の次の CRLF 等）まで先読み扱いにしない。
 std::size_t lookahead_span(std::string_view tail) {
   if (tail.empty()) return 0;
   char32_t code = 0;
   std::size_t first = 0;
   if (!decode_scalar(tail, 0, code, first)) first = ill_formed_width(tail, 0);
   if (tail[0] == '\n') return first;
-  if (tail[0] == '\r' && first < tail.size() && tail[first] == '\n') return first + 1;
+  if (tail[0] == '\r') return first < tail.size() && tail[first] == '\n' ? first + 1 : first;
   std::size_t pos = first;
-  while (pos < tail.size() && (tail[pos] == ' ' || tail[pos] == '\t' || tail[pos] == '\r')) ++pos;
+  while (pos < tail.size() && (tail[pos] == ' ' || tail[pos] == '\t')) ++pos;
   if (pos < tail.size() && tail[pos] == '\n') return pos + 1;
-  if (pos > first && pos == tail.size() && tail[pos - 1] == '\r') return pos;
+  if (pos < tail.size() && tail[pos] == '\r') {
+    return pos + 1 < tail.size() && tail[pos + 1] == '\n' ? pos + 2 : pos + 1;
+  }
   return first;
 }
 
@@ -520,6 +534,14 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool end
     if (consumed < slice.size()) {
       return Intake{std::move(outcome), consumed, false, ended};
     }
+    // 確定済みの不正 UTF-8 が既に入っているなら、追加読み取りでブロックする前に deliver へ戻して U+FFFD 置換を試し、
+    // char_conversion('\xFFFD\', ...) で終止符・確認文字が成立している場合にその場で終えられるようにする。
+    if (!ended && outcome.failure) {
+      const std::optional<std::size_t> fault = next_fault(stream, *outcome.failure, consumed);
+      if (fault && !pending_utf8_prefix(slice, *fault)) {
+        return Intake{std::move(outcome), consumed, false, ended};
+      }
+    }
     // 終わりに当たった後は読み直した結果を返す。もう一度読むと、端末の Ctrl-D 1 回で 2 回終わりを見る。
     bool io_error = false;
     if (ended || !pull_to_mark(machine, stream, ended, io_error, scout)) {
@@ -542,7 +564,7 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
   SpliceGuard guard(stream);
   std::vector<Splice>& splices = guard.splices();
   while (!intake.io_error && intake.outcome.failure) {
-    const std::optional<std::size_t> fault = next_fault(stream, intake);
+    const std::optional<std::size_t> fault = next_fault(stream, *intake.outcome.failure, intake.consumed);
     if (!fault || !splice_fffd(stream, *fault, splices)) break;
     if (machine.heap.size() >= heap_mark) machine.heap.truncate(heap_mark);
     intake = intake_term(machine, stream, goal.module, intake.ended);

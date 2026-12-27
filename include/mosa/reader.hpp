@@ -50,6 +50,7 @@ class Reader {
   // 単一の問い合わせでは空入力と、終止符の後の別の項を許さない。
   [[nodiscard]] ReadOutcome single();
   [[nodiscard]] std::size_t consumed() const { return lexer_.offset(); }
+  [[nodiscard]] bool unclosed_at_end() const { return lexer_.unclosed_at_end(); }
   void set_quotes(DoubleQuotes quotes) { quotes_ = quotes; }
   void set_fullwidth(bool on) { lexer_.set_fullwidth(on); }
   void set_skip_bom(bool on) { lexer_.set_skip_bom(on); }
