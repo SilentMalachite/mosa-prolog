@@ -56,7 +56,8 @@ IrTag collected_tag(const Impl& machine, const IrTerm& goal, bool data) {
 // 何を呼ぶか読み込みの時点では決まらないので見ない。M:G は M で引く。\+ の中は翻訳器（emit_walk.cpp）が
 // 生成コードに展開するので、同じようにゴールの形として読む。手で積むスタックで辿り、\+ の中も写さずにその場で読む
 // （前は 1 段ごとに C++ の呼び出しと goal_view の写しを重ね、深い本体で落ちた。ADR 0011 の改訂 5）。
-void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_module, std::vector<PredKey>& out) {
+void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_module, std::uint32_t dot,
+                   std::vector<PredKey>& out) {
   std::deque<IrTerm> views;  // Call の中をゴールの形に直した物
   std::vector<Collected> pending{Collected{&root, root_module, false}};
   while (!pending.empty()) {
@@ -92,6 +93,8 @@ void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_m
         push(views.back(), item.module, false);
         continue;
       case IrTag::Atom: out.push_back(PredKey{item.module, goal.atom, 0}); continue;
+      // リストのゴールは '.'/2 として呼ばれる（launch_list）。未定義警告でも Atom / Fun と揃える。
+      case IrTag::List: out.push_back(PredKey{item.module, dot, 2}); continue;
       case IrTag::Fun:
         // M:G の G は項のまま（データの形）で残るので、, ; -> などを構文として読む。前はデータの ','/2 を 1 つの呼び出しと
         // 見て中を辿らず、M:(undef, true) を知らせなかった（レビュー M-46）。ゴールの形の G は data でも変わらない。
@@ -99,7 +102,8 @@ void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_m
           push(goal.args[1], goal.args[0].atom, true);
           continue;
         }
-        if (is_name(machine, goal, "\\+", 1) && (goal.args[0].tag == IrTag::Atom || goal.args[0].tag == IrTag::Fun)) {
+        if (is_name(machine, goal, "\\+", 1) &&
+            (goal.args[0].tag == IrTag::Atom || goal.args[0].tag == IrTag::Fun || goal.args[0].tag == IrTag::List)) {
           push(goal.args[0], item.module, true);
           continue;
         }
@@ -182,12 +186,13 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
 
 std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log, const DisplayNames& names) {
   std::vector<std::string> lines;
+  const std::uint32_t dot = machine.atoms.intern(".");
   for (const TranslationLog::Site& site : log.sites) {
     if (log.files[site.file].library) continue;
     const Predicate* predicate = find_pred(machine, site.pred);
     if (predicate == nullptr || site.clause >= predicate->clauses.size()) continue;
     std::vector<PredKey> goals;
-    collect_goals(machine, *predicate->clauses[site.clause].body, site.pred.module, goals);
+    collect_goals(machine, *predicate->clauses[site.clause].body, site.pred.module, dot, goals);
     std::vector<std::string> seen;
     for (const PredKey& goal : goals) {
       if (defined(machine, goal)) continue;

@@ -57,7 +57,7 @@ ISO/IEC 13211-1（および 13211-2/3）に対する現行の解釈決定と意�
   - `float_overflow`・`float_zero_div`・`float_undefined` は `error` のみ受理します。
   - `char_conversion` の既定は `off`、`debug` は既定 `off` で `debug/0`・`nodebug/0` と連動、`message_language` は `ja` または `en`（`LANG` または OS ロケールから決定）です。
 
-## 5. 組込述語（第 8.2〜8.10・8.16〜8.17 節）
+## 5. 組込述語（第 8.2〜8.10・8.15〜8.17 節）
 
 - **8.2.2 `unify_with_occurs_check/2`**: 単一化後に今回束縛した変数を検査し、既存の循環項への束縛であっても循環していれば束縛を戻して失敗します。
 - **8.2.4 `subsumes_term/2`**: 既存の循環項を含む入力には通常の単一化を用います。
@@ -67,6 +67,7 @@ ISO/IEC 13211-1（および 13211-2/3）に対する現行の解釈決定と意�
 - **8.8 `clause/2`・`current_predicate/1`**: 静的・動的を問わず全ユーザー述語を `clause/2` で参照できます（事実の本体は `true`、`false/0` は `fail` に畳み込み）。組込述語は `permission_error(access, private_procedure, PI)`。`current_predicate/1` はユーザー述語のみを定義順で列挙します。
 - **8.9.1 変数本体の `asserta/1`・`assertz/1`**: 7.6.2 に従い変数本体 `X` を `call(X)` として格納します。
 - **8.10 `findall/4`（非 ISO）**: 差分リスト版。収集前に `Tail` がリストまたは部分リストかを検査します（不正時は `type_error(list, Tail)`）。
+- **8.15.4 `call/2..8`（Cor.2、持ち主の決定 B）**: ヒープに展開後ゴールを組む前に `max_arity`（1024）を検査し、超過時は `representation_error(max_arity)` を送出します。モジュール修飾付きの `M:G` では、実行時の `(:)/2` が `M` を検証するより先に、`call/N` が `M:` の層を外した内側の対象の具体化・呼び出し可能性・`max_arity` を検査します。
 - **8.16 `atom_number/2`（非 ISO）**: 双方向変換。解析前に両引数の型を検査し、アトム→数値は `number_chars/2` と共通パーサ（`syntax_error(Key)`）、数値→アトムはクォートなし `write_term` を用います。
 - **8.17.4 `halt/1`**: 32 ビット符号付き `int` の範囲外は `representation_error(max_integer)` / `representation_error(min_integer)` を送出します。
 

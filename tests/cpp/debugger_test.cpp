@@ -560,8 +560,41 @@ void check_dot_goal_ports() {
   }
 }
 
-// 無修飾（layers.empty()）の call('.', a, []) / call('.'(a), []) でもヒープに Tag::Str '.'/2 が現れないことを確かめる。
-void check_call_dot_unqualified_heap_case(std::string_view query, std::string_view label) {
+// BUG-05 2次レビュー修正: 定義済みの多解 '.'/2（非ライブラリモジュール）で Exit/Redo/Fail もリスト表記になり、
+// builtin_qualify と step の双方を通っても箱が二重に開かないことを確かめる。
+void check_defined_dot_goal_ports() {
+  const auto run = [](const std::string& goal) {
+    auto machine = make_machine();
+    mosa_test::check(machine->load_program(":- module(m_dot, ['.'/2]).\n'.'(a, [1]).\n'.'(b, [1]).\n").ok,
+                     "load m_dot:'.'/2");
+    Console console;
+    give_console(*machine, console);
+    const std::string answers = joined(all_answers(*machine, goal));
+    return Traced{console.text, answers};
+  };
+  for (const std::string_view goal :
+       {"trace, m_dot:[X, 1]", "trace, call(m_dot:'.', X, [1])", "trace, call(m_dot:'.'(X), [1])"}) {
+    const Traced traced = run(std::string{goal});
+    mosa_test::check(traced.answers == "[X = a ;][X = b .]", std::string{goal} + ": answers, " + traced.answers);
+    mosa_test::check(occurrences(traced.ports, " Call: ") == 1 &&
+                         traced.ports.find(" Call: (1) [_G1,1] ? ") != std::string::npos &&
+                         traced.ports.find(" Exit: (1) [a,1] ? ") != std::string::npos &&
+                         traced.ports.find(" Redo: (1) [_G1,1] ? ") != std::string::npos &&
+                         traced.ports.find(" Exit: (1) [b,1] ? ") != std::string::npos &&
+                         traced.ports.find("'.'(") == std::string::npos,
+                     std::string{goal} + ": single box with list notation across Exit/Redo, [" + traced.ports + "]");
+  }
+  const Traced failed = run("trace, m_dot:[c, 1]");
+  mosa_test::check(failed.answers == "[false]" && occurrences(failed.ports, " Call: ") == 1 &&
+                       failed.ports.find(" Call: (1) [c,1] ? ") != std::string::npos &&
+                       failed.ports.find(" Fail: (1) [c,1] ? ") != std::string::npos &&
+                       failed.ports.find("'.'(") == std::string::npos,
+                   "defined dot/2 fail port uses list notation in single box, [" + failed.ports + "]");
+}
+
+// 無修飾（layers.empty()）の call('.', a, []) / call('.'(a), []) でもヒープに Tag::Str '.'/2 が現れず、
+// call('.'(a), b) ではゴール枠とは別に 2 語コンスセル [a|b] がヒープに確保されることを確かめる。
+void check_call_dot_unqualified_heap_case(std::string_view query, std::string_view label, bool expect_ab_cons = false) {
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
   impl.gc_stress = 0;
@@ -573,11 +606,22 @@ void check_call_dot_unqualified_heap_case(std::string_view query, std::string_vi
                    std::string{label} + ": raises existence_error for '.'/2, got [" + text + "]");
   const std::uint32_t dot_id = impl.atoms.intern(".");
   const std::uint64_t bad_dot_hdr = mosa::pack_functor(dot_id, 2);
+  const std::uint64_t a_raw = impl.heap.atom(impl.atoms.intern("a")).raw();
+  const std::uint64_t b_raw = impl.heap.atom(impl.atoms.intern("b")).raw();
+  const std::uint64_t dot_goal_word = mosa::pack_goal_word(2, impl.user_module);
   bool found_bad_dot = false;
+  bool found_cons = false;
   for (std::size_t i = 0; i < impl.heap.size(); ++i) {
     if (impl.heap.word_at(i) == bad_dot_hdr) found_bad_dot = true;
+    if (expect_ab_cons && i + 1 < impl.heap.size() && impl.heap.word_at(i) == a_raw &&
+        impl.heap.word_at(i + 1) == b_raw) {
+      const bool in_goal_frame =
+          i >= 4 && impl.heap.word_at(i - 4) == dot_id && impl.heap.word_at(i - 3) == dot_goal_word;
+      if (!in_goal_frame) found_cons = true;
+    }
   }
   mosa_test::check(!found_bad_dot, std::string{label} + ": no Tag::Str '.'/2 on heap");
+  if (expect_ab_cons) mosa_test::check(found_cons, std::string{label} + ": with_args allocates 2-word cons [a|b]");
 }
 
 // debug_port を介さず control.cpp (with_args) 単体がヒープ上へ Tag::Lis を作ることを直接確かめる。
@@ -624,6 +668,7 @@ void check_call_dot_and_wide_heap_invariants() {
   check_call_dot_heap_case("call(no_such_mod:'.'(a), []).", "call/2 dot unary");
   check_call_dot_unqualified_heap_case("call('.', a, []).", "call/3 unqualified dot atom");
   check_call_dot_unqualified_heap_case("call('.'(a), []).", "call/2 unqualified dot unary");
+  check_call_dot_unqualified_heap_case("call('.'(a), b).", "call/2 unqualified dot cons", true);
   // C++ 側から kMaxFunctorArity (2047) 引数の項を渡しても、Heap::structure の ResourceLimit で catch/3 を貫通しない。
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
@@ -669,6 +714,7 @@ int main() {
   check_library_qualified();
   check_library_qualified_redo();
   check_dot_goal_ports();
+  check_defined_dot_goal_ports();
   check_call_dot_and_wide_heap_invariants();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

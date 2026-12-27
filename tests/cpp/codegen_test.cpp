@@ -611,6 +611,17 @@ void self_tail_loop_emitted() {
         "trace=true disables self-tail loop");
 }
 
+// BUG-05 2次レビュー修正: M:[...] や \+ [...] のリストゴール（IrTag::List）も、Atom / Fun と同じく
+// qualified_goal / negated_goal で展開され、実行時の :/2・\+/1 フォールバックや一時リスト確保を出さない。
+void dot_list_qualified_and_negated_translated() {
+  const EmitResult result = emit_user("q(X) :- user:[X, 1].\nn(X) :- \\+ [X, 1].\n");
+  check(result.translated == 2 && result.interpreted == 0, "dot list qualified/negated translated");
+  check(has(result.source, "std::string_view{\".\", 1}, 2}"), "dot/2 callee emitted directly");
+  check(!has(result.source, "std::string_view{\":\", 1}, 2}"), "user:[X,1] is inlined without :/2 fallback");
+  check(!has(result.source, "std::string_view{\"\\\\+\", 2}, 1}"), "\\+ [X,1] is inlined without \\+/1 fallback");
+  check(has(result.source, "rt::push_negation("), "\\+ [X,1] uses inline push_negation");
+}
+
 }  // namespace
 
 int main() {
@@ -648,5 +659,6 @@ int main() {
   cut_cleanup_yield_inlined();
   unreachable_cont_frames_skipped();
   self_tail_loop_emitted();
+  dot_list_qualified_and_negated_translated();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

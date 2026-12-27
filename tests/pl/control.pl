@@ -610,12 +610,16 @@ test(call_max_arity_ok_8,
      (functor(G, bug05_undef, 1017), catch(call(G, 1, 2, 3, 4, 5, 6, 7), error(F, _), true)),
      solutions([F = existence_error(procedure, bug05_undef/1024)])).
 test(call_max_arity_run_2,
-     (functor(H, bug05_p1024, 1024), arg(1024, H, ok), retractall(H), assertz(H),
-      functor(G, bug05_p1024, 1023), call(G, X), retractall(H)),
+     (functor(H, bug05_p1024, 1024), arg(1024, H, ok), functor(Clean, bug05_p1024, 1024),
+      setup_call_cleanup((retractall(Clean), assertz(H)),
+                         (functor(G, bug05_p1024, 1023), call(G, X)),
+                         retractall(Clean))),
      solutions([X = ok])).
 test(call_max_arity_run_8,
-     (functor(H, bug05_p1024, 1024), arg(1018, H, 1), arg(1024, H, R), retractall(H), assertz((H :- R = hit)),
-      functor(G, bug05_p1024, 1017), call(G, 1, 2, 3, 4, 5, 6, X), retractall(H)),
+     (functor(H, bug05_p1024, 1024), arg(1018, H, 1), arg(1024, H, R), functor(Clean, bug05_p1024, 1024),
+      setup_call_cleanup((retractall(Clean), assertz((H :- R = hit))),
+                         (functor(G, bug05_p1024, 1017), call(G, 1, 2, 3, 4, 5, 6, X)),
+                         retractall(Clean))),
      solutions([X = hit])).
 test(call_max_arity_over_2, (functor(G, p, 1024), call(G, a)), error(representation_error(max_arity))).
 test(call_max_arity_over_3, (functor(G, p, 1023), call(G, 1, 2)), error(representation_error(max_arity))).
@@ -640,6 +644,12 @@ test(call_max_arity_unknown_fail,
      error(representation_error(max_arity))).
 test(call_err_order_qual_var, call(user:_, a), error(instantiation_error)).
 test(call_err_order_qual_type, call(user:1, a), error(type_error(callable, user:1))).
+% M: 層の検証は実行時の (:)/2 に委ねるため、max_arity 超過は未束縛・非アトム・未知モジュールより先に call/N が出す。
+test(call_max_arity_qual_var, (functor(G, p, 1024), call(_:G, a)), error(representation_error(max_arity))).
+test(call_max_arity_qual_type, (functor(G, p, 1024), call(1:G, a)), error(representation_error(max_arity))).
+test(call_max_arity_qual_nomod, (functor(G, p, 1024), call(no_such_mod:G, a)), error(representation_error(max_arity))).
+test(call_max_arity_ok_qual_var, (functor(G, p, 1023), call(_:G, a)), error(instantiation_error)).
+test(call_max_arity_ok_qual_type, (functor(G, p, 1023), call(1:G, a)), error(type_error(atom, 1))).
 test(call_conj_with_1024_child,
      (functor(G, p, 1024), catch(call((true, G), a), error(F, _), true)),
      solutions([F = existence_error(procedure, (',')/3)])).

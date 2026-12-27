@@ -115,7 +115,8 @@ bool goal_var_below(const Impl& machine, const IrTerm& root) {
 const IrTerm* owned_goal(ClauseCtx& ctx, const IrTerm& data) {
   if (const auto found = ctx.owned_of.find(&data); found != ctx.owned_of.end()) return found->second;
   const IrTerm* made = nullptr;
-  if ((data.tag == IrTag::Atom || data.tag == IrTag::Fun) && !goal_var_below(ctx.machine, data)) {
+  if ((data.tag == IrTag::Atom || data.tag == IrTag::Fun || data.tag == IrTag::List) &&
+      !goal_var_below(ctx.machine, data)) {
     IrTerm goal = goal_view(ctx.machine, data);
     if (translatable_body(ctx.machine, goal)) {
       ctx.owned.push_back(std::move(goal));

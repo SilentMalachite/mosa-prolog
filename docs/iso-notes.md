@@ -55,7 +55,7 @@ Current interpretation decisions and intentional extensions relative to ISO/IEC 
   - `float_overflow`, `float_zero_div`, and `float_undefined` accept `error` only.
   - `char_conversion` defaults to `off`; `debug` defaults to `off` and mirrors `debug/0`/`nodebug/0`; `message_language` is `ja` or `en` (from `LANG` / OS locale).
 
-## 5. Built-in predicates (Ch. 8.2–8.10, 8.16–8.17)
+## 5. Built-in predicates (Ch. 8.2–8.10, 8.15–8.17)
 
 - **8.2.2 `unify_with_occurs_check/2`**: Unifies and fails (undoing bindings) if any variable bound during the call becomes cyclic, including binding to an existing cyclic term.
 - **8.2.4 `subsumes_term/2`**: Uses standard unification for inputs already containing cyclic terms.
@@ -65,6 +65,7 @@ Current interpretation decisions and intentional extensions relative to ISO/IEC 
 - **8.8 `clause/2` & `current_predicate/1`**: All user predicates (static and dynamic) are readable via `clause/2` (facts have body `true`; `false/0` folds to `fail`); built-ins raise `permission_error(access, private_procedure, PI)`. `current_predicate/1` enumerates user predicates only in definition order.
 - **8.9.1 `asserta/1` / `assertz/1` variable bodies**: A variable body `X` is stored as `call(X)` (7.6.2).
 - **8.10 `findall/4` (non-ISO)**: Difference-list form; checks that `Tail` is a list or partial list (`type_error(list, Tail)`) before collecting.
+- **8.15.4 `call/2..8` (Cor.2, owner decision B)**: Checks `max_arity` (1024) before constructing the expanded goal on the heap and raises `representation_error(max_arity)` on overflow. For module-qualified closures `M:G`, `call/N` strips `M:` layers to validate the inner target's instantiation, callability, and `max_arity` before `(:)/2` validates `M`.
 - **8.16 `atom_number/2` (non-ISO)**: Bidirectional conversion; validates both argument types before parsing, uses `number_chars/2`'s parser (`syntax_error(Key)`), and formats numbers with unquoted `write_term`.
 - **8.17.4 `halt/1`**: Integers outside 32-bit signed `int` range raise `representation_error(max_integer)` / `representation_error(min_integer)`.
 

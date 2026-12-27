@@ -487,6 +487,31 @@ void cmake_bracket_paths() {
   }
 }
 
+// BUG-05 2次レビュー修正: '.'/2 ゴール（IrTag::List）も '.'/1 や '.'/3 と同じく未定義呼び出し警告の対象になり、
+// 定義済みの '.'/2 には誤警告が出ないことを確かめる。
+void check_dot_list_warnings() {
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_dot";
+  std::filesystem::create_directories(dir);
+  const auto undef_path = dir / "dot_warn.pl";
+  write_file(undef_path, "a :- '.'(x).\nb :- [x].\nc :- user:[x].\nd :- \\+ [x].\ne :- '.'(x, y, z).\n");
+  const auto undef = mosa::codegen::translate_program(mosa::utf8_from_path(undef_path), {});
+  check(undef.ok && undef.diagnostic.empty(), "dot_warn.pl translates: " + undef.diagnostic);
+  check(has(undef.warnings, "dot_warn.pl:1:") && has(undef.warnings, ":- dynamic('.'/1)."),
+        "dot/1 warns: " + undef.warnings);
+  check(has(undef.warnings, "dot_warn.pl:2:") && has(undef.warnings, ":- dynamic('.'/2)."),
+        "bare [x] (dot/2) warns: " + undef.warnings);
+  check(has(undef.warnings, "dot_warn.pl:3:") && has(undef.warnings, "./2"),
+        "qualified user:[x] (dot/2) warns: " + undef.warnings);
+  check(has(undef.warnings, "dot_warn.pl:4:") && has(undef.warnings, "./2"),
+        "negated \\+ [x] (dot/2) warns: " + undef.warnings);
+  check(has(undef.warnings, "dot_warn.pl:5:") && has(undef.warnings, ":- dynamic('.'/3)."),
+        "dot/3 warns: " + undef.warnings);
+  const auto def_path = dir / "dot_defined.pl";
+  write_file(def_path, "'.'(a, []).\nq :- [a], user:[a], \\+ [a].\n");
+  const auto defined = mosa::codegen::translate_program(mosa::utf8_from_path(def_path), {});
+  check(defined.ok && defined.warnings.empty(), "defined dot/2 emits no warnings: " + defined.warnings);
+}
+
 int main() {
   project_modules();
   project_opaque();
@@ -503,5 +528,6 @@ int main() {
   check_goal_library_failure();
   nmake_paths();
   cmake_bracket_paths();
+  check_dot_list_warnings();
   return mosa_test::failures() == 0 ? 0 : 1;
 }
