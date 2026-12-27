@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 3 Task 7 (BUG-04): comment invalid UTF-8 recovery and post-restore give_back.
+- **Last done:** Wave 3 Task 7 (BUG-04) R1 Low/Nit fixes: stricter pipe match, mid-term/Ctrl-D tests.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 299/299 CTest (9 deep-stack outside sandbox; diff 7,493/7,493 = 100.0%).
 - **Sanitizers:** Debug ASan/UBSan lexer, reader, stdin_read, stream, pipe, prolog_tests, smoke pass.

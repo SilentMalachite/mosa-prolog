@@ -7,6 +7,8 @@
 #include "mosa/console.hpp"
 #include "mosa/machine.hpp"
 
+#include <cstddef>
+#include <cstdio>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -329,12 +331,17 @@ void check_open_pipe_case(std::string_view first_chunk, std::string_view first_g
 void check_open_pipe_invalid_utf8() {
   const std::string_view err = "catch(read(_), error(representation_error(character), _), true).";
   const std::string_view rep = "set_prolog_flag(invalid_utf8, replace), read(X), X == a.";
+  const std::string_view rep_mid = "set_prolog_flag(invalid_utf8, replace), read(X), X == f(a, b).";
   check_open_pipe_case("% \x80 /*\na.\n", err, "open pipe line comment /* (error)");
   check_open_pipe_case("% \x80 '\na.\n", err, "open pipe line comment quote (error)");
   check_open_pipe_case("/* \x80 ' */ a.\n", err, "open pipe block comment quote (error)");
+  check_open_pipe_case("f(a, % \x80 /*\n b).\n", err, "open pipe mid-term line comment /* (error)");
+  check_open_pipe_case("f(a, /* \x80 ' */ b).\n", err, "open pipe mid-term block comment quote (error)");
   check_open_pipe_case("% \x80 /*\na.\n", rep, "open pipe line comment /* (replace)");
   check_open_pipe_case("% \x80 '\na.\n", rep, "open pipe line comment quote (replace)");
   check_open_pipe_case("/* \x80 ' */ a.\n", rep, "open pipe block comment quote (replace)");
+  check_open_pipe_case("f(a, % \x80 /*\n b).\n", rep_mid, "open pipe mid-term line comment /* (replace)");
+  check_open_pipe_case("f(a, /* \x80 ' */ b).\n", rep_mid, "open pipe mid-term block comment quote (replace)");
 }
 
 void check_comment_invalid_utf8_and_watermark() {
@@ -366,9 +373,15 @@ void check_comment_invalid_utf8_and_watermark() {
              "peek_char(P), P == '%', set_prolog_flag(invalid_utf8, replace), read(A), A == a.", "\nz",
              "peek_char floor kept across splice");
   bool ok = false;
-  const std::string rest =
+  std::string rest =
       after_end({"% \x80\nfoo.", "", "bar\n"}, "set_prolog_flag(invalid_utf8, replace), read(X), X == foo.", ok);
   mosa_test::check(ok && rest == "bar\n", "ctrl-d after invalid utf8 comment keeps next chunk [" + rest + "]");
+  rest = after_end({"% \x80\nfoo.", "", "bar\n"}, err, ok);
+  mosa_test::check(ok && rest == "bar\n", "ctrl-d after invalid utf8 comment (error) keeps next chunk [" + rest + "]");
+  rest = after_end({"% \x80", "", "z"}, err, ok);
+  mosa_test::check(ok && rest.empty(), "ctrl-d on comment-only invalid utf8 (error) keeps eof [" + rest + "]");
+  rest = after_end({"% \x80", "", "z"}, "set_prolog_flag(invalid_utf8, replace), read(E), E == end_of_file.", ok);
+  mosa_test::check(ok && rest.empty(), "ctrl-d on comment-only invalid utf8 (replace) keeps eof [" + rest + "]");
 }
 
 }  // namespace
