@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -47,9 +48,9 @@ bool overwritten_before_clear(std::span<const OpDef> ops, std::size_t index) {
   return false;
 }
 
-// 同じバッチの後続で同分類の別指定子に最終的に置き換わり、この位置の指定子では生き残らないか。
-// 同指定子の再定義（例: op(450, xfx, [a, ',', a])）では偽を返し、最左の衝突位置を保つ。
-bool replaced_by_other_specifier(std::span<const OpDef> ops, std::size_t index) {
+// 同じバッチの後続で同分類の別指定子に最終的に置き換わるなら、その最終生存指定子を返す。
+// 同指定子のまま残るか op(0, ...) で消される場合は nullopt を返す。
+std::optional<Specifier> surviving_other_specifier(std::span<const OpDef> ops, std::size_t index) {
   Specifier active = ops[index].specifier;
   for (std::size_t next = index + 1; next < ops.size(); ++next) {
     if (ops[next].name != ops[index].name) continue;
@@ -57,9 +58,10 @@ bool replaced_by_other_specifier(std::span<const OpDef> ops, std::size_t index) 
       if (same_op_class(ops[next].specifier, active)) active = ops[next].specifier;
       continue;
     }
-    if (ops[next].specifier == active) return false;
+    if (ops[next].specifier == active) return std::nullopt;
   }
-  return active != ops[index].specifier;
+  if (active == ops[index].specifier) return std::nullopt;
+  return active;
 }
 
 // 後続の反対分類（中置と後置）の正定義より手前で基底を隠す op(0, ...) か。
@@ -126,8 +128,9 @@ void merge_export_ops(std::vector<OpDef>& export_ops, std::span<const OpDef> bat
       append_zero_export(export_ops, def);
       continue;
     }
-    if (overwritten_before_clear(batch, index)) continue;
+    // 後続の同分類正定義で上書きされる項目でも、同じ指定子の既存 op(0, ...) マスクは define_local と同じく解除する。
     erase_same_class_export(export_ops, def);
+    if (overwritten_before_clear(batch, index)) continue;
     if (cleared_in_op_batch(batch, index)) {
       // 既存の生存する反対分類より後に一時消去対を置くと単一バッチ再生時に区間が重なるため、手前に閉じた対で置く。
       std::size_t opp_index = 0;
@@ -256,14 +259,16 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
       if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
     if (ops[index].priority == 0 || is_prefix_specifier(ops[index].specifier) ||
-        cleared_in_op_batch(ops, index) || replaced_by_other_specifier(ops, index)) {
+        cleared_in_op_batch(ops, index)) {
       continue;
     }
+    const std::optional<Specifier> surviving = surviving_other_specifier(ops, index);
     for (const Module& module : machine.modules) {
       if (module.name == machine.user_module) continue;
-      if (infix_and_postfix(OperatorView{user_trial, &module.ops}, ops[index].name)) {
-        return UserOpFailure{index, OpResult::InfixAndPostfix};
-      }
+      if (!infix_and_postfix(OperatorView{user_trial, &module.ops}, ops[index].name)) continue;
+      // 最終生存指定子（同分類の別指定子）をこのモジュールが隠していれば、中間指定子の衝突だけなので見送る。
+      if (surviving && module.ops.hides(ops[index].name, *surviving)) continue;
+      return UserOpFailure{index, OpResult::InfixAndPostfix};
     }
   }
   machine.operators = std::move(trials.front());

@@ -153,10 +153,42 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
   return std::nullopt;
 }
 
+// 取り込みと reexport の公開を一括で成立させる。add_reexports が演算子衝突で失敗したときは、
+// cond.tolerate で継続する場合にも読み込み中モジュールへ半端な取り込みや演算子を残さない。
+std::optional<Cell> apply_use_imports(Impl& machine, std::uint32_t from, const ImportSpec& spec, bool reexport) {
+  const bool guard_reexport = reexport && machine.load_module != machine.user_module;
+  std::vector<Import> saved_imports;
+  bool saved_aliased = false;
+  OperatorTable saved_ops;
+  bool has_target = false;
+  if (guard_reexport) {
+    if (const Module* target = find_module(machine, machine.load_module)) {
+      has_target = true;
+      saved_imports = target->imports;
+      saved_aliased = target->aliased;
+      saved_ops = target->ops;
+    }
+  }
+  if (const auto formal = apply_imports(machine, from, machine.load_module, spec)) return formal;
+  if (!reexport) return std::nullopt;
+  const auto formal = add_reexports(machine, from, machine.load_module, spec);
+  if (!formal) return std::nullopt;
+  if (has_target) {
+    if (Module* target = find_module(machine, machine.load_module)) {
+      target->imports = std::move(saved_imports);
+      target->aliased = saved_aliased;
+      target->ops = std::move(saved_ops);
+      if (!machine.debug.spies.empty()) respell_spies(machine);
+    }
+  }
+  return formal;
+}
+
 // locate_use で見つけたファイルを、準備済みでなければ読み、spec のとおり取り込む。指令は読み込み中のテキストの入れ子
 // として、ゴールは根のテキストとして読む（nested）。arg は呼び手が GC の根に登録した変数で、読んだ後も使う。
 int use_file(Impl& machine, const Cell& arg, const std::filesystem::path& file,
-             const std::optional<std::string>& bundled, const ImportSpec& spec, LoadScan& scan, bool nested) {
+             const std::optional<std::string>& bundled, const ImportSpec& spec, LoadScan& scan, bool nested,
+             bool reexport = false) {
   const bool fresh = !file_ready(machine, scan, file);
   if (fresh) {
     // library(...) で見つけたファイルは、利用者の表でなく ISO の核と自分のモジュールの演算子で読む（ADR 0006 の
@@ -173,12 +205,13 @@ int use_file(Impl& machine, const Cell& arg, const std::filesystem::path& file,
   }
   const Module* module = module_of_file(machine, file);
   if (module == nullptr) return fail_formal(machine, formal_permission(machine, "load", "source_sink", arg));
+  const std::uint32_t from = module->name;
   // デバッガがライブラリの中の呼び出しを見せないための印（ADR 0028）。
-  if (names_library(machine, arg) || bundled) find_module(machine, module->name)->library = true;
-  if (const auto formal = apply_imports(machine, module->name, machine.load_module, spec)) {
+  if (names_library(machine, arg) || bundled) find_module(machine, from)->library = true;
+  if (const auto formal = apply_use_imports(machine, from, spec, reexport)) {
     return fail_formal(machine, *formal);
   }
-  // 取り込み検査失敗時に不要な UnitState スロット確保とアタッチ／デタッチ往復を避けるため、apply_imports 成功後に付ける。
+  // 取り込み検査失敗時に不要な UnitState スロット確保とアタッチ／デタッチ往復を避けるため、取り込み成功後に付ける。
   if (fresh && bundled) attach_bundled_library(machine, *bundled);
   return 1;
 }
@@ -223,12 +256,7 @@ int apply_use(Impl& machine, Cell term, std::string_view directory, LoadScan& sc
       return fail_formal(machine, *formal);
     }
   }
-  const int used = use_file(machine, arg, file, bundled, spec, scan, true);
-  if (used < 0 || !reexport) return used;
-  // 取り込めたので、同じ項目を読み込み中のモジュールの公開に足す。use_file が成功したならモジュールのファイルである。
-  const std::uint32_t from = module_of_file(machine, file)->name;
-  if (const auto formal = add_reexports(machine, from, machine.load_module, spec)) return fail_formal(machine, *formal);
-  return 1;
+  return use_file(machine, arg, file, bundled, spec, scan, true, reexport);
 }
 
 int apply_file(Impl& machine, Cell term, std::string_view directory, LoadScan& scan, std::string_view functor,

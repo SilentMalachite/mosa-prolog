@@ -40,18 +40,12 @@ std::string_view op_failure_key(OpResult result) {
   return "op_failed";
 }
 
-bool define_name(Impl& machine, int priority, Specifier specifier, std::string name) {
-  // 読み込み中のモジュールの層へ入れる。module/2 の無いテキストでは user で、全体に効く。
-  const OpResult result = define_op(machine, machine.load_module, priority, specifier, std::move(name));
-  if (result == OpResult::Ok) return true;
-  fail_load(machine, message_text(machine, op_failure_key(result)));
-  return false;
-}
-
-bool define_op_names(Impl& machine, int priority, Specifier specifier, Cell names) {
+bool collect_op_names(Impl& machine, int priority, Specifier specifier, Cell names, std::vector<OpDef>& ops) {
   names = machine.heap.deref(names);
   if (names.tag() == Tag::Atom) {
-    return define_name(machine, priority, specifier, std::string(machine.atoms.name(static_cast<std::uint32_t>(names.raw() >> 3))));
+    ops.push_back(OpDef{priority, specifier,
+                        std::string(machine.atoms.name(static_cast<std::uint32_t>(names.raw() >> 3)))});
+    return true;
   }
   const auto nil = machine.atoms.intern("[]");
   while (names.tag() == Tag::Lis) {
@@ -60,10 +54,8 @@ bool define_op_names(Impl& machine, int priority, Specifier specifier, Cell name
       fail_load(machine, message_text(machine, "op_name_not_atom"));
       return false;
     }
-    if (!define_name(machine, priority, specifier,
-                     std::string(machine.atoms.name(static_cast<std::uint32_t>(head.raw() >> 3))))) {
-      return false;
-    }
+    ops.push_back(OpDef{priority, specifier,
+                        std::string(machine.atoms.name(static_cast<std::uint32_t>(head.raw() >> 3)))});
     names = machine.heap.deref(machine.heap.list_tail(names));
   }
   if (!(names.tag() == Tag::Atom && static_cast<std::uint32_t>(names.raw() >> 3) == nil)) {
@@ -71,6 +63,17 @@ bool define_op_names(Impl& machine, int priority, Specifier specifier, Cell name
     return false;
   }
   return true;
+}
+
+// リスト全体の型検査を先に終えてから一括適用する。途中の拒否で部分変更を残さない（8.14.3.3、cond.tolerate）。
+bool define_op_names(Impl& machine, int priority, Specifier specifier, Cell names) {
+  std::vector<OpDef> ops;
+  if (!collect_op_names(machine, priority, specifier, names, ops)) return false;
+  Module* local = machine.load_module == machine.user_module ? nullptr : find_module(machine, machine.load_module);
+  const auto failure = local == nullptr ? define_user_ops(machine, ops) : define_local_ops(machine, local->ops, ops);
+  if (!failure) return true;
+  fail_load(machine, message_text(machine, op_failure_key(failure->result)));
+  return false;
 }
 
 // ほかの指令と同じく 0（op/3 の形でない。一般の指令へ回す）、1（定義した）、-1（断った）を返す。断ったことを
