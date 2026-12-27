@@ -92,7 +92,7 @@ Cell export_list(Impl& machine, const Module& module) {
 Cell export_op_list(Impl& machine, const Module& module) {
   const auto op = machine.atoms.intern("op");
   std::vector<Cell> items;
-  for (const OpDef& def : module.export_ops) {
+  for (const OpDef& def : visible_export_ops(module.export_ops)) {
     const std::array<Cell, 3> parts{machine.heap.integer(def.priority),
                                     machine.heap.atom(machine.atoms.intern(specifier_name(def.specifier))),
                                     machine.heap.atom(machine.atoms.intern(def.name))};

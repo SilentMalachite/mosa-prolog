@@ -22,6 +22,12 @@ struct OpDef {
   std::string name;
 };
 
+// 指定子が前置（fx / fy）か、また二つの指定子が同じ構文分類（前置・中置・後置）に属するか。
+[[nodiscard]] bool is_prefix_specifier(Specifier specifier);
+[[nodiscard]] bool same_op_class(Specifier left, Specifier right);
+// 同じ列の後続要素で同分類の正定義が op(0, ...) により消去される一時定義か。
+[[nodiscard]] bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index);
+
 class OperatorTable {
  public:
   [[nodiscard]] static OperatorTable iso_core();
@@ -29,6 +35,15 @@ class OperatorTable {
   // 拒否は表を変えない。優先度 0 はその名前と指定子の組だけを消す。
   // 0 以外は、同じ類（前置、中置、後置）の古い指定子を置き換える。
   [[nodiscard]] OpResult define(int priority, Specifier specifier, std::string name);
+
+  // バッチの index 番目を 1 段適用する（列内自己整合 self 検査は呼び手が先に済ませておく）。
+  // cleared_in_op_batch が真の一時定義は既存表との中間共存検査を飛ばして同分類を上書きする。
+  [[nodiscard]] OpResult apply_batch_step(std::span<const OpDef> ops, std::size_t index);
+
+  // 演算子列を一括で適用する。列内で後から op(0, ...) により消去される一時定義は、
+  // 既存表の反対分類との中間衝突を起こさず、最終状態でのみ共存を検査する。
+  // 拒否時は表を変えず、failed_index があれば失敗した位置を書き込む。
+  [[nodiscard]] OpResult define_batch(std::span<const OpDef> ops, std::size_t* failed_index = nullptr);
 
   // 優先度の昇順、同じ優先度では Specifier の宣言順。
   // define_local で使う固有層では優先度 0 の印も含む。見え方の取得には OperatorView を使う。

@@ -52,6 +52,35 @@ void check_local_op_conflicts() {
   for (const Session& item : cases) check_session(item);
 }
 
+// BUG-08 R3 High 2: CoreOperatorScope 中の一時 ISO 核表（500 yfx +）と既存の通常モジュールを誤って突き合わせず、
+// 本来の user 表に基づいて前置・削除・マスク済み指定子の user:op/3 を通しつつ、非マスク指定子の衝突は拒否する。
+void check_user_ops_with_plain_masked_module() {
+  const std::string masked =
+      std::string(MOSA_SOURCE_DIR) + "/tests/cpp/data/library_ops/plain_masked_plus.pl";
+  const std::string setup = "op(450, xfx, +).\nconsult('" + masked + "').\n";
+  const std::array<Session, 6> cases{{
+      {":- use_module(library(user_prefix_plus)).\n"
+       "findall(P-T, current_op(P, T, +), U), findall(P-T, plain_masked_plus:current_op(P, T, +), M).\n",
+       "U = [250-fy,450-xfx], M = [250-fy,300-xf].", ""},
+      {":- use_module(library(user_zero_xfx_plus)).\n"
+       "findall(P-T, current_op(P, T, +), U), findall(P-T, plain_masked_plus:current_op(P, T, +), M).\n",
+       "U = [200-fy], M = [200-fy,300-xf].", ""},
+      {":- use_module(library(user_masked_xfx_plus)).\n"
+       "findall(P-T, current_op(P, T, +), U), findall(P-T, plain_masked_plus:current_op(P, T, +), M).\n",
+       "U = [200-fy,480-xfx], M = [200-fy,300-xf].", ""},
+      {":- use_module(library(nested_user_prefix_plus)).\ncurrent_op(250, fy, +).\n",
+       "true.", ""},
+      {":- use_module(library(user_unmasked_yfx_plus)).\ncurrent_op(P, xfx, +).\n",
+       "P = 450.", "permission_error(create,operator,+)"},
+      {":- use_module(library(nested_user_multi_bad)).\ncurrent_op(P, xfx, +).\n",
+       "P = 450.", "permission_error(create,operator,+)"},
+  }};
+  for (const Session& item : cases) {
+    const std::string full = setup + std::string{item.input};
+    check_session(Session{full, item.out, item.err});
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -100,5 +129,6 @@ int main() {
   }};
   for (const Session& item : cases) check_session(item);
   check_local_op_conflicts();
+  check_user_ops_with_plain_masked_module();
   return mosa_test::failures();
 }

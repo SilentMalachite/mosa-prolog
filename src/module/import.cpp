@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <utility>
 #include <vector>
 
 namespace mosa {
@@ -111,10 +113,6 @@ void put_export(Module& module, const Export& entry) {
   module.exports.push_back(entry);
 }
 
-bool same_op(const OpDef& left, const OpDef& right) {
-  return left.priority == right.priority && left.specifier == right.specifier && left.name == right.name;
-}
-
 std::optional<Cell> add_import(Impl& machine, std::uint32_t into, const Import& item) {
   // 公開の項目は定義したモジュールを指すので、再公開の輪や再公開した側からの取り込みでは取り込み元が into 自身になる。
   // 同じ名前なら into の定義そのものであり、同じ定義に着く取り込みは衝突でない（ADR 0026）。表に入れずに捨てる。
@@ -209,15 +207,21 @@ std::optional<Cell> add_reexports(Impl& machine, std::uint32_t from, std::uint32
   if (source == nullptr || target == nullptr) return std::nullopt;
   std::vector<Import> items;
   if (const auto formal = spec_items(machine, *source, spec, items)) return formal;
-  for (const Import& item : items) put_export(*target, Export{item.alias, item.arity, item.from, item.name});
   // 演算子は取り込みと同じ規則で公開する。PI のリストでは公開しない。
-  if (spec.kind == ImportSpec::Kind::Only) return std::nullopt;
-  for (const OpDef& op : source->export_ops) {
-    // export_ops は先頭から順に再生する操作列なので、同じ項目が前にあれば除いて末尾へ移し、
-    // op(0, ...) を含む後発の再公開が取り込み側でも同じ最終状態になるようにする（BUG-08 R2 Medium）。
-    std::erase_if(target->export_ops, [&op](const OpDef& old) { return same_op(old, op); });
-    target->export_ops.push_back(op);
+  // 既に検証済みの target->export_ops の上に source->export_ops を段階適用して共存を確かめてから統合する。
+  if (spec.kind != ImportSpec::Kind::Only && !source->export_ops.empty()) {
+    OperatorTable check;
+    const OpResult base_ok = check.define_batch(target->export_ops);
+    assert(base_ok == OpResult::Ok);
+    (void)base_ok;
+    std::size_t failed = 0;
+    const OpResult result = check.define_batch(source->export_ops, &failed);
+    if (result != OpResult::Ok) return op_permission_formal(machine, result, source->export_ops[failed].name);
+    for (const Import& item : items) put_export(*target, Export{item.alias, item.arity, item.from, item.name});
+    merge_export_ops(target->export_ops, source->export_ops);
+    return std::nullopt;
   }
+  for (const Import& item : items) put_export(*target, Export{item.alias, item.arity, item.from, item.name});
   return std::nullopt;
 }
 

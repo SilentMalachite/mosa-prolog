@@ -127,6 +127,24 @@ void upsert(std::vector<OpDef>& ops, int priority, Specifier specifier, std::str
 
 }
 
+bool is_prefix_specifier(Specifier specifier) { return is_prefix(specifier); }
+
+bool same_op_class(Specifier left, Specifier right) { return same_class(left, right); }
+
+bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index) {
+  if (index >= ops.size() || ops[index].priority <= 0) return false;
+  Specifier active = ops[index].specifier;
+  for (std::size_t next = index + 1; next < ops.size(); ++next) {
+    if (ops[next].name != ops[index].name) continue;
+    if (ops[next].priority > 0) {
+      if (same_class(ops[next].specifier, active)) active = ops[next].specifier;
+      continue;
+    }
+    if (ops[next].specifier == active) return true;
+  }
+  return false;
+}
+
 OperatorTable OperatorTable::iso_core() {
   OperatorTable table;
   table.ops_.reserve(k_iso_core.size());
@@ -146,6 +164,33 @@ OpResult OperatorTable::define(int priority, Specifier specifier, std::string na
   }
   erase_class(ops_, name, specifier);
   upsert(ops_, priority, specifier, std::move(name));
+  return OpResult::Ok;
+}
+
+OpResult OperatorTable::apply_batch_step(std::span<const OpDef> ops, std::size_t index) {
+  assert(index < ops.size());
+  if (cleared_in_op_batch(ops, index)) {
+    erase_class(ops_, ops[index].name, ops[index].specifier);
+    upsert(ops_, ops[index].priority, ops[index].specifier, ops[index].name);
+    return OpResult::Ok;
+  }
+  return define(ops[index].priority, ops[index].specifier, ops[index].name);
+}
+
+OpResult OperatorTable::define_batch(std::span<const OpDef> ops, std::size_t* failed_index) {
+  if (ops.empty()) return OpResult::Ok;
+  // 左から右の評価順で最初の失敗添字を返すため、列単体の自己整合検査と既存表への適用を同じ添字で進める。
+  OperatorTable self;
+  OperatorTable trial = *this;
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    OpResult result = self.define(ops[index].priority, ops[index].specifier, ops[index].name);
+    if (result == OpResult::Ok) result = trial.apply_batch_step(ops, index);
+    if (result != OpResult::Ok) {
+      if (failed_index != nullptr) *failed_index = index;
+      return result;
+    }
+  }
+  *this = std::move(trial);
   return OpResult::Ok;
 }
 

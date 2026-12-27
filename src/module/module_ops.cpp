@@ -7,7 +7,9 @@
 
 #include "../machine/internal.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <utility>
 #include <vector>
 
@@ -28,12 +30,110 @@ bool infix_and_postfix(const OperatorView& view, std::string_view name) {
   return infix && postfix;
 }
 
+bool opposite_infix_postfix(Specifier left, Specifier right) {
+  return !is_prefix_specifier(left) && !is_prefix_specifier(right) && !same_op_class(left, right);
+}
+
+// 同じバッチの後続で、0 による削除より先に同分類の正定義で上書きされて完全に死ぬ項目か。
+bool overwritten_before_clear(std::span<const OpDef> ops, std::size_t index) {
+  for (std::size_t next = index + 1; next < ops.size(); ++next) {
+    if (ops[next].name != ops[index].name) continue;
+    if (ops[next].priority > 0) {
+      if (same_op_class(ops[next].specifier, ops[index].specifier)) return true;
+      continue;
+    }
+    if (ops[next].specifier == ops[index].specifier) return false;
+  }
+  return false;
+}
+
+void erase_same_class_export(std::vector<OpDef>& export_ops, const OpDef& def) {
+  std::erase_if(export_ops, [&def](const OpDef& old) {
+    if (old.name != def.name) return false;
+    return old.priority > 0 ? same_op_class(old.specifier, def.specifier) : old.specifier == def.specifier;
+  });
+}
+
+// 一時正定義を閉じている op(0, ...) は対を壊さないようその場に残し、単独の重複 0 定義だけを末尾へ寄せる。
+void append_zero_export(std::vector<OpDef>& export_ops, const OpDef& def) {
+  bool class_open = false;
+  Specifier active = def.specifier;
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < export_ops.size(); ++read) {
+    OpDef& cur = export_ops[read];
+    if (cur.name == def.name && same_op_class(cur.specifier, def.specifier)) {
+      if (cur.priority > 0) {
+        class_open = true;
+        active = cur.specifier;
+      } else if (cur.specifier == def.specifier) {
+        if (!class_open || active != def.specifier) continue;
+        class_open = false;
+      }
+    }
+    if (write != read) export_ops[write] = std::move(cur);
+    ++write;
+  }
+  export_ops.resize(write);
+  if (!export_ops.empty() && export_ops.back().priority == 0 &&
+      export_ops.back().specifier == def.specifier && export_ops.back().name == def.name) {
+    return;
+  }
+  export_ops.push_back(def);
+}
+
+}  // namespace
+
 Cell op_permission_formal(Impl& machine, OpResult result, std::string_view name) {
   const Cell culprit = machine.heap.atom(machine.atoms.intern(name));
   return formal_permission(machine, result == OpResult::ModifyComma ? "modify" : "create", "operator", culprit);
 }
 
-}  // namespace
+void merge_export_ops(std::vector<OpDef>& export_ops, std::span<const OpDef> batch) {
+  for (std::size_t index = 0; index < batch.size(); ++index) {
+    const OpDef& def = batch[index];
+    if (def.priority == 0) {
+      append_zero_export(export_ops, def);
+      continue;
+    }
+    if (overwritten_before_clear(batch, index)) continue;
+    erase_same_class_export(export_ops, def);
+    if (cleared_in_op_batch(batch, index)) {
+      // 既存の生存する反対分類より後に一時消去対を置くと単一バッチ再生時に区間が重なるため、手前に閉じた対で置く。
+      std::size_t opp_index = 0;
+      for (; opp_index < export_ops.size(); ++opp_index) {
+        const OpDef& old = export_ops[opp_index];
+        if (old.name == def.name && old.priority > 0 && opposite_infix_postfix(old.specifier, def.specifier) &&
+            !cleared_in_op_batch(export_ops, opp_index)) {
+          break;
+        }
+      }
+      if (opp_index < export_ops.size()) {
+        const auto pos = export_ops.insert(export_ops.begin() + static_cast<std::ptrdiff_t>(opp_index), def);
+        export_ops.insert(pos + 1, OpDef{0, def.specifier, def.name});
+        continue;
+      }
+    }
+    export_ops.push_back(def);
+  }
+  assert(OperatorTable{}.define_batch(export_ops) == OpResult::Ok);
+}
+
+std::vector<OpDef> visible_export_ops(std::span<const OpDef> export_ops) {
+  std::vector<OpDef> out;
+  out.reserve(export_ops.size());
+  for (const OpDef& def : export_ops) {
+    std::erase_if(out, [&def](const OpDef& old) {
+      if (old.name != def.name) return false;
+      if (def.priority > 0) {
+        return old.priority > 0 ? same_op_class(old.specifier, def.specifier)
+                                : old.specifier == def.specifier;
+      }
+      return old.specifier == def.specifier;
+    });
+    out.push_back(def);
+  }
+  return out;
+}
 
 OperatorView op_view(const Impl& machine, std::uint32_t module) {
   if (module == machine.user_module) return OperatorView{machine.operators};
@@ -42,20 +142,38 @@ OperatorView op_view(const Impl& machine, std::uint32_t module) {
   return OperatorView{machine.operators, &found->ops};
 }
 
-OpResult define_local_op(const Impl& machine, OperatorTable& local, int priority, Specifier specifier,
-                         std::string name) {
+std::optional<UserOpFailure> define_local_ops(const Impl& machine, OperatorTable& local,
+                                              std::span<const OpDef> ops) {
+  if (ops.empty()) return std::nullopt;
   // library(...) 読み込み中は user の表が set_aside_ops に退避しているため、復帰後に中置と後置が
   // 共存しないよう現在の基底表と退避中の全表の両方で拒否を確かめ、上書き対象にも渡す（ADR 0006 改訂 1）。
   std::vector<const OperatorTable*> bases;
   bases.reserve(machine.set_aside_ops.size() + 1);
   bases.push_back(&machine.operators);
   for (const OperatorTable& aside : machine.set_aside_ops) bases.push_back(&aside);
-  for (const OperatorTable* base : bases) {
-    const OpResult result = OperatorView{*base, &local}.admits(priority, specifier, name);
-    if (result != OpResult::Ok) return result;
+  OperatorTable self;
+  OperatorTable trial = local;
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    const OpResult self_res = self.define(ops[index].priority, ops[index].specifier, ops[index].name);
+    if (self_res != OpResult::Ok) return UserOpFailure{index, self_res};
+    if (!cleared_in_op_batch(ops, index)) {
+      for (const OperatorTable* base : bases) {
+        const OpResult result =
+            OperatorView{*base, &trial}.admits(ops[index].priority, ops[index].specifier, ops[index].name);
+        if (result != OpResult::Ok) return UserOpFailure{index, result};
+      }
+    }
+    trial.define_local(ops[index].priority, ops[index].specifier, ops[index].name, bases);
   }
-  local.define_local(priority, specifier, std::move(name), bases);
-  return OpResult::Ok;
+  local = std::move(trial);
+  return std::nullopt;
+}
+
+OpResult define_local_op(const Impl& machine, OperatorTable& local, int priority, Specifier specifier,
+                         std::string name) {
+  const std::array<OpDef, 1> op{OpDef{priority, specifier, std::move(name)}};
+  const auto failure = define_local_ops(machine, local, op);
+  return failure ? failure->result : OpResult::Ok;
 }
 
 OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier specifier, std::string name) {
@@ -71,8 +189,7 @@ OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier 
 
 std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t into) {
   const Module* source = find_module(machine, from);
-  if (source == nullptr) return std::nullopt;
-  // define_op は表を足すので、走査中の公開の並びを写してから入れる。
+  if (source == nullptr || source->export_ops.empty()) return std::nullopt;
   const std::vector<OpDef> ops = source->export_ops;
   Module* target = into == machine.user_module ? nullptr : find_module(machine, into);
   if (target == nullptr) {
@@ -82,37 +199,39 @@ std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t 
     }
     return std::nullopt;
   }
-  OperatorTable trial = target->ops;
-  for (const OpDef& op : ops) {
-    const OpResult result = define_local_op(machine, trial, op.priority, op.specifier, op.name);
-    if (result != OpResult::Ok) return op_permission_formal(machine, result, op.name);
+  if (const auto failure = define_local_ops(machine, target->ops, ops)) {
+    return op_permission_formal(machine, failure->result, ops[failure->index].name);
   }
-  target->ops = std::move(trial);
   return std::nullopt;
 }
 
 std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDef> ops) {
-  // 写しにすべて入れてから替える。退けた表だけが拒否する定義（利用者の表の後置と同じ名前の中置など）は、
-  // パスで読むファイルと同じく permission_error になる（ADR 0006 の改訂 1、L19 A1 の Codex レビュー）。
+  if (ops.empty()) return std::nullopt;
+  // 写しにすべて入れてから替える。退けた表だけが拒否する定義（利用者の表の後置と同じ名前の中置など）や
+  // 既存モジュールとの衝突も含め、左から右の評価順で最初に失敗した位置と理由を返す（ADR 0006 改訂 1、8.14.3.3）。
   std::vector<OperatorTable> trials;
   trials.reserve(machine.set_aside_ops.size() + 1);
   trials.push_back(machine.operators);
   trials.insert(trials.end(), machine.set_aside_ops.begin(), machine.set_aside_ops.end());
+  // CoreOperatorScope 中の trials[0] 等は library(...) 解析用の一時 ISO 核表なので、既存モジュールとの共存は
+  // 本来の user 表（退避中は先頭の set_aside_ops = trials[1]）に対し、生き残る中置・後置定義だけを検査する。
+  const OperatorTable& user_trial = machine.set_aside_ops.empty() ? trials[0] : trials[1];
+  OperatorTable self;
   for (std::size_t index = 0; index < ops.size(); ++index) {
+    const OpResult self_res = self.define(ops[index].priority, ops[index].specifier, ops[index].name);
+    if (self_res != OpResult::Ok) return UserOpFailure{index, self_res};
     for (OperatorTable& trial : trials) {
-      const OpResult result = trial.define(ops[index].priority, ops[index].specifier, ops[index].name);
+      const OpResult result = trial.apply_batch_step(ops, index);
       if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
-  }
-  // 最終状態で各モジュールの見え方に中置と後置が共存しないことを確かめる（レビュー M-15、8.14.3.3、BUG-08 R2）。
-  // モジュール固有層が隠している指定子（hides）は見え方に現れないため、マスク済みの user 演算子は拒否しない。
-  for (std::size_t index = 0; index < ops.size(); ++index) {
-    for (const OperatorTable& trial : trials) {
-      for (const Module& module : machine.modules) {
-        if (module.name == machine.user_module) continue;
-        if (infix_and_postfix(OperatorView{trial, &module.ops}, ops[index].name)) {
-          return UserOpFailure{index, OpResult::InfixAndPostfix};
-        }
+    if (ops[index].priority == 0 || is_prefix_specifier(ops[index].specifier) ||
+        cleared_in_op_batch(ops, index)) {
+      continue;
+    }
+    for (const Module& module : machine.modules) {
+      if (module.name == machine.user_module) continue;
+      if (infix_and_postfix(OperatorView{user_trial, &module.ops}, ops[index].name)) {
+        return UserOpFailure{index, OpResult::InfixAndPostfix};
       }
     }
   }

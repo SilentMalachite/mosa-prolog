@@ -352,22 +352,18 @@ std::optional<Cell> read_op_request(Impl& machine, Cell priority, Cell specifier
 
 std::optional<Cell> commit_op_request(Impl& machine, std::uint32_t module, const OpRequest& request) {
   Module* local = module == machine.user_module ? nullptr : find_module(machine, module);
+  std::vector<OpDef> ops;
+  ops.reserve(request.names.size());
+  for (const OpName& name : request.names) ops.push_back(OpDef{request.priority, request.specifier, name.text});
   // user の表は define_user_ops が替える。library(...) を読む間は、退けた利用者の表にも入れる（ADR 0006 の改訂 1）。
   if (local == nullptr) {
-    std::vector<OpDef> ops;
-    ops.reserve(request.names.size());
-    for (const OpName& name : request.names) ops.push_back(OpDef{request.priority, request.specifier, name.text});
     const auto failure = define_user_ops(machine, ops);
     if (failure) return op_permission(machine, failure->result, request.names[failure->index].cell);
     return std::nullopt;
   }
-  OperatorTable trial = local->ops;
-  for (const OpName& name : request.names) {
-    const OpResult result = define_local_op(machine, trial, request.priority, request.specifier, name.text);
-    if (result != OpResult::Ok) return op_permission(machine, result, name.cell);
-  }
   // 検査が通ってから表を替える。変更は副作用で、バックトラックでも例外でも戻さない（iso-notes 8.14.3 の決定 A）。
-  local->ops = std::move(trial);
+  const auto failure = define_local_ops(machine, local->ops, ops);
+  if (failure) return op_permission(machine, failure->result, request.names[failure->index].cell);
   return std::nullopt;
 }
 

@@ -382,6 +382,39 @@ void check_view_late_user_after_shadow() {
                    "removing local xfx + reveals late user xfy + (dynamic shadow model)");
 }
 
+void check_define_batch() {
+  auto ops = mosa::OperatorTable::iso_core();
+  const std::vector<mosa::OpDef> seq{
+      {450, mosa::Specifier::Xfx, "*"}, {0, mosa::Specifier::Xfx, "*"}, {300, mosa::Specifier::Xf, "*"}};
+  std::size_t failed = 99;
+  mosa_test::check(ops.define_batch(seq, &failed) == mosa::OpResult::Ok, "first batch converts * to postfix");
+  mosa_test::check(ops.define_batch(seq, &failed) == mosa::OpResult::Ok, "replaying batch onto postfix * succeeds");
+  const auto star = ops.lookup("*");
+  mosa_test::check(star.size() == 1 && star[0].priority == 300 && star[0].specifier == mosa::Specifier::Xf,
+                   "batch leaves 300 xf *");
+  mosa_test::check(ops.define(500, mosa::Specifier::Yfx, "foo") == mosa::OpResult::Ok, "seed 500 yfx foo");
+  const std::vector<mosa::OpDef> exp_infix{
+      {300, mosa::Specifier::Xf, "foo"}, {0, mosa::Specifier::Xf, "foo"}, {400, mosa::Specifier::Xfx, "foo"}};
+  mosa_test::check(ops.define_batch(exp_infix, &failed) == mosa::OpResult::Ok,
+                   "transient postfix cleared in batch does not collide with pre-existing infix");
+  const std::vector<mosa::OpDef> intra_bad{
+      {300, mosa::Specifier::Xf, "bar"}, {400, mosa::Specifier::Xfx, "bar"}, {0, mosa::Specifier::Xf, "bar"}};
+  mosa_test::check(ops.define_batch(intra_bad, &failed) == mosa::OpResult::InfixAndPostfix && failed == 1,
+                   "intra-batch infix/postfix coexistence rejected at index 1");
+  mosa_test::check(ops.lookup("bar").empty(), "failed batch leaves table untouched");
+  const std::vector<mosa::OpDef> bad_bar{{500, mosa::Specifier::Xfx, "|"}, {0, mosa::Specifier::Xfx, "|"}};
+  mosa_test::check(ops.define_batch(bad_bar, &failed) == mosa::OpResult::CreateBar && failed == 0,
+                   "stateless bar rejection is not masked by later zero");
+  const std::vector<mosa::OpDef> end_bad{
+      {450, mosa::Specifier::Xfx, "*"}, {0, mosa::Specifier::Xfx, "*"}, {460, mosa::Specifier::Yfx, "*"}};
+  mosa_test::check(ops.define_batch(end_bad, &failed) == mosa::OpResult::InfixAndPostfix && failed == 2,
+                   "surviving infix on postfix * rejected at index 2");
+  mosa_test::check(ops.define(300, mosa::Specifier::Xf, "ord_a") == mosa::OpResult::Ok, "seed 300 xf ord_a");
+  const std::vector<mosa::OpDef> order_bad{{400, mosa::Specifier::Xfx, "ord_a"}, {500, mosa::Specifier::Xfx, ","}};
+  mosa_test::check(ops.define_batch(order_bad, &failed) == mosa::OpResult::InfixAndPostfix && failed == 0,
+                   "target conflict at index 0 reported before self comma failure at index 1");
+}
+
 }  // namespace
 
 int main() {
@@ -394,5 +427,6 @@ int main() {
   check_view_entries();
   check_view_shadow_mask_isolated();
   check_view_late_user_after_shadow();
+  check_define_batch();
   return mosa_test::failures();
 }

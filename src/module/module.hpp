@@ -212,6 +212,16 @@ struct UserOpFailure {
   OpResult result = OpResult::Ok;
 };
 [[nodiscard]] std::optional<UserOpFailure> define_user_ops(Machine::Impl& machine, std::span<const OpDef> ops);
+// モジュールの固有層 local へ ops を一括で入れる。列内で op(0, ...) により消去される一時定義は中間衝突させない。
+[[nodiscard]] std::optional<UserOpFailure> define_local_ops(const Machine::Impl& machine, OperatorTable& local,
+                                                            std::span<const OpDef> ops);
+// 検査済みの公開演算子バッチを export_ops へ統合する。上書き消滅済みの同分類正定義は除き、
+// 一時正定義を閉じる op(0, ...) の対と単一バッチ再生可能性を保ったまま末尾順へ整理する。
+void merge_export_ops(std::vector<OpDef>& export_ops, std::span<const OpDef> batch);
+// exported_operators(L) 向けに、後続の op(0, ...) で消された一時正定義を除いた実効公開列を返す。
+[[nodiscard]] std::vector<OpDef> visible_export_ops(std::span<const OpDef> export_ops);
+// 演算子の許可エラー Formal 項を作る（ModifyComma は modify、ほかは create）。
+[[nodiscard]] Cell op_permission_formal(Machine::Impl& machine, OpResult result, std::string_view name);
 
 // library(...) のファイルを読む間、全体の表（user の層）を退けて ISO の核を置く（ADR 0006 の改訂 1）。退けた表は
 // set_aside_ops に積まれ、その間の user の op/3 も受ける。finish() はそれを全体の表に戻す。finish() を呼ばずに

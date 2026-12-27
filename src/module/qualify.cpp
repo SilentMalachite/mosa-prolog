@@ -15,6 +15,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mosa {
@@ -89,19 +90,23 @@ namespace {
 
 // 公開の演算子はこのモジュールの中でも効く。取り込み側へは import_ops が写す。
 // 失敗した読み込みはモジュール表ごと戻すので、途中まで入った演算子も残らない。
-std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vector<OpRequest>& ops) {
-  for (const OpRequest& request : ops) {
-    if (const auto formal = commit_op_request(machine, name, request)) return formal;
-    Module* module = find_module(machine, name);
-    if (module == nullptr) continue;
+std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vector<OpRequest>& requests) {
+  if (requests.empty()) return std::nullopt;
+  Module* module = find_module(machine, name);
+  if (module == nullptr) return std::nullopt;
+  std::vector<OpDef> flat;
+  std::vector<Cell> culprits;
+  for (const OpRequest& request : requests) {
     for (const OpName& op : request.names) {
-      const OpDef def{request.priority, request.specifier, op.text};
-      std::erase_if(module->export_ops, [&def](const OpDef& old) {
-        return old.priority == def.priority && old.specifier == def.specifier && old.name == def.name;
-      });
-      module->export_ops.push_back(def);
+      flat.push_back(OpDef{request.priority, request.specifier, op.text});
+      culprits.push_back(op.cell);
     }
   }
+  if (const auto failure = define_local_ops(machine, module->ops, flat)) {
+    return formal_permission(machine, failure->result == OpResult::ModifyComma ? "modify" : "create", "operator",
+                             culprits[failure->index]);
+  }
+  merge_export_ops(module->export_ops, flat);
   return std::nullopt;
 }
 

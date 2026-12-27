@@ -514,6 +514,129 @@ void check_reexport_zero_order() {
       "reexported positive op restores operator in importer as well as reexporter");
 }
 
+// BUG-08 R3 High 1: 一時定義を含む公開演算子列の再取り込み・別モジュール取り込み・ダイヤモンド reexport・再 consult。
+void check_reimport_and_diamond_ops() {
+  const auto seq =
+      temp_file("moz_r3_seq.pl", ":- module(moz_r3_seq, [op(450, xfx, *), op(0, xfx, *), op(300, xf, *)]).\n");
+  auto twice_user = mosa::Machine::create();
+  mosa_test::check(twice_user->load_program(":- use_module('" + seq + "').\n:- use_module('" + seq + "').\n").ok &&
+                       succeeds(*twice_user, "use_module('" + seq + "'), ensure_loaded('" + seq + "')."),
+                   "repeated use_module and ensure_loaded into user succeed");
+  mosa_test::check(
+      twice_user->load_program(use_text("moz_r3_client", "", seq, "") + ":- use_module('" + seq + "').\n").ok &&
+          succeeds(*twice_user, "moz_r3_client:current_op(300, xf, *), \\+ moz_r3_client:current_op(_, yfx, *)."),
+      "another module imports seq after user already converted * to postfix");
+  auto reconsult = mosa::Machine::create();
+  mosa_test::check(reconsult->consult(seq) && reconsult->consult(seq) &&
+                       succeeds(*reconsult, "current_op(300, xf, *), \\+ current_op(_, yfx, *)."),
+                   "consult seq.pl twice succeeds");
+  const auto m1 = temp_file("moz_r3_m1.pl", ":- module(moz_r3_m1, [op(400, xfx, ~)]).\n");
+  const auto m2 = temp_file("moz_r3_m2.pl", ":- module(moz_r3_m2, [op(0, xfx, ~), op(300, xf, ~)]).\n");
+  const auto m3 = temp_file("moz_r3_m3.pl",
+                            ":- module(moz_r3_m3, []).\n:- reexport('" + m1 + "').\n:- reexport('" + m2 + "').\n");
+  auto diamond = mosa::Machine::create();
+  mosa_test::check(diamond->load_program(use_text("moz_r3_dc", "", m2, "") + ":- use_module('" + m3 + "').\n").ok &&
+                       succeeds(*diamond, "moz_r3_dc:current_op(300, xf, ~), \\+ moz_r3_dc:current_op(_, xfx, ~)."),
+                   "diamond use_module of m2 then m3 succeeds in client module");
+  const auto m1u = temp_file("moz_r3_m1u.pl", ":- module(moz_r3_m1u, [op(0, xf, ~), op(400, xfx, ~)]).\n");
+  const auto m3u = temp_file("moz_r3_m3u.pl",
+                             ":- module(moz_r3_m3u, []).\n:- reexport('" + m1u + "').\n:- reexport('" + m2 + "').\n");
+  auto diamond_user = mosa::Machine::create();
+  mosa_test::check(diamond_user->load_program(":- use_module('" + m2 + "').\n:- use_module('" + m3u + "').\n").ok &&
+                       succeeds(*diamond_user, "current_op(300, xf, ~), \\+ current_op(_, xfx, ~)."),
+                   "diamond use_module of m2 then m3u succeeds in user");
+  const auto exp_inf =
+      temp_file("moz_r3_exp_inf.pl", ":- module(moz_r3_exp_inf, [op(300, xf, foo), op(0, xf, foo), op(400, xfx, foo)]).\n");
+  auto pre_inf = mosa::Machine::create();
+  mosa_test::check(pre_inf->load_program(":- op(500, yfx, foo).\n:- use_module('" + exp_inf + "').\n").ok &&
+                       pre_inf->load_program(":- module(moz_r3_ic, []).\n:- op(500, yfx, foo).\n:- use_module('" +
+                                             exp_inf + "').\n")
+                           .ok &&
+                       succeeds(*pre_inf, "current_op(400, xfx, foo), \\+ current_op(_, yfx, foo), "
+                                          "moz_r3_ic:current_op(400, xfx, foo), \\+ moz_r3_ic:current_op(_, yfx, foo)."),
+                   "caller with pre-existing 500 yfx foo imports exp_infix cleanly");
+}
+
+// BUG-08 R3 Medium 1 & 境界拒否: 上書き消滅済み正定義の exported_operators 整理と、真の列内衝突・不正順序の拒否。
+void check_exported_op_dedup_and_rejections() {
+  const auto ra = temp_file("moz_r3_ra.pl", ":- module(moz_r3_ra, [op(400, xfx, foo)]).\n");
+  const auto rb = temp_file("moz_r3_rb.pl",
+                            ":- module(moz_r3_rb, [op(500, xfx, foo)]).\n:- reexport('" + ra + "').\n");
+  const auto rc = temp_file("moz_r3_rc.pl",
+                            ":- module(moz_r3_rc, [op(500, yfx, foo)]).\n:- reexport('" + ra + "').\n");
+  const auto rd = temp_file(
+      "moz_r3_rd.pl",
+      ":- module(moz_r3_rd, [op(500, yfx, bar), op(400, xfx, bar), op(300, xf, baz), op(0, xf, baz), op(400, xfx, baz)]).\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(machine->load_program(":- use_module('" + rb + "').\n:- use_module('" + rc + "').\n"
+                                         ":- use_module('" + rd + "').\n")
+                       .ok,
+                   "load reexport and single-list override modules");
+  mosa_test::check(succeeds(*machine, "module_property(moz_r3_rb, exported_operators([op(400, xfx, foo)])), "
+                                      "module_property(moz_r3_rc, exported_operators([op(400, xfx, foo)])), "
+                                      "module_property(moz_r3_rd, exported_operators("
+                                      "[op(400, xfx, bar), op(0, xf, baz), op(400, xfx, baz)]))."),
+                   "exported_operators omits overwritten and deleted positive definitions");
+  auto bad_intra = mosa::Machine::create();
+  mosa_test::check(!bad_intra->load_program(":- module(moz_r3_bi, [op(300, xf, foo), op(400, xfx, foo), op(0, xf, foo)]).\n").ok &&
+                       mentions(*bad_intra, "permission_error(create,operator,foo)"),
+                   "intra-export-list infix/postfix coexistence is still rejected");
+  auto bad_order = mosa::Machine::create();
+  mosa_test::check(!bad_order->load_program(":- module(moz_r3_bo, [op(300, xf, +), op(0, yfx, +)]).\n").ok &&
+                       mentions(*bad_order, "permission_error(create,operator,+)"),
+                   "exporting postfix + before hiding base yfx + is still rejected");
+  auto sneaky = mosa::Machine::create();
+  mosa_test::check(!sneaky->load_program(":- module(moz_r3_sn, [op(300, xf, foo)]).\n:- op(0, xf, foo).\n"
+                                         ":- reexport('" + ra + "').\n")
+                        .ok &&
+                       mentions(*sneaky, "permission_error(create,operator,foo)"),
+                   "reexporting infix after local-only deletion of exported postfix is rejected");
+}
+
+// BUG-08 R3 追補: 重複 op(0, ...) や反対分類の一時消去バッチを交えたダイヤモンド reexport と左から右の culprit 順序。
+void check_reexport_merge_and_culprit_order() {
+  const auto dup0 = temp_file("moz_r4_dup0.pl",
+                              ":- module(moz_r4_dup0, [op(450, xfx, *), op(0, xfx, *), op(300, xf, *), op(0, xfx, *)]).\n");
+  auto m_dup = mosa::Machine::create();
+  mosa_test::check(m_dup->load_program(":- use_module('" + dup0 + "').\n").ok &&
+                       succeeds(*m_dup, "current_op(300, xf, *), "
+                                        "module_property(moz_r4_dup0, exported_operators([op(300, xf, *), op(0, xfx, *)]))."),
+                   "trailing duplicate op(0) does not unpair cancelled infix export");
+  const auto d1 = temp_file("moz_r4_d1.pl", ":- module(moz_r4_d1, [op(400, xfx, ~)]).\n");
+  const auto d0 = temp_file("moz_r4_d0.pl", ":- module(moz_r4_d0, [op(0, xfx, ~)]).\n");
+  const auto dp = temp_file("moz_r4_dp.pl", ":- module(moz_r4_dp, [op(300, xf, ~)]).\n");
+  const auto d3 = temp_file("moz_r4_d3.pl",
+                            ":- module(moz_r4_d3, []).\n:- reexport('" + d1 + "').\n"
+                            ":- reexport('" + d0 + "').\n:- reexport('" + dp + "').\n");
+  const auto d4 = temp_file("moz_r4_d4.pl",
+                            ":- module(moz_r4_d4, []).\n:- reexport('" + d3 + "').\n:- reexport('" + d0 + "').\n");
+  auto m_dia = mosa::Machine::create();
+  mosa_test::check(m_dia->load_program(use_text("moz_r4_dc", "", d4, "")).ok &&
+                       succeeds(*m_dia, "moz_r4_dc:current_op(300, xf, ~), \\+ moz_r4_dc:current_op(_, xfx, ~), "
+                                        "module_property(moz_r4_d4, exported_operators([op(300, xf, ~), op(0, xfx, ~)]))."),
+                   "3-hop diamond reexport with trailing op(0) preserves closed cancellation pair");
+  const auto inf = temp_file("moz_r4_inf.pl", ":- module(moz_r4_inf, [op(300, xf, foo), op(0, xf, foo), op(400, xfx, foo)]).\n");
+  const auto clr = temp_file("moz_r4_clr.pl", ":- module(moz_r4_clr, [op(300, xf, foo), op(0, xf, foo)]).\n");
+  const auto rev = temp_file("moz_r4_rev.pl",
+                             ":- module(moz_r4_rev, []).\n:- reexport('" + inf + "').\n:- reexport('" + clr + "').\n");
+  auto m_rev = mosa::Machine::create();
+  mosa_test::check(m_rev->load_program(":- op(500, yfx, foo).\n:- use_module('" + rev + "').\n").ok &&
+                       succeeds(*m_rev, "current_op(400, xfx, foo), "
+                                        "module_property(moz_r4_rev, exported_operators([op(400, xfx, foo), op(0, xf, foo)]))."),
+                   "reexporting cancelled postfix clear after surviving infix succeeds");
+  auto m_ord = mosa::Machine::create();
+  mosa_test::check(m_ord->load_program(":- module(moz_r4_ma, []).\n:- op(300, xf, a).\n").ok &&
+                       succeeds(*m_ord, "op(300, xf, b), "
+                                        "catch(op(450, xfx, [a, b]), error(permission_error(create, operator, a), _), true), "
+                                        "catch(op(450, xfx, [a, ',', a]), error(permission_error(create, operator, a), _), true)."),
+                   "define_user_ops reports earliest left-to-right culprit across module and user checks");
+  auto m_mod_ord = mosa::Machine::create();
+  mosa_test::check(m_mod_ord->load_program(":- op(300, xf, a).\n").ok &&
+                       !m_mod_ord->load_program(":- module(moz_r4_mb, [op(400, xfx, a), op(500, xfx, ',')]).\n").ok &&
+                       mentions(*m_mod_ord, "permission_error(create,operator,a)"),
+                   "define_local_ops reports base conflict at index 0 before comma failure at index 1");
+}
+
 }  // namespace
 
 int main() {
@@ -551,5 +674,8 @@ int main() {
   check_exported_zero_operator();
   check_user_op_with_masked_module();
   check_reexport_zero_order();
+  check_reimport_and_diamond_ops();
+  check_exported_op_dedup_and_rejections();
+  check_reexport_merge_and_culprit_order();
   return mosa_test::failures();
 }
