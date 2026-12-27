@@ -196,6 +196,9 @@ void adopt_meta(Machine::Impl& machine, Predicate& predicate);
 
 // 文脈モジュールから見える演算子。user と無いモジュールは user の表だけ。使う間、モジュール表を動かさないこと。
 [[nodiscard]] OperatorView op_view(const Machine::Impl& machine, std::uint32_t module);
+// モジュールの固有層 local へ 1 つ定義する。退避中の表（set_aside_ops）も含めて拒否を確かめる（ADR 0006 改訂 1）。
+[[nodiscard]] OpResult define_local_op(const Machine::Impl& machine, OperatorTable& local, int priority,
+                                       Specifier specifier, std::string name);
 // module の層に定義する。user なら全体の表。拒否は表を変えない。
 [[nodiscard]] OpResult define_op(Machine::Impl& machine, std::uint32_t module, int priority, Specifier specifier,
                                  std::string name);

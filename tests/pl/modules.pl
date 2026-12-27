@@ -439,3 +439,17 @@ test(bug08_redef_after_zero, (mod_op_redef_val(X), findall(P-S, mod_op_zero:curr
 test(bug08_override_delete_postfix, (mod_op_postfix_after_hide(X), mod_op_writeq_star(S), findall(P-T, mod_op_zero:current_op(P, T, *), L), current_op(400, yfx, *)), solutions([(X = '*'(a), S = 'a*', L = [300-xf])])).
 test(bug08_exact_hide_slash2, (\+ mod_op_zero:current_op(_, _, //), current_op(400, yfx, //)), true).
 test(bug08_unhidden_blocks_postfix, catch(mod_op_zero:op(300, xf, +), error(E, _), true), solutions([E = permission_error(create, operator, +)])).
+test(bug08_current_op_zero_fail, \+ mod_op_zero:current_op(0, _, _), true).
+test(bug08_current_op_unbound_name,
+     (findall(P-S-N,
+              (mod_op_zero:current_op(P, S, N),
+               (N == '+' ; N == '-' ; N == '*' ; N == '/' ; N == '//' ; N == moz_foo)),
+              L),
+      sort(L, Sorted)),
+     solutions([Sorted = [200-fy-('+'), 200-fy-('-'), 300-xf-('*'), 400-yfx-moz_foo, 450-xfx-('/'), 500-yfx-('+'), 500-yfx-('-')]])).
+test(bug08_no_future_poison,
+     (mod_op_zero:op(700, xfx, moz_fut), mod_op_zero:op(0, xfx, moz_fut),
+      op(500, yfx, moz_fut),
+      findall(P-S, mod_op_zero:current_op(P, S, moz_fut), L),
+      op(0, yfx, moz_fut)),
+     solutions([L = [500-yfx]])).

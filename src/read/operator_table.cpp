@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -40,9 +42,6 @@ constexpr std::array<CoreOp, 45> k_iso_core{{
 }};
 
 // 列挙子は Xf から Fy まで隙間なく並ぶ。この範囲外は BadSpecifier にする。
-constexpr std::array<Specifier, 7> k_all_specifiers{
-    Specifier::Xf, Specifier::Yf, Specifier::Xfx, Specifier::Xfy, Specifier::Yfx, Specifier::Fx, Specifier::Fy};
-
 bool known_specifier(Specifier specifier) {
   const auto rank = static_cast<int>(specifier);
   return rank >= static_cast<int>(Specifier::Xf) && rank <= static_cast<int>(Specifier::Fy);
@@ -170,16 +169,36 @@ std::vector<OpDef> OperatorTable::lookup(std::string_view name) const {
 }
 
 void OperatorTable::define_local(int priority, Specifier specifier, std::string name) {
+  define_local(priority, specifier, std::move(name), std::span<const OperatorTable* const>{});
+}
+
+void OperatorTable::define_local(int priority, Specifier specifier, std::string name, const OperatorTable& base) {
+  const std::array<const OperatorTable*, 1> bases{&base};
+  define_local(priority, specifier, std::move(name), bases);
+}
+
+void OperatorTable::define_local(int priority, Specifier specifier, std::string name,
+                                 std::span<const OperatorTable* const> bases) {
+  assert(priority >= 0 && priority <= 1200 && known_specifier(specifier));
   if (priority == 0) {
     upsert(ops_, 0, specifier, std::move(name));
     return;
   }
-  erase_class(ops_, name, specifier);
-  // 優先度 > 0 は同分類の基底演算子も上書き消去するため、後からこの指定子を 0 で消しても
-  // 基底の異指定子演算子が復活しないよう兄弟指定子にも優先度 0 の印を残す。
-  for (const Specifier other : k_all_specifiers) {
-    if (other != specifier && same_class(other, specifier)) {
-      ops_.push_back(OpDef{0, other, std::string{name}});
+  // 同分類の正の定義と、今回上書きする指定子自身の優先度 0 の印だけを消す（他指定子の明示マスクは残す）。
+  std::erase_if(ops_, [&](const OpDef& op) {
+    if (op.name != name) return false;
+    if (op.priority > 0) return same_class(op.specifier, specifier);
+    return op.specifier == specifier;
+  });
+  // 基底表に今ある同分類の異指定子だけを優先度 0 の印で隠す。基底に無い兄弟指定子へは印を残さず、
+  // 将来の user:op/3 の毒化と entries() の肥大を防ぐ。
+  for (const OperatorTable* base : bases) {
+    if (base == nullptr) continue;
+    for (const OpDef& op : base->ops_) {
+      if (op.name == name && op.priority > 0 && op.specifier != specifier &&
+          same_class(op.specifier, specifier)) {
+        upsert(ops_, 0, op.specifier, name);
+      }
     }
   }
   ops_.push_back(OpDef{priority, specifier, std::move(name)});

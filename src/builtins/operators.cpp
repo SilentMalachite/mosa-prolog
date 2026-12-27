@@ -111,13 +111,6 @@ std::vector<OpName> op_names(const Impl& machine, Cell names, const WalkedList& 
   return found;
 }
 
-// 局所の層では優先度 0 も印として残す。拒否は user の表と重ねた見え方で決める。
-OpResult define_in(const Impl& machine, OperatorTable& trial, const OpRequest& request, const std::string& name) {
-  const OpResult result = OperatorView{machine.operators, &trial}.admits(request.priority, request.specifier, name);
-  if (result == OpResult::Ok) trial.define_local(request.priority, request.specifier, name);
-  return result;
-}
-
 std::optional<Cell> op_permission(Impl& machine, OpResult result, Cell culprit) {
   return formal_permission(machine, result == OpResult::ModifyComma ? "modify" : "create", "operator", culprit);
 }
@@ -370,7 +363,7 @@ std::optional<Cell> commit_op_request(Impl& machine, std::uint32_t module, const
   }
   OperatorTable trial = local->ops;
   for (const OpName& name : request.names) {
-    const OpResult result = define_in(machine, trial, request, name.text);
+    const OpResult result = define_local_op(machine, trial, request.priority, request.specifier, name.text);
     if (result != OpResult::Ok) return op_permission(machine, result, name.cell);
   }
   // 検査が通ってから表を替える。変更は副作用で、バックトラックでも例外でも戻さない（iso-notes 8.14.3 の決定 A）。

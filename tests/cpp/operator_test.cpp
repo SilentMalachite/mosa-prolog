@@ -204,8 +204,6 @@ void check_rejections() {
   check_replace(ops);
 }
 
-}
-
 // 固有層の定義は同じ類を置き換え、優先度 0 の印はその指定子だけを隠す（ADR 0006、BUG-08）。
 void check_view() {
   const auto global = mosa::OperatorTable::iso_core();
@@ -228,8 +226,6 @@ void check_view() {
   const mosa::OperatorView plain{global};
   mosa_test::check(plain.lookup("は").empty(), "global view has no local ops");
 }
-
-namespace {
 
 void check_view_zero_mask() {
   const auto global = mosa::OperatorTable::iso_core();
@@ -266,30 +262,81 @@ void check_view_zero_mask() {
 void check_view_override_then_zero() {
   const auto global = mosa::OperatorTable::iso_core();
   mosa::OperatorTable local2;
-  local2.define_local(0, mosa::Specifier::Yfx, "+");
-  local2.define_local(450, mosa::Specifier::Xfx, "+");
+  local2.define_local(0, mosa::Specifier::Yfx, "+", global);
+  local2.define_local(450, mosa::Specifier::Xfx, "+", global);
   const mosa::OperatorView view2{global, &local2};
   const auto plus_redef = view2.lookup("+");
   mosa_test::check(plus_redef.size() == 2 && plus_redef[0].priority == 200 &&
                        plus_redef[0].specifier == mosa::Specifier::Fy && plus_redef[1].priority == 450 &&
                        plus_redef[1].specifier == mosa::Specifier::Xfx,
                    "local op(450, xfx, +) overrides prior op(0, yfx, +)");
-  local2.define_local(0, mosa::Specifier::Xfx, "+");
+  local2.define_local(0, mosa::Specifier::Xfx, "+", global);
   const auto plus_gone = view2.lookup("+");
   mosa_test::check(plus_gone.size() == 1 && plus_gone[0].priority == 200 &&
                        plus_gone[0].specifier == mosa::Specifier::Fy,
                    "deleting overridden xfx + does not resurrect global yfx +");
   mosa::OperatorTable local3;
-  local3.define_local(450, mosa::Specifier::Xfx, "*");
+  local3.define_local(450, mosa::Specifier::Xfx, "*", global);
+  // 基底にある yfx だけに優先度 0 の印を付け、存在しない xfy には付けない。
+  mosa_test::check(local3.entries().size() == 2, "overriding global yfx * stores only yfx tombstone and xfx def");
   const mosa::OperatorView view3{global, &local3};
   const auto star_redef = view3.lookup("*");
   mosa_test::check(star_redef.size() == 1 && star_redef[0].priority == 450 &&
                        star_redef[0].specifier == mosa::Specifier::Xfx,
                    "local op(450, xfx, *) replaces global 400 yfx *");
-  local3.define_local(0, mosa::Specifier::Xfx, "*");
+  local3.define_local(0, mosa::Specifier::Xfx, "*", global);
   mosa_test::check(view3.lookup("*").empty(), "deleting local 450 xfx * does not resurrect global 400 yfx *");
   mosa_test::check(view3.admits(300, mosa::Specifier::Xf, "*") == mosa::OpResult::Ok,
                    "after deleting overridden infix *, local postfix * is admitted");
+}
+
+void check_view_no_future_poison() {
+  auto global = mosa::OperatorTable::iso_core();
+  mosa::OperatorTable local;
+  local.define_local(700, mosa::Specifier::Xfx, "adv_op", global);
+  // 基底に無い演算子の局所定義は不要な優先度 0 の印を増やさない（BUG-08 R1 Medium）。
+  mosa_test::check(local.entries().size() == 1, "local define_local without base adds 1 entry");
+  mosa_test::check(local.lookup("adv_op").size() == 1, "local lookup without base returns 1 entry");
+  local.define_local(0, mosa::Specifier::Xfx, "adv_op", global);
+  mosa_test::check(global.define(500, mosa::Specifier::Yfx, "adv_op") == mosa::OpResult::Ok,
+                   "define future global yfx adv_op");
+  const mosa::OperatorView view{global, &local};
+  const auto found = view.lookup("adv_op");
+  mosa_test::check(found.size() == 1 && found[0].priority == 500 &&
+                       found[0].specifier == mosa::Specifier::Yfx,
+                   "deleting temporary local xfx does not poison future global yfx");
+  bool in_entries = false;
+  for (const auto& op : view.entries()) {
+    if (op.name == "adv_op" && op.priority == 500 && op.specifier == mosa::Specifier::Yfx) in_entries = true;
+  }
+  mosa_test::check(in_entries, "future global yfx appears in OperatorView::entries");
+}
+
+void check_view_entries() {
+  const auto global = mosa::OperatorTable::iso_core();
+  mosa::OperatorTable local;
+  local.define_local(0, mosa::Specifier::Xfx, "+");
+  local.define_local(0, mosa::Specifier::Yfx, "//");
+  local.define_local(400, mosa::Specifier::Yfx, "foo");
+  local.define_local(0, mosa::Specifier::Xfx, "foo");
+  const mosa::OperatorView view{global, &local};
+  const auto all = view.entries();
+  int plus_yfx = 0;
+  int plus_fy = 0;
+  int slash2 = 0;
+  int foo_yfx = 0;
+  bool has_zero = false;
+  for (const auto& op : all) {
+    if (op.priority == 0) has_zero = true;
+    if (op.name == "+" && op.priority == 500 && op.specifier == mosa::Specifier::Yfx) ++plus_yfx;
+    if (op.name == "+" && op.priority == 200 && op.specifier == mosa::Specifier::Fy) ++plus_fy;
+    if (op.name == "//") ++slash2;
+    if (op.name == "foo" && op.priority == 400 && op.specifier == mosa::Specifier::Yfx) ++foo_yfx;
+  }
+  mosa_test::check(!has_zero, "OperatorView::entries omits priority-0 tombstones");
+  mosa_test::check(plus_yfx == 1 && plus_fy == 1, "entries keeps unmasked + operators");
+  mosa_test::check(slash2 == 0, "entries hides exact-matched //");
+  mosa_test::check(foo_yfx == 1, "entries keeps local foo after different-specifier zero");
 }
 
 }  // namespace
@@ -300,5 +347,7 @@ int main() {
   check_view();
   check_view_zero_mask();
   check_view_override_then_zero();
+  check_view_no_future_poison();
+  check_view_entries();
   return mosa_test::failures();
 }

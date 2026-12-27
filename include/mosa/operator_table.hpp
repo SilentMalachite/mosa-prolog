@@ -2,7 +2,7 @@
 
 // キーは UTF-8 の文字列である。アトム表より先に置くため、アトム番号にはしない。
 
-#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,17 +31,24 @@ class OperatorTable {
   [[nodiscard]] OpResult define(int priority, Specifier specifier, std::string name);
 
   // 優先度の昇順、同じ優先度では Specifier の宣言順。
+  // define_local で使う固有層では優先度 0 の印も含む。見え方の取得には OperatorView を使う。
   [[nodiscard]] std::vector<OpDef> lookup(std::string_view name) const;
 
   // 表に入っている順。名前を決めない current_op/3 はこの順で返す。
+  // define_local で使う固有層では優先度 0 の印も含む。見え方の取得には OperatorView を使う。
   [[nodiscard]] std::vector<OpDef> entries() const;
 
   // 固有層の定義（同じ類全体）または優先度 0 の印（同じ指定子）が、下の層の (name, specifier) を隠すか。
   [[nodiscard]] bool hides(std::string_view name, Specifier specifier) const;
 
   // モジュールの固有層に置く。優先度 0 はその指定子だけを消して印を残し、0 以外は同じ類全体を置き換える。
+  // 基底表（user や退避中の表）を渡すと、そこに今ある同分類の異指定子にも優先度 0 の印を残し、
+  // 後からこの指定子を 0 で消しても上書き済みの基底演算子が復活しないようにする。
   // 検査は呼び手が OperatorView::admits で済ませておく。
   void define_local(int priority, Specifier specifier, std::string name);
+  void define_local(int priority, Specifier specifier, std::string name, const OperatorTable& base);
+  void define_local(int priority, Specifier specifier, std::string name,
+                    std::span<const OperatorTable* const> bases);
 
  private:
   std::vector<OpDef> ops_;

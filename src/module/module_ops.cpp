@@ -20,6 +20,22 @@ OperatorView op_view(const Impl& machine, std::uint32_t module) {
   return OperatorView{machine.operators, &found->ops};
 }
 
+OpResult define_local_op(const Impl& machine, OperatorTable& local, int priority, Specifier specifier,
+                         std::string name) {
+  // library(...) 読み込み中は user の表が set_aside_ops に退避しているため、復帰後に中置と後置が
+  // 共存しないよう現在の基底表と退避中の全表の両方で拒否を確かめ、上書き対象にも渡す（ADR 0006 改訂 1）。
+  std::vector<const OperatorTable*> bases;
+  bases.reserve(machine.set_aside_ops.size() + 1);
+  bases.push_back(&machine.operators);
+  for (const OperatorTable& aside : machine.set_aside_ops) bases.push_back(&aside);
+  for (const OperatorTable* base : bases) {
+    const OpResult result = OperatorView{*base, &local}.admits(priority, specifier, name);
+    if (result != OpResult::Ok) return result;
+  }
+  local.define_local(priority, specifier, std::move(name), bases);
+  return OpResult::Ok;
+}
+
 OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier specifier, std::string name) {
   Module* found = module == machine.user_module ? nullptr : find_module(machine, module);
   // user の op/3 はすべてのモジュールから見える。user の層は全体の表そのものである。
@@ -28,10 +44,7 @@ OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier 
     const auto failure = define_user_ops(machine, op);
     return failure ? failure->result : OpResult::Ok;
   }
-  const OpResult result = OperatorView{machine.operators, &found->ops}.admits(priority, specifier, name);
-  if (result != OpResult::Ok) return result;
-  found->ops.define_local(priority, specifier, std::move(name));
-  return OpResult::Ok;
+  return define_local_op(machine, found->ops, priority, specifier, std::move(name));
 }
 
 std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t into) {

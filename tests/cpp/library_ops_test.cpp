@@ -26,6 +26,32 @@ void check_session(const Session& item) {
   mosa_test::check(out_ok && err_ok, std::string{item.input} + " -> " + result.out + result.err);
 }
 
+void check_local_op_conflicts() {
+  const std::array<Session, 5> cases{{
+      // user の + を xfx に変えた後、library の op(0, yfx, +) は user の xfx を隠せないため、
+      // 後続の後置 op(500, xf, +) は set_aside_ops と衝突して拒否される（BUG-08 R1 High）。
+      {"op(300, xfx, +).\n:- use_module(library(local_plus_postfix)).\n"
+       "findall(P-T, current_op(P, T, +), L).\n",
+       "L = [200-fy,300-xfx].", "an operator cannot be both infix and postfix"},
+      // ゴール形式の use_module/1 でも同じく拒否される。
+      {"op(300, xfx, +).\nuse_module(library(local_plus_postfix)).\n",
+       "false.", "an operator cannot be both infix and postfix"},
+      // ISO 核に無い user 中置演算子と library 局所後置演算子の衝突も拒否される。
+      {"op(300, xfx, ~~~).\n:- use_module(library(local_custom_postfix)).\ncurrent_op(P, T, ~~~).\n",
+       "P = 300, T = xfx.", "an operator cannot be both infix and postfix"},
+      // 空インポートリストで import_ops を通さず、export_ops → commit_op_request 経路でも set_aside_ops を検査する。
+      {"op(300, xfx, ~~~).\n:- use_module(library(local_export_postfix), []).\ncurrent_op(P, T, ~~~).\n",
+       "P = 300, T = xfx.", "permission_error(create,operator,~~~)"},
+      // op(450, xfx, +) は ISO 核の yfx と退避中の user の xfy の両方を覆うため、op(0, xfx, +) 後に
+      // op(300, xf, +) を置いても復帰後に user の xfy と共存せず、user 側の 300 xfy + も残る。
+      {"op(300, xfy, +).\n:- use_module(library(local_override_postfix)).\n"
+       "local_override_postfix:p(X), X == '+'(a), "
+       "findall(P-S, local_override_postfix:current_op(P, S, +), L), current_op(300, xfy, +).\n",
+       "L = [200-fy,300-xf].", ""},
+  }};
+  for (const Session& item : cases) check_session(item);
+}
+
 }  // namespace
 
 int main() {
@@ -73,5 +99,6 @@ int main() {
       {":- use_module(library(keptops)).\nuse_module(library(rejectops)).\ncurrent_op(P, T, ===).\n", "false.", ""},
   }};
   for (const Session& item : cases) check_session(item);
+  check_local_op_conflicts();
   return mosa_test::failures();
 }
