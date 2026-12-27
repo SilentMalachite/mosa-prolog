@@ -487,13 +487,15 @@ void cmake_bracket_paths() {
   }
 }
 
-// BUG-05 2次レビュー修正: '.'/2 ゴール（IrTag::List）も '.'/1 や '.'/3 と同じく未定義呼び出し警告の対象になり、
-// 定義済みの '.'/2 には誤警告が出ないことを確かめる。
+// BUG-05 2次・3次レビュー修正: '.'/2 ゴール（IrTag::List）も '.'/1 や '.'/3 と同じく未定義呼び出し警告の対象になり、
+// catch/3 内の変数付きゴール（ADR 0014 の IrTag::Call 経路）を含め、定義済みの '.'/2 には誤警告が出ないことを確かめる。
 void check_dot_list_warnings() {
   const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_dot";
   std::filesystem::create_directories(dir);
   const auto undef_path = dir / "dot_warn.pl";
-  write_file(undef_path, "a :- '.'(x).\nb :- [x].\nc :- user:[x].\nd :- \\+ [x].\ne :- '.'(x, y, z).\n");
+  write_file(undef_path,
+             "a :- '.'(x).\nb :- [x].\nc :- user:[x].\nd :- \\+ [x].\ne :- '.'(x, y, z).\n"
+             "f(V) :- catch(([x], V), _, true).\n");
   const auto undef = mosa::codegen::translate_program(mosa::utf8_from_path(undef_path), {});
   check(undef.ok && undef.diagnostic.empty(), "dot_warn.pl translates: " + undef.diagnostic);
   check(has(undef.warnings, "dot_warn.pl:1:") && has(undef.warnings, ":- dynamic('.'/1)."),
@@ -506,8 +508,10 @@ void check_dot_list_warnings() {
         "negated \\+ [x] (dot/2) warns: " + undef.warnings);
   check(has(undef.warnings, "dot_warn.pl:5:") && has(undef.warnings, ":- dynamic('.'/3)."),
         "dot/3 warns: " + undef.warnings);
+  check(has(undef.warnings, "dot_warn.pl:6:") && has(undef.warnings, "./2"),
+        "catch Call ([x], V) (dot/2) warns: " + undef.warnings);
   const auto def_path = dir / "dot_defined.pl";
-  write_file(def_path, "'.'(a, []).\nq :- [a], user:[a], \\+ [a].\n");
+  write_file(def_path, "'.'(a, []).\nq :- [a], user:[a], \\+ [a].\nr(V) :- catch(([a], V), _, true).\n");
   const auto defined = mosa::codegen::translate_program(mosa::utf8_from_path(def_path), {});
   check(defined.ok && defined.warnings.empty(), "defined dot/2 emits no warnings: " + defined.warnings);
 }

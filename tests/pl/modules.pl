@@ -194,6 +194,13 @@ test(m28_dot_alias_meta, predicate_property(m28_q(_, _), meta_predicate(M)), sol
 test(m28_dot_alias_call, m28_q(X = 1, _), solutions([X = 1])).
 test(m28_dot_back_meta, m28_back_meta(M), solutions([M = '.'(0, ?)])).
 test(m28_dot_back_call, m28_back_call(X), solutions([X = 1])).
+% BUG-05 3次レビュー Low 修正: \+ [...] と \+ M:[...] の先行翻訳（emit_walk.cpp）を diff_tests_pl で検証する。
+test(m28_dot_not_fail, \+ m28_dot:[X = 1, _], fail).
+test(m28_dot_not_unbound, (\+ m28_dot:[X = 1, _] -> fail ; var(X)), true).
+test(m28_dot_not_true, \+ m28_dot:[fail, _], true).
+test(m28_dot_back_not_fail, m28_back_not_fail(_), fail).
+test(m28_dot_back_not_unbound, (m28_back_not_fail(X) -> fail ; var(X)), true).
+test(m28_dot_back_not_true, m28_back_not_true, true).
 
 % 非終端記号の Name//Arity は Name/(Arity+2) の意味で書き出し・取り込みの表に書ける（ADR 0024 改訂 3）。
 :- use_module('modules/dcg_export.pl', [dcg_item//1]).
