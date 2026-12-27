@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -216,12 +217,172 @@ void check_same_heap_shared_subterm_vars() {
 
 }  // namespace
 
+// 片側だけ共有 DAG・他方が非共有の展開木でも、ペア単位で正しく比較できること。
+void check_dag_vs_tree() {
+  mosa::AtomTable left_atoms;
+  mosa::Heap left_heap(left_atoms);
+  mosa::AtomTable right_atoms;
+  mosa::Heap right_heap(right_atoms);
+  (void)right_atoms.intern("pad_for_id_shift");
+
+  const auto lf = left_atoms.intern("f");
+  const auto lg = left_atoms.intern("g");
+  const auto rf = right_atoms.intern("f");
+  const auto rg = right_atoms.intern("g");
+  const mosa::Cell s =
+      left_heap.structure(lg, std::array<mosa::Cell, 2>{left_heap.atom(left_atoms.intern("a")),
+                                                        left_heap.atom(left_atoms.intern("b"))});
+  const mosa::Cell dag = left_heap.structure(lf, std::array<mosa::Cell, 2>{s, s});
+
+  const mosa::Cell ra = right_heap.atom(right_atoms.intern("a"));
+  const mosa::Cell rb = right_heap.atom(right_atoms.intern("b"));
+  const mosa::Cell rc = right_heap.atom(right_atoms.intern("c"));
+  const mosa::Cell tree_eq = right_heap.structure(
+      rf, std::array<mosa::Cell, 2>{right_heap.structure(rg, std::array<mosa::Cell, 2>{ra, rb}),
+                                    right_heap.structure(rg, std::array<mosa::Cell, 2>{ra, rb})});
+  const mosa::Cell tree_ne = right_heap.structure(
+      rf, std::array<mosa::Cell, 2>{right_heap.structure(rg, std::array<mosa::Cell, 2>{ra, rb}),
+                                    right_heap.structure(rg, std::array<mosa::Cell, 2>{ra, rc})});
+  mosa_test::check(mosa::same_term(left_heap, dag, {}, right_heap, tree_eq, {}), "dag vs unfolded tree equal");
+  mosa_test::check(!mosa::same_term(left_heap, dag, {}, right_heap, tree_ne, {}), "dag vs unfolded tree mismatch");
+}
+
+// 別 AtomTable で数値アトム ID がずれていても、名前で正しく比較する（L-1）。
+void check_shifted_atom_ids() {
+  mosa::AtomTable left_atoms;
+  mosa::Heap left_heap(left_atoms);
+  mosa::AtomTable right_atoms;
+  mosa::Heap right_heap(right_atoms);
+  (void)right_atoms.intern("shift_0");
+  (void)right_atoms.intern("shift_1");
+  (void)right_atoms.intern("shift_2");
+
+  const mosa::Cell lf = make_unary_cycle(left_atoms, left_heap, "f", 1);
+  const mosa::Cell rf = make_unary_cycle(right_atoms, right_heap, "f", 1);
+  const mosa::Cell rg = make_unary_cycle(right_atoms, right_heap, "g", 1);
+  mosa_test::check(left_atoms.intern("f") != right_atoms.intern("f"), "shifted functor ids differ");
+  mosa_test::check(mosa::same_term(left_heap, lf, {}, right_heap, rf, {}), "shifted ids cyclic f == f");
+  mosa_test::check(!mosa::same_term(left_heap, lf, {}, right_heap, rg, {}), "shifted ids cyclic f != g");
+
+  const mosa::Cell la = left_heap.atom(left_atoms.intern("a"));
+  const mosa::Cell ra = right_heap.atom(right_atoms.intern("a"));
+  const mosa::Cell rb = right_heap.atom(right_atoms.intern("b"));
+  mosa_test::check(left_atoms.intern("a") != right_atoms.intern("a"), "shifted atom ids differ");
+  mosa_test::check(mosa::same_term(left_heap, la, {}, right_heap, ra, {}), "shifted ids atom a == a");
+  mosa_test::check(!mosa::same_term(left_heap, la, {}, right_heap, rb, {}), "shifted ids atom a != b");
+
+  const mosa::Cell ldag = make_struct_dag(left_atoms, left_heap, 70, la);
+  const mosa::Cell rdag = make_struct_dag(right_atoms, right_heap, 70, ra);
+  mosa_test::check(mosa::same_term(left_heap, ldag, {}, right_heap, rdag, {}), "shifted ids dag70 equal");
+  mosa_test::check(mosa::same_term(left_heap, la, {}, left_heap, la, {}), "same-heap atom a == a");
+  mosa_test::check(!mosa::same_term(left_heap, la, {}, left_heap, left_heap.atom(left_atoms.intern("b")), {}),
+                   "same-heap atom a != b");
+}
+
+bool hits_heap_limit(const mosa::Heap& left_heap, mosa::Cell left, const mosa::Heap& right_heap, mosa::Cell right) {
+  try {
+    (void)mosa::same_term(left_heap, left, {}, right_heap, right, {});
+  } catch (const mosa::ResourceLimit& error) {
+    return std::string_view{error.what()} == "heap_limit";
+  }
+  return false;
+}
+
+// 互いに素な周期の循環項では組表が p*q に膨張するため、PairNumbers と同様に上限で止まる（M-2）。
+void check_heap_limit() {
+  constexpr std::size_t kLimit16MiB = std::size_t{16} << 17;
+  constexpr std::size_t kLimit1MiB = std::size_t{1} << 17;
+
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms, kLimit16MiB);
+  const mosa::Cell p200 = make_unary_cycle(atoms, heap, "f", 200);
+  const mosa::Cell p201 = make_unary_cycle(atoms, heap, "f", 201);
+  mosa_test::check(mosa::same_term(heap, p200, {}, heap, p201, {}), "16 MiB allows period 200 == 201");
+
+  const mosa::Cell p2000 = make_unary_cycle(atoms, heap, "f", 2000);
+  const mosa::Cell p2001 = make_unary_cycle(atoms, heap, "f", 2001);
+  mosa_test::check(hits_heap_limit(heap, p2000, heap, p2001), "16 MiB stops period 2000 vs 2001");
+
+  // 片側だけ小さい上限でも、別ヒープ比較の両方を検査して止める。
+  mosa::AtomTable small_atoms;
+  mosa::Heap small_heap(small_atoms, kLimit1MiB);
+  mosa::AtomTable wide_atoms;
+  mosa::Heap wide_heap(wide_atoms);
+  const mosa::Cell s500 = make_unary_cycle(small_atoms, small_heap, "f", 500);
+  const mosa::Cell w501 = make_unary_cycle(wide_atoms, wide_heap, "f", 501);
+  mosa_test::check(hits_heap_limit(small_heap, s500, wide_heap, w501), "cross-heap stops when left limit is small");
+  mosa_test::check(hits_heap_limit(wide_heap, w501, small_heap, s500), "cross-heap stops when right limit is small");
+
+  // インライン 64 組以内で完結する比較は極小上限でも例外を出さない。
+  mosa::AtomTable tiny_atoms;
+  mosa::Heap tiny_heap(tiny_atoms, 1024);
+  const mosa::Cell t4 = make_unary_cycle(tiny_atoms, tiny_heap, "f", 4);
+  const mosa::Cell t5 = make_unary_cycle(tiny_atoms, tiny_heap, "f", 5);
+  mosa_test::check(mosa::same_term(tiny_heap, t4, {}, tiny_heap, t5, {}), "tiny heap inline cycle 4 == 5");
+}
+
+mosa::Cell make_var_list(mosa::Heap& heap, std::span<const mosa::Cell> vars, mosa::Cell tail) {
+  mosa::Cell list = tail;
+  for (std::size_t index = vars.size(); index > 0; --index) {
+    list = heap.list(vars[index - 1U], list);
+  }
+  return list;
+}
+
+// 多数変数・多数名前表の移行（inline 64 / linear 32 超）と先頭一致優先を確認する（L-3）。
+void check_many_vars_and_names() {
+  constexpr std::size_t kVars = 1000;
+  mosa::AtomTable left_atoms;
+  mosa::Heap left_heap(left_atoms);
+  mosa::AtomTable right_atoms;
+  mosa::Heap right_heap(right_atoms);
+
+  std::vector<mosa::Cell> lvars;
+  std::vector<mosa::Cell> rvars;
+  std::vector<mosa::VarName> lnames;
+  std::vector<mosa::VarName> rnames;
+  for (std::size_t i = 0; i < kVars; ++i) {
+    const mosa::Cell lv = left_heap.fresh_ref();
+    const mosa::Cell rv = right_heap.fresh_ref();
+    lvars.push_back(lv);
+    rvars.push_back(rv);
+    const std::string label = "V" + std::to_string(i);
+    lnames.push_back(mosa::VarName{label, lv});
+    rnames.push_back(mosa::VarName{label, rv});
+  }
+  // 同一セルに重複した名前がある場合、先頭のエントリを優先する。
+  lnames.push_back(mosa::VarName{"DUP_L", lvars[0]});
+  rnames.push_back(mosa::VarName{"DUP_R", rvars[0]});
+
+  const mosa::Cell llist = make_var_list(left_heap, lvars, left_heap.atom(left_atoms.intern("[]")));
+  const mosa::Cell rlist = make_var_list(right_heap, rvars, right_heap.atom(right_atoms.intern("[]")));
+  mosa_test::check(mosa::same_term(left_heap, llist, {}, right_heap, rlist, {}), "1000 vars unnamed equal");
+  mosa_test::check(mosa::same_term(left_heap, llist, lnames, right_heap, rlist, rnames),
+                   "1000 vars named equal with duplicate tail");
+
+  rnames[kVars - 1U].name = "OTHER";
+  mosa_test::check(!mosa::same_term(left_heap, llist, lnames, right_heap, rlist, rnames),
+                   "1000 vars last name mismatch");
+
+  // 末尾だけ先頭変数と共有させ、全単射違反を検出する。
+  const mosa::Cell rshared = make_var_list(right_heap, std::span{rvars}.first(kVars - 1U),
+                                           right_heap.list(rvars[0], right_heap.atom(right_atoms.intern("[]"))));
+  mosa_test::check(!mosa::same_term(left_heap, llist, {}, right_heap, rshared, {}),
+                   "1000 vars bijection violation at tail");
+}
+
 int main() {
   check_single_branch_cycles();
   check_multi_branch_cycles();
   check_cycles_with_vars();
   check_shared_dag_depth(64, "dag64");
+  check_shared_dag_depth(65, "dag65");
+  check_shared_dag_depth(128, "dag128");
   check_shared_dag_depth(300, "dag300");
   check_same_heap_shared_subterm_vars();
+  check_dag_vs_tree();
+  check_shifted_atom_ids();
+  check_heap_limit();
+  check_many_vars_and_names();
   return mosa_test::failures();
 }

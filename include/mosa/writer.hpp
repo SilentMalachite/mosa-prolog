@@ -84,6 +84,8 @@ using WriteReplace = WriteCut (*)(void* context, Cell term, std::string& out, Wr
 [[nodiscard]] std::string full_stop_after(std::string_view text);
 
 // 複合項の組を覚えて辿るので、巡回する項や共有 DAG でも有限歩で止まる。
+// 使用中ヒープ語数を超えた組表の枠バイト数は PairNumbers と同様に Heap::limit() へ数え、超過時は
+// ResourceLimit("heap_limit") を投げる（ADR 0010 改訂 6）。
 [[nodiscard]] bool same_term(const Heap& left_heap, Cell left, std::span<const VarName> left_names,
                              const Heap& right_heap, Cell right, std::span<const VarName> right_names);
 
