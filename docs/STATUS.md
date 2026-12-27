@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Completed Wave 2 Task 5 (BUG-01) incl. review fixes M-1, M-2, L-1..L-3 and ADR 0010 #6.
+- **Last done:** Completed Wave 2 Task 5 (BUG-01) incl. R1/R2 review fixes and ADR 0010 #6.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 299/299 (9 deep-stack tests run outside the sandbox), diff 7,455/7,455.
 - **Sanitizers:** Debug ASan/UBSan `term_equal`, `writer*`, `roundtrip`, `bigint_heap` (5/5) pass.

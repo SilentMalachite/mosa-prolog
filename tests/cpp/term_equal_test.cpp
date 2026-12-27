@@ -215,8 +215,6 @@ void check_same_heap_shared_subterm_vars() {
   mosa_test::check(mosa::same_term(heap, h2, {}, heap, h2, {}), "same-heap shared subterm h(s,v2,s) == h(s,v2,s)");
 }
 
-}  // namespace
-
 // 片側だけ共有 DAG・他方が非共有の展開木でも、ペア単位で正しく比較できること。
 void check_dag_vs_tree() {
   mosa::AtomTable left_atoms;
@@ -321,6 +319,37 @@ void check_heap_limit() {
   mosa_test::check(mosa::same_term(tiny_heap, t4, {}, tiny_heap, t5, {}), "tiny heap inline cycle 4 == 5");
 }
 
+// 64 組のインライン枠を埋めた直後の 65 個目が不一致の Str なら、表を拡張・課金せず false を返す（L-2）。
+void check_mismatch_at_65th_str_no_grow() {
+  mosa::AtomTable atoms;
+  mosa::Heap tiny_heap(atoms, 100);
+  const mosa::Cell a = tiny_heap.atom(atoms.intern("a"));
+  const std::array<mosa::Cell, 7> elems7{a, a, a, a, a, a, a};
+  const std::array<mosa::Cell, 9> elems9{a, a, a, a, a, a, a, a, a};
+  const mosa::Cell c7 = make_list_cycle(tiny_heap, elems7);
+  const mosa::Cell c9 = make_list_cycle(tiny_heap, elems9);
+
+  // pair/2 の 1 組と C7×C9 の 63 組でインライン 64 枠をちょうど使い切り、65 個目で第 2 引数を比べる。
+  const auto pair_fn = atoms.intern("pair");
+  const auto f = atoms.intern("f");
+  const auto g = atoms.intern("g");
+  const mosa::Cell fa = tiny_heap.structure(f, std::array<mosa::Cell, 1>{a});
+  const mosa::Cell ga = tiny_heap.structure(g, std::array<mosa::Cell, 1>{a});
+  const mosa::Cell faa = tiny_heap.structure(f, std::array<mosa::Cell, 2>{a, a});
+
+  const mosa::Cell left = tiny_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c7, fa});
+  const mosa::Cell right_diff_fn = tiny_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c9, ga});
+  const mosa::Cell right_diff_arity = tiny_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c9, faa});
+  const mosa::Cell right_same_fn = tiny_heap.structure(pair_fn, std::array<mosa::Cell, 2>{c9, fa});
+
+  mosa_test::check(!mosa::same_term(tiny_heap, left, {}, tiny_heap, right_diff_fn, {}),
+                   "65th mismatching functor returns false without growing");
+  mosa_test::check(!mosa::same_term(tiny_heap, left, {}, tiny_heap, right_diff_arity, {}),
+                   "65th mismatching arity returns false without growing");
+  mosa_test::check(hits_heap_limit(tiny_heap, left, tiny_heap, right_same_fn),
+                   "65th matching Str still grows and hits tiny heap limit");
+}
+
 mosa::Cell make_var_list(mosa::Heap& heap, std::span<const mosa::Cell> vars, mosa::Cell tail) {
   mosa::Cell list = tail;
   for (std::size_t index = vars.size(); index > 0; --index) {
@@ -329,22 +358,26 @@ mosa::Cell make_var_list(mosa::Heap& heap, std::span<const mosa::Cell> vars, mos
   return list;
 }
 
-// 多数変数・多数名前表の移行（inline 64 / linear 32 超）と先頭一致優先を確認する（L-3）。
+// 多数変数・多数名前表の移行（inline 64 / linear 32 超）と昇格後の共有変数一致を確認する（H-1, L-3）。
 void check_many_vars_and_names() {
   constexpr std::size_t kVars = 1000;
   mosa::AtomTable left_atoms;
   mosa::Heap left_heap(left_atoms);
   mosa::AtomTable right_atoms;
   mosa::Heap right_heap(right_atoms);
+  (void)right_heap.fresh_ref();
 
   std::vector<mosa::Cell> lvars;
+  std::vector<mosa::Cell> lvars2;
   std::vector<mosa::Cell> rvars;
   std::vector<mosa::VarName> lnames;
   std::vector<mosa::VarName> rnames;
   for (std::size_t i = 0; i < kVars; ++i) {
     const mosa::Cell lv = left_heap.fresh_ref();
+    const mosa::Cell lv2 = left_heap.fresh_ref();
     const mosa::Cell rv = right_heap.fresh_ref();
     lvars.push_back(lv);
+    lvars2.push_back(lv2);
     rvars.push_back(rv);
     const std::string label = "V" + std::to_string(i);
     lnames.push_back(mosa::VarName{label, lv});
@@ -354,22 +387,64 @@ void check_many_vars_and_names() {
   lnames.push_back(mosa::VarName{"DUP_L", lvars[0]});
   rnames.push_back(mosa::VarName{"DUP_R", rvars[0]});
 
-  const mosa::Cell llist = make_var_list(left_heap, lvars, left_heap.atom(left_atoms.intern("[]")));
-  const mosa::Cell rlist = make_var_list(right_heap, rvars, right_heap.atom(right_atoms.intern("[]")));
-  mosa_test::check(mosa::same_term(left_heap, llist, {}, right_heap, rlist, {}), "1000 vars unnamed equal");
+  // 昇格後に先頭・中央・末尾の既出変数が再出現する共有リストを作る。
+  auto with_revisits = [](mosa::Heap& heap, mosa::AtomTable& atoms, const std::vector<mosa::Cell>& vars) {
+    std::vector<mosa::Cell> seq = vars;
+    seq.push_back(vars[0]);
+    seq.push_back(vars[kVars / 2U]);
+    seq.push_back(vars[kVars - 1U]);
+    return make_var_list(heap, seq, heap.atom(atoms.intern("[]")));
+  };
+  const mosa::Cell llist = with_revisits(left_heap, left_atoms, lvars);
+  const mosa::Cell llist2 = with_revisits(left_heap, left_atoms, lvars2);
+  const mosa::Cell rlist = with_revisits(right_heap, right_atoms, rvars);
+  mosa_test::check(lvars[0].raw() != lvars2[0].raw(), "same-heap distinct var cells differ");
+  mosa_test::check(mosa::same_term(left_heap, llist, {}, right_heap, rlist, {}),
+                   "1000 vars with shared revisits cross-heap equal");
+  mosa_test::check(mosa::same_term(left_heap, llist, {}, left_heap, llist2, {}),
+                   "1000 vars with shared revisits same-heap distinct cells equal");
   mosa_test::check(mosa::same_term(left_heap, llist, lnames, right_heap, rlist, rnames),
-                   "1000 vars named equal with duplicate tail");
+                   "1000 vars named equal with shared revisits and duplicate tail");
 
   rnames[kVars - 1U].name = "OTHER";
   mosa_test::check(!mosa::same_term(left_heap, llist, lnames, right_heap, rlist, rnames),
                    "1000 vars last name mismatch");
-
-  // 末尾だけ先頭変数と共有させ、全単射違反を検出する。
-  const mosa::Cell rshared = make_var_list(right_heap, std::span{rvars}.first(kVars - 1U),
-                                           right_heap.list(rvars[0], right_heap.atom(right_atoms.intern("[]"))));
-  mosa_test::check(!mosa::same_term(left_heap, llist, {}, right_heap, rshared, {}),
-                   "1000 vars bijection violation at tail");
 }
+
+// 昇格後（64 変数超）の全単射違反（片側共有・逆側共有・既出変数の交差）を検出する（H-1）。
+void check_many_vars_bijection_mismatch() {
+  constexpr std::size_t kVars = 1000;
+  mosa::AtomTable left_atoms;
+  mosa::Heap left_heap(left_atoms);
+  mosa::AtomTable right_atoms;
+  mosa::Heap right_heap(right_atoms);
+
+  std::vector<mosa::Cell> lvars;
+  std::vector<mosa::Cell> rvars;
+  for (std::size_t i = 0; i < kVars; ++i) {
+    lvars.push_back(left_heap.fresh_ref());
+    rvars.push_back(right_heap.fresh_ref());
+  }
+  const mosa::Cell lnil = left_heap.atom(left_atoms.intern("[]"));
+  const mosa::Cell rnil = right_heap.atom(right_atoms.intern("[]"));
+  const mosa::Cell lfresh = left_heap.fresh_ref();
+  const mosa::Cell rfresh = right_heap.fresh_ref();
+
+  const mosa::Cell l_extra = make_var_list(left_heap, lvars, left_heap.list(lfresh, lnil));
+  const mosa::Cell r_extra = make_var_list(right_heap, rvars, right_heap.list(rfresh, rnil));
+  const mosa::Cell l_revisit0 = make_var_list(left_heap, lvars, left_heap.list(lvars[0], lnil));
+  const mosa::Cell r_revisit0 = make_var_list(right_heap, rvars, right_heap.list(rvars[0], rnil));
+  const mosa::Cell r_revisit1 = make_var_list(right_heap, rvars, right_heap.list(rvars[1], rnil));
+
+  mosa_test::check(!mosa::same_term(left_heap, l_extra, {}, right_heap, r_revisit0, {}),
+                   "1000 vars right-only sharing mismatch");
+  mosa_test::check(!mosa::same_term(left_heap, l_revisit0, {}, right_heap, r_extra, {}),
+                   "1000 vars left-only sharing mismatch");
+  mosa_test::check(!mosa::same_term(left_heap, l_revisit0, {}, right_heap, r_revisit1, {}),
+                   "1000 vars crossed known vars mismatch");
+}
+
+}  // namespace
 
 int main() {
   check_single_branch_cycles();
@@ -383,6 +458,8 @@ int main() {
   check_dag_vs_tree();
   check_shifted_atom_ids();
   check_heap_limit();
+  check_mismatch_at_65th_str_no_grow();
   check_many_vars_and_names();
+  check_many_vars_bijection_mismatch();
   return mosa_test::failures();
 }
