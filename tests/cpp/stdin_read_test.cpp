@@ -262,6 +262,115 @@ void check_resumed_close() {
                "a doubled quote after a resumed quote");
 }
 
+// 未閉鎖のパイプ / 端末を模す streambuf。未読が空のときに !closed_ で underflow が呼ばれたら、実機では永久ブロックする
+// 箇所なので blocked_ を立てて即座に EOF を返し、ハングさせず決定的に検出する。
+class LivePipeBuf : public std::streambuf {
+ public:
+  void push(std::string_view chunk) { pending_.append(chunk.data(), chunk.size()); }
+  void close() { closed_ = true; }
+  [[nodiscard]] bool blocked() const { return blocked_; }
+
+ protected:
+  int_type underflow() override {
+    if (pos_ < pending_.size()) {
+      current_ = pending_[pos_++];
+      setg(&current_, &current_, &current_ + 1);
+      return traits_type::to_int_type(current_);
+    }
+    if (!closed_) blocked_ = true;
+    return traits_type::eof();
+  }
+
+ private:
+  std::string pending_;
+  std::size_t pos_ = 0;
+  bool closed_ = false;
+  bool blocked_ = false;
+  char current_ = 0;
+};
+
+// console.cpp の先読み返却バッファはプロセス全体で共有されるため、スコープ終了時に必ず空にする。
+class LivePipeScope {
+ public:
+  explicit LivePipeScope(LivePipeBuf& pipe) : old_(std::cin.rdbuf(&pipe)) { std::cin.clear(); }
+  LivePipeScope(const LivePipeScope&) = delete;
+  LivePipeScope& operator=(const LivePipeScope&) = delete;
+  ~LivePipeScope() {
+    std::stringstream empty;
+    std::cin.rdbuf(empty.rdbuf());
+    std::cin.clear();
+    while (mosa::standard_input_get() != EOF) {
+    }
+    mosa::standard_input_clear();
+    std::cin.rdbuf(old_);
+    std::cin.clear();
+  }
+
+ private:
+  std::streambuf* old_;
+};
+
+void check_open_pipe_case(std::string_view first_chunk, std::string_view first_goal, std::string_view label) {
+  LivePipeBuf pipe;
+  LivePipeScope scope(pipe);
+  auto machine = mosa::Machine::create();
+  pipe.push(first_chunk);
+  const bool first_ok = machine->query(std::string{first_goal}).kind == mosa::StopKind::Success;
+  mosa_test::check(first_ok, std::string{label} + " first query");
+  mosa_test::check(!pipe.blocked(), std::string{label} + " must not block on open pipe");
+  pipe.push("b.\n");
+  const bool second_ok = machine->query("read(Y), Y == b.").kind == mosa::StopKind::Success;
+  mosa_test::check(second_ok && !pipe.blocked(), std::string{label} + " second read b");
+  pipe.close();
+  const bool eof_ok = machine->query("read(E), E == end_of_file.").kind == mosa::StopKind::Success;
+  mosa_test::check(eof_ok && !pipe.blocked(), std::string{label} + " eof after close");
+}
+
+void check_open_pipe_invalid_utf8() {
+  const std::string_view err = "catch(read(_), error(representation_error(character), _), true).";
+  const std::string_view rep = "set_prolog_flag(invalid_utf8, replace), read(X), X == a.";
+  check_open_pipe_case("% \x80 /*\na.\n", err, "open pipe line comment /* (error)");
+  check_open_pipe_case("% \x80 '\na.\n", err, "open pipe line comment quote (error)");
+  check_open_pipe_case("/* \x80 ' */ a.\n", err, "open pipe block comment quote (error)");
+  check_open_pipe_case("% \x80 /*\na.\n", rep, "open pipe line comment /* (replace)");
+  check_open_pipe_case("% \x80 '\na.\n", rep, "open pipe line comment quote (replace)");
+  check_open_pipe_case("/* \x80 ' */ a.\n", rep, "open pipe block comment quote (replace)");
+}
+
+void check_comment_invalid_utf8_and_watermark() {
+  const std::string_view err = "catch(read(_), error(representation_error(character), _), true).";
+  const std::string_view rep = "set_prolog_flag(invalid_utf8, replace), read(X), X == a.";
+  check_pulled("% \x80 /*\na.\n", err, "bad utf8 in line comment with /*");
+  check_pulled("% \x80 '\na.\n", rep, "bad utf8 in line comment with quote");
+  check_pulled("/* \x80 ' */ a.\n", rep, "bad utf8 in block comment with quote");
+  check_left("% \x80 '\na.\n'b'.\n", err, "\n'b'.\n", "line comment invalid utf8 keeps next line");
+  check_left("% \x80 '\na.\n'b'.\n",
+             "catch(read(_), error(representation_error(character), _), true), read(Y), Y == b.", "\n",
+             "line comment invalid utf8 then read b (error)");
+  check_left("% \x80 '\na.\n'b'.\n",
+             "set_prolog_flag(invalid_utf8, replace), read(X), X == a, read(Y), Y == b.", "\n",
+             "line comment invalid utf8 then read b (replace)");
+  // 1 回目が b.\n まで先読みし、U+FFFD 置換後の 2 回目が a. で縮んで止まるケース。初期 had 水位と生バイト復元を検証。
+  const std::string_view conv_rep =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+      "set_prolog_flag(invalid_utf8, replace), read(A), A == a.";
+  check_left("a.\x80\nb.\n", conv_rep, "\x80\nb.\n", "watermark returns raw bytes past shrunk splice");
+  check_left("a.\x80\nb.\n",
+             "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+             "set_prolog_flag(invalid_utf8, replace), read(A), A == a, "
+             "set_prolog_flag(invalid_utf8, error), "
+             "catch(get_char(_), error(representation_error(character), _), true), read(B), B == b.",
+             "\n", "raw bad byte stays error after shrunk splice");
+  check_left("a\x80.\x81\nb.\n", conv_rep, "\x81\nb.\n", "multi-splice shrink restores raw bytes");
+  check_left("% \x80 '\na.\nz",
+             "peek_char(P), P == '%', set_prolog_flag(invalid_utf8, replace), read(A), A == a.", "\nz",
+             "peek_char floor kept across splice");
+  bool ok = false;
+  const std::string rest =
+      after_end({"% \x80\nfoo.", "", "bar\n"}, "set_prolog_flag(invalid_utf8, replace), read(X), X == foo.", ok);
+  mosa_test::check(ok && rest == "bar\n", "ctrl-d after invalid utf8 comment keeps next chunk [" + rest + "]");
+}
+
 }  // namespace
 
 int main() {
@@ -274,5 +383,7 @@ int main() {
   check_mapped_ends();
   check_scouted_ends();
   check_resumed_close();
+  check_open_pipe_invalid_utf8();
+  check_comment_invalid_utf8_and_watermark();
   return mosa_test::failures();
 }

@@ -65,6 +65,7 @@ struct Intake {
   ReadOutcome outcome;
   std::size_t consumed = 0;
   bool io_error = false;
+  bool ended = false;
 };
 
 bool raise_inst(Impl& machine, const Goal& goal) {
@@ -292,11 +293,24 @@ class SpliceGuard {
   std::vector<Splice> splices_;
 };
 
-// 構文の誤りは、その項の終止符まで進めてから出す。
-void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, const SyntaxFailure& failure,
-                  std::size_t consumed, Cell culprit) {
+// 項（または誤り）の後ろに標準入力から足した字（from から先）を、読み取り口へ返す。終止符を確かめるためだけに読んだ字で、
+// 返さないと user_input に残り、REPL が次の行として読めない（レビュー M12）。peek_char が前に取り込んだ字は残す。
+void give_back(Stream& stream, std::size_t from) {
+  if (stream.kind != Stream::Kind::Standard) return;
+  while (stream.bytes.size() > from) {
+    standard_input_unget(stream.bytes.back());
+    stream.bytes.pop_back();
+  }
+  stream.returned_end = std::min(stream.returned_end, stream.bytes.size());
+}
+
+// 構文の誤りは、その項の終止符まで進めてから出す。ヒープ確保の前に一時置換の復元と先読み返却を済ませる。
+void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& guard, std::size_t had,
+                  const SyntaxFailure& failure, std::size_t consumed, Cell culprit) {
   if (failure.reason == SyntaxReason::InvalidUtf8) {
     // 置き換える位置が見つからないときだけここに来る。進めずに出す。
+    guard.restore();
+    give_back(stream, std::max(had, stream.cursor));
     raise_formal(machine, formal_representation(machine, "character"), goal.name, goal.arity);
     return;
   }
@@ -304,6 +318,8 @@ void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, const SyntaxF
   const Spot spot = at_token(stream, slice, failure.byte);
   const std::size_t take = consumed > slice.size() ? slice.size() : consumed;
   advance_slice(stream, slice.substr(0, take));
+  guard.restore();
+  give_back(stream, std::max(had, stream.cursor));
   const Cell key = machine.heap.atom(machine.atoms.intern(syntax_key(failure.reason)));
   raise_formal_extra(machine, formal_syntax(machine, key), goal.name, goal.arity,
                      syntax_place(machine, culprit, spot, failure.token));
@@ -406,16 +422,6 @@ ReadTerm eof_term(Impl& machine) {
   return term;
 }
 
-// 項（または誤り）の後ろに標準入力から足した字（from から先）を、読み取り口へ返す。終止符を確かめるためだけに読んだ字で、
-// 返さないと user_input に残り、REPL が次の行として読めない（レビュー M12）。peek_char が前に取り込んだ字は残す。
-void give_back(Stream& stream, std::size_t from) {
-  if (stream.kind != Stream::Kind::Standard) return;
-  while (stream.bytes.size() > from) {
-    standard_input_unget(stream.bytes.back());
-    stream.bytes.pop_back();
-  }
-}
-
 // 標準入力から、読み手が止まりうるところ（Lexer::scout）か終わりまで足す。足すたびに頭から読み直すと、時間が
 // 項の長さの 2 乗で伸びた（19 KB のリストで 8 秒、stdin_scale_test）。読み手が終止符で止まるのは、その後ろの字が
 // 届いたとき（Lexer::may_end_before_last）だけなので、間の字で読み直しても結果は変わらない。その字が引用や注釈の
@@ -469,9 +475,9 @@ bool pull_to_mark(const Impl& machine, Stream& stream, bool& ended, bool& io_err
 }
 
 // 演算子は呼び手の文脈モジュールの見え方で読む（ADR 0006）。
-Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module) {
-  const std::size_t had = stream.bytes.size();
-  bool ended = false;
+// 一時置換（U+FFFD）中に give_back すると置換バイトの返却や 2 回目以降の初期水位 had の上書きを招くため、
+// 先読みの返却は deliver が restore_splices を終えた直後に初期水位 had を使って一括で行う。
+Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool ended = false) {
   Lexer::Scout scout;
   while (true) {
     const std::string_view slice = rest(stream);
@@ -483,19 +489,17 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module) {
     const std::size_t consumed = reader.consumed();
     // 標準入力は、読んだ先に字が残るか本当の終端まで足す。項が閉じても終止符が切れ目の最後の字なら、
     // 次の字を見るまで終止符と決まらない（6.4.8、1. の次が 5 なら 1.5）。次の字が無ければ終端の前の終止符である。
-    // 誤りでも返す。成功と失敗とで REPL に渡る字を変えない（Grok レビュー）。
     if (consumed < slice.size()) {
-      give_back(stream, std::max(had, stream.cursor + consumed));
-      return Intake{std::move(outcome), consumed, false};
+      return Intake{std::move(outcome), consumed, false, ended};
     }
     // 終わりに当たった後は読み直した結果を返す。もう一度読むと、端末の Ctrl-D 1 回で 2 回終わりを見る。
     bool io_error = false;
     if (ended || !pull_to_mark(machine, stream, ended, io_error, scout)) {
-      if (io_error) return Intake{{}, 0, true};
+      if (io_error) return Intake{{}, 0, true, ended};
       // 項が読めた後の終わりは終止符の区切りとしてだけ使う。印を残すと、端末で foo. の後の Ctrl-D が
       // REPL の次の行の読みまで終わらせる。パイプは下ろしても次の読みでまた終わりを見る。
       if (outcome.term && stream.kind == Stream::Kind::Standard) standard_input_clear();
-      return Intake{std::move(outcome), consumed, false};
+      return Intake{std::move(outcome), consumed, false, ended};
     }
   }
 }
@@ -505,15 +509,15 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module) {
 // レビュー L6）。壊れた並びの直後で止めると、注釈や引用の中の字を次の read が項として読んだ（L6 の敵対的レビュー A1）。
 // 読み直す前に、失敗した読みが作った項をヒープから捨てる。捨てないと壊れた並びの数だけ前半の項が積もり、
 // catch できる誤りの代わりに --heap-max で止まった（L6 の Codex レビュー）。読む間に GC は動かない。
-void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_mark, Intake intake, Cell term_cell,
-             const std::vector<Chosen>& chosen, Cell culprit) {
+void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_mark, std::size_t had, Intake intake,
+             Cell term_cell, const std::vector<Chosen>& chosen, Cell culprit) {
   SpliceGuard guard(stream);
   std::vector<Splice>& splices = guard.splices();
   while (!intake.io_error && intake.outcome.failure) {
     const std::optional<std::size_t> fault = next_fault(stream, intake);
     if (!fault || !splice_fffd(stream, *fault, splices)) break;
     if (machine.heap.size() >= heap_mark) machine.heap.truncate(heap_mark);
-    intake = intake_term(machine, stream, goal.module);
+    intake = intake_term(machine, stream, goal.module, intake.ended);
   }
   if (intake.io_error) {
     guard.restore();
@@ -523,14 +527,14 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
   }
   const bool refused = !machine.utf8_replace && !splices.empty();
   if (intake.outcome.failure && !refused) {
-    raise_syntax(machine, goal, stream, *intake.outcome.failure, intake.consumed, culprit);
-    guard.restore();
+    raise_syntax(machine, goal, stream, guard, had, *intake.outcome.failure, intake.consumed, culprit);
     return;
   }
   const std::string_view slice = rest(stream);
   const std::size_t take = intake.consumed > slice.size() ? slice.size() : intake.consumed;
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
+  give_back(stream, std::max(had, stream.cursor));
   if (refused) {
     raise_formal(machine, formal_representation(machine, "character"), goal.name, goal.arity);
     return;
@@ -581,8 +585,9 @@ void run_one(Impl& machine, const Goal& goal, bool term_pred) {
     return;
   }
   drop_consumed(stream);
+  const std::size_t had = stream.bytes.size();
   const std::size_t heap_mark = machine.heap.size();
-  deliver(machine, goal, stream, heap_mark, intake_term(machine, stream, goal.module), term_cell, chosen, culprit);
+  deliver(machine, goal, stream, heap_mark, had, intake_term(machine, stream, goal.module), term_cell, chosen, culprit);
 }
 
 }  // namespace

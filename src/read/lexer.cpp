@@ -199,6 +199,9 @@ std::optional<Scan> Lexer::skip_block_comment(Place start) {
 
 std::optional<Scan> Lexer::block_body(Place start) {
   const FlagScope raw(raw_, true);
+  // 注釈内の不正 UTF-8 で途中脱出すると、残りの ' や /* が注釈外の字句に化けて終止符を飲み込む。
+  // quoted_body と同じく最初の誤りだけ記録し、閉じる */ まで注釈として読み切る。
+  std::optional<Scan> first_error;
   unit_ = index_;
   while (index_ < source_.size()) {
     unit_ = index_;
@@ -206,13 +209,25 @@ std::optional<Scan> Lexer::block_body(Place start) {
     if (source_[index_] == '*' && index_ + 1 < source_.size() && source_[index_ + 1] == '/') {
       advance(U'*', 1);
       advance(U'/', 1);
+      if (first_error) {
+        failure_ = first_error;
+        return first_error;
+      }
       return std::nullopt;
     }
     const SourceChar ch = peek_char();
-    if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
+    if (!ch.valid) {
+      if (!first_error) first_error = fail_at(SyntaxReason::InvalidUtf8, {}, here());
+      static_cast<void>(skip_one());
+      continue;
+    }
     advance(ch.code, ch.bytes);
   }
   cut_ = Inside::Block;
+  if (first_error) {
+    failure_ = first_error;
+    return first_error;
+  }
   return fail_at(SyntaxReason::UnterminatedComment, "/*", start);
 }
 
@@ -224,16 +239,31 @@ std::optional<Scan> Lexer::skip_line_comment() {
 
 std::optional<Scan> Lexer::line_body() {
   const FlagScope raw(raw_, true);
+  std::optional<Scan> first_error;
   unit_ = index_;
   while (index_ < source_.size()) {
     unit_ = index_;
     const auto byte = static_cast<unsigned char>(source_[index_]);
-    if (byte == '\n' || byte == '\r') return std::nullopt;
+    if (byte == '\n' || byte == '\r') {
+      if (first_error) {
+        failure_ = first_error;
+        return first_error;
+      }
+      return std::nullopt;
+    }
     const SourceChar ch = peek_char();
-    if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
+    if (!ch.valid) {
+      if (!first_error) first_error = fail_at(SyntaxReason::InvalidUtf8, {}, here());
+      static_cast<void>(skip_one());
+      continue;
+    }
     advance(ch.code, ch.bytes);
   }
   cut_ = Inside::Line;
+  if (first_error) {
+    failure_ = first_error;
+    return first_error;
+  }
   return std::nullopt;
 }
 

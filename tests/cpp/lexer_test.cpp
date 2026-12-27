@@ -471,6 +471,48 @@ void test_scout() {
   const Scouted resumed = scout("'a\nb. ", Scout{2, Inside::Quote, U'\''});
   mosa_test::check(resumed.stop && waits(Scouted{false, resumed.state}, 2),
                    "a failure inside resumed quotes skips nothing");
+  const Scouted line_bad = scout("% \x80 a. ");
+  mosa_test::check(waits(line_bad, 6, Inside::Line) && scout("% \x80 a. \nb. ", line_bad.state).stop,
+                   "invalid utf-8 inside a line comment stays in the comment");
+  const Scouted block_bad = scout("/* \x80 a. ");
+  mosa_test::check(waits(block_bad, 7, Inside::Block) && scout("/* \x80 a. */ b. ", block_bad.state).stop,
+                   "invalid utf-8 inside a block comment stays in the comment");
+  const Scouted block_star = scout("/* \x80 *");
+  mosa_test::check(waits(block_star, 5, Inside::Block) && scout("/* \x80 */ b. ", block_star.state).stop,
+                   "a star after invalid utf-8 in a block comment is read again");
+}
+
+// BUG-04: 注釈内の不正 UTF-8 で途中脱出すると、中の /* や ' が注釈外の字句として後続を飲み込む。
+void check_bad_comment_recovers(std::string_view source, std::size_t col, std::size_t next_line,
+                                std::string_view label) {
+  mosa::Lexer lexer(source);
+  const mosa::Scan first = lexer.next();
+  mosa_test::check(first.failure && first.failure->reason == mosa::SyntaxReason::InvalidUtf8 &&
+                       first.failure->line == 1 && first.failure->column == col,
+                   std::string(label) + ": first failure");
+  mosa_test::check(lexer.release_failure(), std::string(label) + ": release");
+  const mosa::Scan name = lexer.next();
+  mosa_test::check(!name.failure && name.token.kind == mosa::TokenKind::Name && name.token.text == "a" &&
+                       name.token.line == next_line,
+                   std::string(label) + ": next atom");
+  const mosa::Scan stop = lexer.next();
+  mosa_test::check(!stop.failure && stop.token.kind == mosa::TokenKind::EndFullStop,
+                   std::string(label) + ": full stop");
+}
+
+void test_invalid_utf8_in_comments() {
+  check_bad_comment_recovers("% \x80 /*\na.", 3, 2, "line comment with /*");
+  check_bad_comment_recovers("% \x80 '\na.", 3, 2, "line comment with quote");
+  check_bad_comment_recovers("% \x80 '\ra.", 3, 2, "line comment with cr");
+  check_bad_comment_recovers("/* \x80 ' */ a.", 4, 1, "block comment with quote");
+  check_bad_comment_recovers("/* \x80 % \n */ a.", 4, 2, "block comment with percent and newline");
+  for (std::string_view eof_case : {"% \x80 /*", "/* \x80 '"}) {
+    mosa::Lexer lexer(eof_case);
+    const mosa::Scan first = lexer.next();
+    mosa_test::check(first.failure && first.failure->reason == mosa::SyntaxReason::InvalidUtf8 &&
+                         lexer.offset() == eof_case.size(),
+                     std::string("unclosed comment invalid utf-8 reaches eof: ") + std::string(eof_case));
+  }
 }
 
 }  // namespace
@@ -490,5 +532,6 @@ int main() {
   test_end_marks();
   test_next_marks();
   test_scout();
+  test_invalid_utf8_in_comments();
   return mosa_test::failures();
 }
