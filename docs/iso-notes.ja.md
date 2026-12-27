@@ -90,7 +90,7 @@ ISO/IEC 13211-1（および 13211-2/3）に対する現行の解釈決定と意�
 ## 8. モジュールと DCG（13211-2・13211-3・仕様第 5 節）
 
 - **オートロードなし**: 標準ライブラリは明示的な `use_module` でのみ利用できます。
-- **モジュール演算子**: `system` に `op(1150, fx, meta_predicate)`、`op(700, xfx, as)`、`op(600, xfy, :)` を定義しています。エクスポート演算子は `use_module/1`・`except(...)`・`reexport/1` で伝播します（明示 PI リストでは伝播しません）。`library(...)` 読み込み時は `user` 演算子表ではなく ISO コア演算子表を用います。モジュール内の `op(P, Spec, Name)`（`P > 0`）は同分類の `user`・ISO コア演算子を上書き隠蔽し、`op(0, Spec, Name)` は指定した `Spec` のみを削除・隠蔽します。
+- **モジュール演算子**: `system` に `op(1150, fx, meta_predicate)`、`op(700, xfx, as)`、`op(600, xfy, :)` を定義しています。エクスポート演算子は `use_module/1`・`except(...)`・`reexport/1` で伝播します（明示 PI リストでは伝播しません）。`library(...)` 読み込み時は `user` 演算子表ではなく ISO コア演算子表を用います。モジュール内の `op(P, Spec, Name)`（`P > 0`）は同分類の `user`・ISO コア演算子を動的シャドウしつつ定義時点で基底にある同分類演算子を自動マスクし、`op(0, Spec, Name)` は指定した `Spec` のみを削除・隠蔽します（そのため後発の異指定子 `user:op/3` は局所シャドウの解除後に見えます）。
 - **モジュールエラー**: `:- module(user, ...)` と `:- module(system, ...)` は `permission_error(create, module, Name)`、非モジュールファイルの `use_module` は `permission_error(load, source_sink, File)`、未エクスポート述語のインポートは `existence_error(procedure, M:N/A)`、異なる定義元の同名衝突は `permission_error(import_into, procedure, DefM:N/A)` です（`reexport` による同一述語の複数経路インポートは衝突しません）。
 - **節操作と `predicate_property/2`**: 未知モジュールは `existence_error(module, M)`（モジュール作成は `module/2` のみ）。`M:G` はカット透過。`meta_predicate` の `^` は先頭 `^` 連鎖の内側ゴールを修飾します。`predicate_property/2` は `defined`, `built_in`, `static`/`dynamic`, `exported`, `imported_from(M)`, `multifile`, `meta_predicate(Head)`, `number_of_clauses(N)` を報告します。`@/2`・`add_import_module/3`・`delete_import_module/2` は未実装です。
 - **DCG（13211-3）**: ADR 0024 に基づき実装しています（`Head --> Body` を読み込み時変換、`phrase/2,3` は `system`、`expand_term/2` は `library(dcg)`）。

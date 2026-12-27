@@ -156,6 +156,9 @@ bool OperatorTable::hides(std::string_view name, Specifier specifier) const {
     if (op.name != name) continue;
     if (op.priority > 0 ? same_class(op.specifier, specifier) : op.specifier == specifier) return true;
   }
+  for (const OpDef& op : shadow_masks_) {
+    if (op.name == name && op.specifier == specifier) return true;
+  }
   return false;
 }
 
@@ -181,23 +184,25 @@ void OperatorTable::define_local(int priority, Specifier specifier, std::string 
                                  std::span<const OperatorTable* const> bases) {
   assert(priority >= 0 && priority <= 1200 && known_specifier(specifier));
   if (priority == 0) {
+    // 明示的な op(0, ...) は ops_ に記録し、同じ組の自動墓石があれば取り除く。
+    erase_pair(shadow_masks_, name, specifier);
     upsert(ops_, 0, specifier, std::move(name));
     return;
   }
-  // 同分類の正の定義と、今回上書きする指定子自身の優先度 0 の印だけを消す（他指定子の明示マスクは残す）。
+  // 同分類の正の定義と、今回上書きする指定子自身の明示マスクだけを消す（他指定子の明示マスクは残す）。
   std::erase_if(ops_, [&](const OpDef& op) {
     if (op.name != name) return false;
     if (op.priority > 0) return same_class(op.specifier, specifier);
     return op.specifier == specifier;
   });
-  // 基底表に今ある同分類の異指定子だけを優先度 0 の印で隠す。基底に無い兄弟指定子へは印を残さず、
-  // 将来の user:op/3 の毒化と entries() の肥大を防ぐ。
+  // 自動墓石は今回の定義時点の基底スナップショットで張り直す。基底削除・再定義後に古い自動墓石を残さない。
+  erase_class(shadow_masks_, name, specifier);
   for (const OperatorTable* base : bases) {
     if (base == nullptr) continue;
     for (const OpDef& op : base->ops_) {
       if (op.name == name && op.priority > 0 && op.specifier != specifier &&
           same_class(op.specifier, specifier)) {
-        upsert(ops_, 0, op.specifier, name);
+        upsert(shadow_masks_, 0, op.specifier, name);
       }
     }
   }

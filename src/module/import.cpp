@@ -213,8 +213,10 @@ std::optional<Cell> add_reexports(Impl& machine, std::uint32_t from, std::uint32
   // 演算子は取り込みと同じ規則で公開する。PI のリストでは公開しない。
   if (spec.kind == ImportSpec::Kind::Only) return std::nullopt;
   for (const OpDef& op : source->export_ops) {
-    const auto known = [&op](const OpDef& old) { return same_op(old, op); };
-    if (std::ranges::none_of(target->export_ops, known)) target->export_ops.push_back(op);
+    // export_ops は先頭から順に再生する操作列なので、同じ項目が前にあれば除いて末尾へ移し、
+    // op(0, ...) を含む後発の再公開が取り込み側でも同じ最終状態になるようにする（BUG-08 R2 Medium）。
+    std::erase_if(target->export_ops, [&op](const OpDef& old) { return same_op(old, op); });
+    target->export_ops.push_back(op);
   }
   return std::nullopt;
 }

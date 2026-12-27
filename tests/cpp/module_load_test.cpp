@@ -461,6 +461,59 @@ void check_exported_zero_operator() {
   mosa_test::check(succeeds(*hide, "current_op(500, yfx, +)."), "user 500 yfx + remains untouched");
 }
 
+// BUG-08 R2 High: モジュールが局所マスク＋後置を持っていても、user 側のマスク済み指定子の op/3 や
+// 公開演算子列の user 取り込みは拒否せず、非マスク指定子の衝突だけを拒否する。
+void check_user_op_with_masked_module() {
+  const auto masked = temp_file("moz_r2_mask.pl", ":- module(moz_r2_mask, []).\n:- op(0, yfx, +).\n:- op(300, xf, +).\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(machine->load_program(":- use_module('" + masked + "').\n").ok, "load masked postfix module");
+  mosa_test::check(succeeds(*machine, "op(500, yfx, +), op(450, yfx, +), current_op(450, yfx, +)."),
+                   "user op on masked specifier succeeds");
+  mosa_test::check(succeeds(*machine, "findall(P-S, moz_r2_mask:current_op(P, S, +), [200-fy, 300-xf])."),
+                   "masked module keeps prefix and postfix without infix");
+  mosa_test::check(
+      succeeds(*machine, "catch(op(450, xfx, +), error(permission_error(create, operator, +), _), true)."),
+      "user op on unmasked infix specifier still conflicts with module postfix");
+  const auto exp_seq =
+      temp_file("moz_r2_seq.pl", ":- module(moz_r2_seq, [op(450, xfx, *), op(0, xfx, *), op(300, xf, *)]).\n");
+  auto seq = mosa::Machine::create();
+  mosa_test::check(seq->load_program(":- use_module('" + exp_seq + "').\n").ok,
+                   "exported override-delete-postfix sequence imports into user");
+  mosa_test::check(succeeds(*seq, "current_op(300, xf, *), \\+ current_op(_, yfx, *)."),
+                   "user received exported postfix *");
+  const auto exp_chain = temp_file(
+      "moz_r2_chain.pl",
+      ":- module(moz_r2_chain, [op(450, xfy, *), op(460, xfx, *), op(0, xfx, *), op(300, xf, *)]).\n");
+  auto chain = mosa::Machine::create();
+  mosa_test::check(chain->load_program(":- use_module('" + exp_chain + "').\n").ok,
+                   "exported multi-step infix-to-postfix sequence imports into user");
+  mosa_test::check(succeeds(*chain, "current_op(300, xf, *), \\+ current_op(_, yfx, *)."),
+                   "user received exported chained postfix *");
+}
+
+// BUG-08 R2 Medium: reexport 時の export_ops は重複スキップせず最新適用順へ移す。
+void check_reexport_zero_order() {
+  const auto ra0 = temp_file("moz_r2_ra0.pl", ":- module(moz_r2_ra0, [op(0, xfx, re_bar)]).\n");
+  const auto rb0 = temp_file("moz_r2_rb0.pl",
+                             ":- module(moz_r2_rb0, [op(0, xfx, re_bar), op(400, xfx, re_bar)]).\n"
+                             ":- reexport('" + ra0 + "').\n");
+  const auto rc0 = temp_file("moz_r2_rc0.pl", ":- module(moz_r2_rc0, []).\n:- use_module('" + rb0 + "').\n");
+  auto m0 = mosa::Machine::create();
+  mosa_test::check(m0->load_program(":- use_module('" + rc0 + "').\n").ok, "load reexport zero chain");
+  mosa_test::check(succeeds(*m0, "\\+ moz_r2_rb0:current_op(_, _, re_bar), \\+ moz_r2_rc0:current_op(_, _, re_bar)."),
+                   "reexported op(0) deletes operator in importer as well as reexporter");
+  const auto ra1 = temp_file("moz_r2_ra1.pl", ":- module(moz_r2_ra1, [op(400, xfx, re_foo)]).\n");
+  const auto rb1 = temp_file("moz_r2_rb1.pl",
+                             ":- module(moz_r2_rb1, [op(400, xfx, re_foo), op(0, xfx, re_foo)]).\n"
+                             ":- reexport('" + ra1 + "').\n");
+  const auto rc1 = temp_file("moz_r2_rc1.pl", ":- module(moz_r2_rc1, []).\n:- use_module('" + rb1 + "').\n");
+  auto m1 = mosa::Machine::create();
+  mosa_test::check(m1->load_program(":- use_module('" + rc1 + "').\n").ok, "load reexport restore chain");
+  mosa_test::check(
+      succeeds(*m1, "moz_r2_rb1:current_op(400, xfx, re_foo), moz_r2_rc1:current_op(400, xfx, re_foo)."),
+      "reexported positive op restores operator in importer as well as reexporter");
+}
+
 }  // namespace
 
 int main() {
@@ -496,5 +549,7 @@ int main() {
   check_nul_source();
   check_init_after_flag_restore();
   check_exported_zero_operator();
+  check_user_op_with_masked_module();
+  check_reexport_zero_order();
   return mosa_test::failures();
 }

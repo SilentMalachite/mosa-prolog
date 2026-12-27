@@ -52,6 +52,8 @@ class OperatorTable {
 
  private:
   std::vector<OpDef> ops_;
+  // define_local(priority > 0) が上書きした基底の同分類異指定子に対する自動墓石（明示的な op(0, ...) と区別する）。
+  std::vector<OpDef> shadow_masks_;
 };
 
 // 固有層、user 層（ISO の核を含む）の順に引く見え方（ADR 0006）。固有層の定義は同じ類を、優先度 0 の印は同じ指定子を隠す。

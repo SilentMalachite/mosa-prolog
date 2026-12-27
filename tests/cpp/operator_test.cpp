@@ -277,14 +277,17 @@ void check_view_override_then_zero() {
                    "deleting overridden xfx + does not resurrect global yfx +");
   mosa::OperatorTable local3;
   local3.define_local(450, mosa::Specifier::Xfx, "*", global);
-  // 基底にある yfx だけに優先度 0 の印を付け、存在しない xfy には付けない。
-  mosa_test::check(local3.entries().size() == 2, "overriding global yfx * stores only yfx tombstone and xfx def");
+  // 基底にある yfx への自動墓石は shadow_masks_ に分離されるため entries() には正定義 1 件のみが入る。
+  mosa_test::check(local3.entries().size() == 1,
+                   "overriding global yfx * keeps entries clean without auto shadow masks");
   const mosa::OperatorView view3{global, &local3};
   const auto star_redef = view3.lookup("*");
   mosa_test::check(star_redef.size() == 1 && star_redef[0].priority == 450 &&
                        star_redef[0].specifier == mosa::Specifier::Xfx,
                    "local op(450, xfx, *) replaces global 400 yfx *");
   local3.define_local(0, mosa::Specifier::Xfx, "*", global);
+  mosa_test::check(local3.hides("*", mosa::Specifier::Yfx) && !local3.hides("*", mosa::Specifier::Xfy),
+                   "after deleting local xfx *, only overridden base yfx remains hidden");
   mosa_test::check(view3.lookup("*").empty(), "deleting local 450 xfx * does not resurrect global 400 yfx *");
   mosa_test::check(view3.admits(300, mosa::Specifier::Xf, "*") == mosa::OpResult::Ok,
                    "after deleting overridden infix *, local postfix * is admitted");
@@ -339,6 +342,46 @@ void check_view_entries() {
   mosa_test::check(foo_yfx == 1, "entries keeps local foo after different-specifier zero");
 }
 
+void check_view_shadow_mask_isolated() {
+  auto global = mosa::OperatorTable::iso_core();
+  mosa_test::check(global.define(500, mosa::Specifier::Xfx, "foo") == mosa::OpResult::Ok, "define base xfx foo");
+  mosa::OperatorTable local;
+  local.define_local(400, mosa::Specifier::Yfx, "foo", global);
+  mosa_test::check(global.define(0, mosa::Specifier::Xfx, "foo") == mosa::OpResult::Ok, "remove base xfx foo");
+  local.define_local(450, mosa::Specifier::Xfy, "foo", global);
+  local.define_local(0, mosa::Specifier::Xfy, "foo", global);
+  mosa_test::check(global.define(600, mosa::Specifier::Xfx, "foo") == mosa::OpResult::Ok, "re-add base xfx foo");
+  const mosa::OperatorView view{global, &local};
+  const auto found = view.lookup("foo");
+  mosa_test::check(found.size() == 1 && found[0].priority == 600 && found[0].specifier == mosa::Specifier::Xfx,
+                   "stale auto shadow mask does not hide new global xfx foo after redefinition");
+  // 明示的な op(0, xfx, foo) は自動墓石とは異なり、後続の局所再定義でも保持される。
+  mosa::OperatorTable explicit_local;
+  explicit_local.define_local(0, mosa::Specifier::Xfx, "foo", global);
+  explicit_local.define_local(400, mosa::Specifier::Yfx, "foo", global);
+  explicit_local.define_local(450, mosa::Specifier::Xfy, "foo", global);
+  explicit_local.define_local(0, mosa::Specifier::Xfy, "foo", global);
+  const mosa::OperatorView explicit_view{global, &explicit_local};
+  mosa_test::check(explicit_view.lookup("foo").empty(), "explicit op(0, xfx, foo) survives local redefinition");
+}
+
+void check_view_late_user_after_shadow() {
+  auto global = mosa::OperatorTable::iso_core();
+  mosa::OperatorTable local;
+  local.define_local(450, mosa::Specifier::Xfx, "+", global);
+  mosa_test::check(global.define(600, mosa::Specifier::Xfy, "+") == mosa::OpResult::Ok, "late user xfy +");
+  const mosa::OperatorView view{global, &local};
+  const auto during = view.lookup("+");
+  mosa_test::check(during.size() == 2 && during[0].priority == 200 && during[0].specifier == mosa::Specifier::Fy &&
+                       during[1].priority == 450 && during[1].specifier == mosa::Specifier::Xfx,
+                   "local xfx + dynamically shadows late user xfy +");
+  local.define_local(0, mosa::Specifier::Xfx, "+", global);
+  const auto after = view.lookup("+");
+  mosa_test::check(after.size() == 2 && after[0].priority == 200 && after[0].specifier == mosa::Specifier::Fy &&
+                       after[1].priority == 600 && after[1].specifier == mosa::Specifier::Xfy,
+                   "removing local xfx + reveals late user xfy + (dynamic shadow model)");
+}
+
 }  // namespace
 
 int main() {
@@ -349,5 +392,7 @@ int main() {
   check_view_override_then_zero();
   check_view_no_future_poison();
   check_view_entries();
+  check_view_shadow_mask_isolated();
+  check_view_late_user_after_shadow();
   return mosa_test::failures();
 }

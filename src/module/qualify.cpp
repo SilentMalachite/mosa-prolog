@@ -95,7 +95,11 @@ std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vec
     Module* module = find_module(machine, name);
     if (module == nullptr) continue;
     for (const OpName& op : request.names) {
-      module->export_ops.push_back(OpDef{request.priority, request.specifier, op.text});
+      const OpDef def{request.priority, request.specifier, op.text};
+      std::erase_if(module->export_ops, [&def](const OpDef& old) {
+        return old.priority == def.priority && old.specifier == def.specifier && old.name == def.name;
+      });
+      module->export_ops.push_back(def);
     }
   }
   return std::nullopt;

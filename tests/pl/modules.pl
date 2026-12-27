@@ -453,3 +453,26 @@ test(bug08_no_future_poison,
       findall(P-S, mod_op_zero:current_op(P, S, moz_fut), L),
       op(0, yfx, moz_fut)),
      solutions([L = [500-yfx]])).
+test(bug08_user_redef_masked_star,
+     (op(420, yfx, *), current_op(420, yfx, *),
+      findall(P-S, mod_op_zero:current_op(P, S, *), L),
+      op(400, yfx, *)),
+     solutions([L = [300-xf]])).
+test(bug08_user_unmasked_conflict,
+     (catch(op(420, xfy, *), error(E, _), true), current_op(400, yfx, *)),
+     solutions([E = permission_error(create, operator, *)])).
+test(bug08_shadow_late_user,
+     (op(500, yfx, moz_sh), mod_op_zero:op(450, xfx, moz_sh),
+      op(600, xfy, moz_sh),
+      findall(P-S, mod_op_zero:current_op(P, S, moz_sh), Before),
+      mod_op_zero:op(0, xfx, moz_sh),
+      findall(P-S, mod_op_zero:current_op(P, S, moz_sh), After),
+      op(0, xfy, moz_sh)),
+     solutions([(Before = [450-xfx], After = [600-xfy])])).
+test(bug08_auto_mask_cleared,
+     (op(500, xfx, moz_am), mod_op_zero:op(400, yfx, moz_am),
+      op(0, xfx, moz_am), mod_op_zero:op(450, xfy, moz_am),
+      mod_op_zero:op(0, xfy, moz_am), op(600, xfx, moz_am),
+      findall(P-S, mod_op_zero:current_op(P, S, moz_am), L),
+      op(0, xfx, moz_am)),
+     solutions([L = [600-xfx]])).

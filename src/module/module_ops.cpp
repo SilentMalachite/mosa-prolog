@@ -13,6 +13,28 @@
 
 namespace mosa {
 
+namespace {
+
+bool infix_and_postfix(const OperatorView& view, std::string_view name) {
+  bool infix = false;
+  bool postfix = false;
+  for (const OpDef& op : view.lookup(name)) {
+    if (op.specifier == Specifier::Xfx || op.specifier == Specifier::Xfy || op.specifier == Specifier::Yfx) {
+      infix = true;
+    } else if (op.specifier == Specifier::Xf || op.specifier == Specifier::Yf) {
+      postfix = true;
+    }
+  }
+  return infix && postfix;
+}
+
+Cell op_permission_formal(Impl& machine, OpResult result, std::string_view name) {
+  const Cell culprit = machine.heap.atom(machine.atoms.intern(name));
+  return formal_permission(machine, result == OpResult::ModifyComma ? "modify" : "create", "operator", culprit);
+}
+
+}  // namespace
+
 OperatorView op_view(const Impl& machine, std::uint32_t module) {
   if (module == machine.user_module) return OperatorView{machine.operators};
   const Module* found = find_module(machine, module);
@@ -52,12 +74,20 @@ std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t 
   if (source == nullptr) return std::nullopt;
   // define_op は表を足すので、走査中の公開の並びを写してから入れる。
   const std::vector<OpDef> ops = source->export_ops;
-  for (const OpDef& op : ops) {
-    const OpResult result = define_op(machine, into, op.priority, op.specifier, op.name);
-    if (result == OpResult::Ok) continue;
-    const Cell culprit = machine.heap.atom(machine.atoms.intern(op.name));
-    return formal_permission(machine, result == OpResult::ModifyComma ? "modify" : "create", "operator", culprit);
+  Module* target = into == machine.user_module ? nullptr : find_module(machine, into);
+  if (target == nullptr) {
+    // user への取り込みは一括で define_user_ops に渡し、公開列途中の仮状態での自己衝突や部分適用を防ぐ。
+    if (const auto failure = define_user_ops(machine, ops)) {
+      return op_permission_formal(machine, failure->result, ops[failure->index].name);
+    }
+    return std::nullopt;
   }
+  OperatorTable trial = target->ops;
+  for (const OpDef& op : ops) {
+    const OpResult result = define_local_op(machine, trial, op.priority, op.specifier, op.name);
+    if (result != OpResult::Ok) return op_permission_formal(machine, result, op.name);
+  }
+  target->ops = std::move(trial);
   return std::nullopt;
 }
 
@@ -73,12 +103,17 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
       const OpResult result = trial.define(ops[index].priority, ops[index].specifier, ops[index].name);
       if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
-    // user の演算子はどのモジュールからも見える。モジュールの局所の中置と同じ名前の後置（と逆）も、局所の側から置いた
-    // ときと同じく断る。前は局所の層を見ず、置く順で結果が変わった（レビュー M-15、8.14.3.3）。
-    for (const Module& module : machine.modules) {
-      const OpResult result =
-          OperatorView{trials.front(), &module.ops}.admits(ops[index].priority, ops[index].specifier, ops[index].name);
-      if (result != OpResult::Ok) return UserOpFailure{index, result};
+  }
+  // 最終状態で各モジュールの見え方に中置と後置が共存しないことを確かめる（レビュー M-15、8.14.3.3、BUG-08 R2）。
+  // モジュール固有層が隠している指定子（hides）は見え方に現れないため、マスク済みの user 演算子は拒否しない。
+  for (std::size_t index = 0; index < ops.size(); ++index) {
+    for (const OperatorTable& trial : trials) {
+      for (const Module& module : machine.modules) {
+        if (module.name == machine.user_module) continue;
+        if (infix_and_postfix(OperatorView{trial, &module.ops}, ops[index].name)) {
+          return UserOpFailure{index, OpResult::InfixAndPostfix};
+        }
+      }
     }
   }
   machine.operators = std::move(trials.front());
