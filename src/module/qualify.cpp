@@ -7,7 +7,7 @@
 //         A の Big（フェーズ10）は、負なら domain_error、正なら representation_error(max_arity)。
 //         M:G の G の制御構造が巡回すれば resource_error(cyclic_term)（iso-notes 7.3.3、2026-11-17 の持ち主の決定 A）。
 // 述語指示子は Name//Arity も Name/(Arity+2) として受ける（ADR 0024 改訂 3）。
-// テスト: tests/pl/modules.pl、tests/pl/bigint.pl、tests/cpp/module_load_test.cpp、tests/cpp/dcg_test.cpp、
+// テスト: tests/pl/modules.pl、tests/pl/bigint.pl、tests/cpp/module_load_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/dcg_test.cpp、
 //   tests/cpp/bigint_heap_test.cpp、tests/cpp/debugger_test.cpp（ライブラリの外で書いた Lib:G の箱、ADR 0028）
 #include "module.hpp"
 
@@ -89,11 +89,10 @@ void add_keys(const Impl& machine, Module& module, const std::vector<PredKey>& k
 namespace {
 
 // 公開の演算子はこのモジュールの中でも効く。取り込み側へは import_ops が写す。
-// 失敗した読み込みはモジュール表ごと戻すので、途中まで入った演算子も残らない。
-std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vector<OpRequest>& requests) {
+// declare_module がモジュール表を書き換える前に一時表で検証・構築し、cond.tolerate でも半端な変更を残さない。
+std::optional<Cell> build_export_ops(Impl& machine, const std::vector<OpRequest>& requests, OperatorTable& local_ops,
+                                     std::vector<OpDef>& export_ops) {
   if (requests.empty()) return std::nullopt;
-  Module* module = find_module(machine, name);
-  if (module == nullptr) return std::nullopt;
   std::vector<OpDef> flat;
   std::vector<Cell> culprits;
   for (const OpRequest& request : requests) {
@@ -102,11 +101,11 @@ std::optional<Cell> export_ops(Impl& machine, std::uint32_t name, const std::vec
       culprits.push_back(op.cell);
     }
   }
-  if (const auto failure = define_local_ops(machine, module->ops, flat)) {
+  if (const auto failure = define_local_ops(machine, local_ops, flat)) {
     return formal_permission(machine, failure->result == OpResult::ModifyComma ? "modify" : "create", "operator",
                              culprits[failure->index]);
   }
-  merge_export_ops(module->export_ops, flat);
+  merge_export_ops(export_ops, flat);
   return std::nullopt;
 }
 
@@ -193,6 +192,9 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
   if (atom_of(name) == machine.user_module || atom_of(name) == machine.system_module) {
     return formal_permission(machine, "create", "module", name);
   }
+  OperatorTable new_ops;
+  std::vector<OpDef> new_export_ops;
+  if (const auto formal = build_export_ops(machine, ops, new_ops, new_export_ops)) return formal;
   Module* module = find_module(machine, atom_of(name));
   if (module == nullptr) {
     Module created;
@@ -206,8 +208,8 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
   module->imports.clear();
   module->aliased = false;
   module->pending_meta.clear();
-  module->ops = OperatorTable{};
-  module->export_ops.clear();
+  module->ops = std::move(new_ops);
+  module->export_ops = std::move(new_export_ops);
   // ライブラリの印も戻す。library(Name) の読み込みでは use_file が後で付け直すが、利用者の再定義では付かない。
   module->library = false;
   module->file = std::string{file};
@@ -218,7 +220,7 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
   }
   add_keys(machine, *module, keys);
   machine.load_module = module->name;
-  return export_ops(machine, module->name, ops);
+  return std::nullopt;
 }
 
 std::optional<Cell> add_exports(Impl& machine, Cell indicators) {

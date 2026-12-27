@@ -2,6 +2,7 @@
 
 // キーは UTF-8 の文字列である。アトム表より先に置くため、アトム番号にはしない。
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,6 +28,9 @@ struct OpDef {
 [[nodiscard]] bool same_op_class(Specifier left, Specifier right);
 // 同じ列の後続要素で同分類の正定義が op(0, ...) により消去される一時定義か。
 [[nodiscard]] bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index);
+// 同じ列の後続要素で同分類の別指定子に最終的に置き換わるなら、その最終生存指定子を返す。
+// 消去される場合や途中で同名の定義が失敗する場合、同じ指定子のまま残る場合は nullopt。
+[[nodiscard]] std::optional<Specifier> surviving_batch_specifier(std::span<const OpDef> ops, std::size_t index);
 
 class OperatorTable {
  public:

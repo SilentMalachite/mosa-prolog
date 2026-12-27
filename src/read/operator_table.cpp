@@ -125,6 +125,35 @@ void upsert(std::vector<OpDef>& ops, int priority, Specifier specifier, std::str
   ops.push_back(OpDef{priority, specifier, std::move(name)});
 }
 
+struct BatchOpFate {
+  bool cleared = false;
+  std::optional<Specifier> surviving_other;
+};
+
+// 名前 ops[index].name のサブ列を空の OperatorTable へ左から右に適用し、
+// 到達不能な後続失敗を飛び越えずに index 番目の正定義の消去・最終置換を判定する。
+BatchOpFate analyze_batch_op(std::span<const OpDef> ops, std::size_t index) {
+  if (index >= ops.size() || ops[index].priority <= 0) return {};
+  const std::string_view name = ops[index].name;
+  OperatorTable self;
+  for (std::size_t i = 0; i <= index; ++i) {
+    if (ops[i].name != name) continue;
+    if (self.define(ops[i].priority, ops[i].specifier, ops[i].name) != OpResult::Ok) return {};
+  }
+  Specifier active = ops[index].specifier;
+  for (std::size_t next = index + 1; next < ops.size(); ++next) {
+    if (ops[next].name != name) continue;
+    if (self.define(ops[next].priority, ops[next].specifier, ops[next].name) != OpResult::Ok) return {};
+    if (ops[next].priority > 0) {
+      if (same_class(ops[next].specifier, active)) active = ops[next].specifier;
+      continue;
+    }
+    if (ops[next].specifier == active) return BatchOpFate{true, std::nullopt};
+  }
+  if (active != ops[index].specifier) return BatchOpFate{false, active};
+  return {};
+}
+
 }
 
 bool is_prefix_specifier(Specifier specifier) { return is_prefix(specifier); }
@@ -132,17 +161,11 @@ bool is_prefix_specifier(Specifier specifier) { return is_prefix(specifier); }
 bool same_op_class(Specifier left, Specifier right) { return same_class(left, right); }
 
 bool cleared_in_op_batch(std::span<const OpDef> ops, std::size_t index) {
-  if (index >= ops.size() || ops[index].priority <= 0) return false;
-  Specifier active = ops[index].specifier;
-  for (std::size_t next = index + 1; next < ops.size(); ++next) {
-    if (ops[next].name != ops[index].name) continue;
-    if (ops[next].priority > 0) {
-      if (same_class(ops[next].specifier, active)) active = ops[next].specifier;
-      continue;
-    }
-    if (ops[next].specifier == active) return true;
-  }
-  return false;
+  return analyze_batch_op(ops, index).cleared;
+}
+
+std::optional<Specifier> surviving_batch_specifier(std::span<const OpDef> ops, std::size_t index) {
+  return analyze_batch_op(ops, index).surviving_other;
 }
 
 OperatorTable OperatorTable::iso_core() {

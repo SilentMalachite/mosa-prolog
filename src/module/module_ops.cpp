@@ -2,7 +2,7 @@
 // 固有層、user 層（ISO の核を含む）の順に引く。公開リストの op(P, T, N) は取り込み側の層へ入る。
 // エラー: op/3 と同じ（8.14.3）。instantiation_error、type_error(integer | atom | list)、
 //         domain_error(operator_priority | operator_specifier)、permission_error(create | modify, operator, N)。
-// テスト: tests/pl/modules.pl、tests/cpp/module_load_test.cpp、tests/cpp/library_ops_test.cpp
+// テスト: tests/pl/modules.pl、tests/cpp/module_load_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/library_ops_test.cpp
 #include "module.hpp"
 
 #include "../machine/internal.hpp"
@@ -46,22 +46,6 @@ bool overwritten_before_clear(std::span<const OpDef> ops, std::size_t index) {
     if (ops[next].specifier == ops[index].specifier) return false;
   }
   return false;
-}
-
-// 同じバッチの後続で同分類の別指定子に最終的に置き換わるなら、その最終生存指定子を返す。
-// 同指定子のまま残るか op(0, ...) で消される場合は nullopt を返す。
-std::optional<Specifier> surviving_other_specifier(std::span<const OpDef> ops, std::size_t index) {
-  Specifier active = ops[index].specifier;
-  for (std::size_t next = index + 1; next < ops.size(); ++next) {
-    if (ops[next].name != ops[index].name) continue;
-    if (ops[next].priority > 0) {
-      if (same_op_class(ops[next].specifier, active)) active = ops[next].specifier;
-      continue;
-    }
-    if (ops[next].specifier == active) return std::nullopt;
-  }
-  if (active == ops[index].specifier) return std::nullopt;
-  return active;
 }
 
 // 後続の反対分類（中置と後置）の正定義より手前で基底を隠す op(0, ...) か。
@@ -262,7 +246,7 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
         cleared_in_op_batch(ops, index)) {
       continue;
     }
-    const std::optional<Specifier> surviving = surviving_other_specifier(ops, index);
+    const std::optional<Specifier> surviving = surviving_batch_specifier(ops, index);
     for (const Module& module : machine.modules) {
       if (module.name == machine.user_module) continue;
       if (!infix_and_postfix(OperatorView{user_trial, &module.ops}, ops[index].name)) continue;

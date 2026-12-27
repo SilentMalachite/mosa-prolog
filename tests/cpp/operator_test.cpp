@@ -414,6 +414,21 @@ void check_define_batch() {
   const std::vector<mosa::OpDef> order_bad{{400, mosa::Specifier::Xfx, "ord_a"}, {500, mosa::Specifier::Xfx, ","}};
   mosa_test::check(ops.define_batch(order_bad, &failed) == mosa::OpResult::InfixAndPostfix && failed == 0,
                    "target conflict at index 0 reported before self comma failure at index 1");
+  // BUG-08 R6 Low 1: 途中で失敗する同名の要素より後にある op(0, ...) は到達不能なので消去扱いしない。
+  mosa_test::check(ops.define(300, mosa::Specifier::Xf, "cut_a") == mosa::OpResult::Ok, "seed 300 xf cut_a");
+  const auto bogus = static_cast<mosa::Specifier>(99);
+  const std::vector<mosa::OpDef> cut_prio{
+      {450, mosa::Specifier::Xfx, "cut_a"}, {1201, mosa::Specifier::Xfx, "cut_a"}, {0, mosa::Specifier::Xfx, "cut_a"}};
+  mosa_test::check(ops.define_batch(cut_prio, &failed) == mosa::OpResult::InfixAndPostfix && failed == 0,
+                   "unreachable zero after BadPriority does not defer index 0 conflict");
+  const std::vector<mosa::OpDef> cut_spec{
+      {450, mosa::Specifier::Xfx, "cut_a"}, {500, bogus, "cut_a"}, {0, mosa::Specifier::Xfx, "cut_a"}};
+  mosa_test::check(ops.define_batch(cut_spec, &failed) == mosa::OpResult::InfixAndPostfix && failed == 0,
+                   "unreachable zero after BadSpecifier does not defer index 0 conflict");
+  const std::vector<mosa::OpDef> cut_clash{
+      {450, mosa::Specifier::Xfx, "cut_a"}, {300, mosa::Specifier::Xf, "cut_a"}, {0, mosa::Specifier::Xfx, "cut_a"}};
+  mosa_test::check(ops.define_batch(cut_clash, &failed) == mosa::OpResult::InfixAndPostfix && failed == 0,
+                   "unreachable zero after intra-batch clash does not defer index 0 conflict");
 }
 
 bool same_ops(const std::vector<mosa::OpDef>& left, const std::vector<mosa::OpDef>& right) {
@@ -431,35 +446,35 @@ void check_apply_batch_step_rejections() {
   auto ops = mosa::OperatorTable::iso_core();
   const auto before = ops.entries();
   auto expect_reject = [&](const std::vector<mosa::OpDef>& batch, mosa::OpResult expected,
-                           bool expect_cleared, std::string_view label) {
-    // cleared_in_op_batch の真偽も確かめ、一時定義経路で状態非依存の ISO 8.14.3 拒否が抜けないことを検証する。
-    mosa_test::check(mosa::cleared_in_op_batch(batch, 0) == expect_cleared, label);
+                           std::string_view label) {
+    // 状態非依存の ISO 8.14.3 拒否対象は到達不能なため cleared_in_op_batch も偽になり、apply_batch_step は表を変えず拒否する。
+    mosa_test::check(!mosa::cleared_in_op_batch(batch, 0), label);
     mosa_test::check(ops.apply_batch_step(batch, 0) == expected, label);
     mosa_test::check(same_ops(ops.entries(), before), label);
   };
   const auto bogus = static_cast<mosa::Specifier>(99);
   expect_reject({{1000, mosa::Specifier::Xfy, ","}, {0, mosa::Specifier::Xfy, ","}},
-                mosa::OpResult::ModifyComma, true, "apply_batch_step rejects comma");
+                mosa::OpResult::ModifyComma, "apply_batch_step rejects comma");
   expect_reject({{-1, mosa::Specifier::Xfx, "a"}, {0, mosa::Specifier::Xfx, "a"}},
-                mosa::OpResult::BadPriority, false, "apply_batch_step rejects negative priority");
+                mosa::OpResult::BadPriority, "apply_batch_step rejects negative priority");
   expect_reject({{1201, mosa::Specifier::Xfx, "a"}, {0, mosa::Specifier::Xfx, "a"}},
-                mosa::OpResult::BadPriority, true, "apply_batch_step rejects priority > 1200");
-  expect_reject({{500, bogus, "a"}, {0, bogus, "a"}}, mosa::OpResult::BadSpecifier, true,
+                mosa::OpResult::BadPriority, "apply_batch_step rejects priority > 1200");
+  expect_reject({{500, bogus, "a"}, {0, bogus, "a"}}, mosa::OpResult::BadSpecifier,
                 "apply_batch_step rejects bad specifier");
   expect_reject({{500, mosa::Specifier::Xfx, "[]"}, {0, mosa::Specifier::Xfx, "[]"}},
-                mosa::OpResult::CreateEmpty, true, "apply_batch_step rejects []");
+                mosa::OpResult::CreateEmpty, "apply_batch_step rejects []");
   expect_reject({{500, mosa::Specifier::Xfx, "{}"}, {0, mosa::Specifier::Xfx, "{}"}},
-                mosa::OpResult::CreateEmpty, true, "apply_batch_step rejects {}");
+                mosa::OpResult::CreateEmpty, "apply_batch_step rejects {}");
   expect_reject({{500, mosa::Specifier::Xfx, "|"}, {0, mosa::Specifier::Xfx, "|"}},
-                mosa::OpResult::CreateBar, true, "apply_batch_step rejects infix | <= 1000");
+                mosa::OpResult::CreateBar, "apply_batch_step rejects infix | <= 1000");
   expect_reject({{1100, mosa::Specifier::Xf, "|"}, {0, mosa::Specifier::Xf, "|"}},
-                mosa::OpResult::CreateBar, true, "apply_batch_step rejects postfix xf |");
+                mosa::OpResult::CreateBar, "apply_batch_step rejects postfix xf |");
   expect_reject({{1100, mosa::Specifier::Yf, "|"}, {0, mosa::Specifier::Yf, "|"}},
-                mosa::OpResult::CreateBar, true, "apply_batch_step rejects postfix yf |");
+                mosa::OpResult::CreateBar, "apply_batch_step rejects postfix yf |");
   expect_reject({{1100, mosa::Specifier::Fx, "|"}, {0, mosa::Specifier::Fx, "|"}},
-                mosa::OpResult::CreateBar, true, "apply_batch_step rejects prefix fx |");
+                mosa::OpResult::CreateBar, "apply_batch_step rejects prefix fx |");
   expect_reject({{1100, mosa::Specifier::Fy, "|"}, {0, mosa::Specifier::Fy, "|"}},
-                mosa::OpResult::CreateBar, true, "apply_batch_step rejects prefix fy |");
+                mosa::OpResult::CreateBar, "apply_batch_step rejects prefix fy |");
   // 既存中置 + に対する一時後置は状態非依存検査を通るため、apply_batch_step は共存検査だけを後回しにする。
   const std::vector<mosa::OpDef> transient_plus{
       {300, mosa::Specifier::Xf, "+"}, {0, mosa::Specifier::Xf, "+"}};
@@ -469,6 +484,26 @@ void check_apply_batch_step_rejections() {
   mosa_test::check(ops.apply_batch_step(transient_plus, 1) == mosa::OpResult::Ok,
                    "apply_batch_step clears transient postfix + at index 1");
   mosa_test::check(same_ops(ops.entries(), before), "transient postfix + round-trip restores table");
+}
+
+void check_batch_fate_cutoff() {
+  const std::vector<mosa::OpDef> bar_cut{
+      {1100, mosa::Specifier::Xfx, "|"}, {500, mosa::Specifier::Yfx, "|"}, {0, mosa::Specifier::Yfx, "|"}};
+  mosa_test::check(!mosa::cleared_in_op_batch(bar_cut, 0) && !mosa::surviving_batch_specifier(bar_cut, 0),
+                   "batch fate stops at CreateBar for |");
+  const std::vector<mosa::OpDef> clash_before{
+      {450, mosa::Specifier::Xfx, "a"}, {300, mosa::Specifier::Xf, "a"}, {480, mosa::Specifier::Yfx, "a"}};
+  mosa_test::check(!mosa::cleared_in_op_batch(clash_before, 0) && !mosa::surviving_batch_specifier(clash_before, 0),
+                   "batch fate stops at intra-batch infix/postfix clash before override");
+  const std::vector<mosa::OpDef> clash_after{
+      {450, mosa::Specifier::Xfx, "a"}, {480, mosa::Specifier::Yfx, "a"}, {300, mosa::Specifier::Xf, "a"}};
+  mosa_test::check(!mosa::cleared_in_op_batch(clash_after, 0) && !mosa::surviving_batch_specifier(clash_after, 0),
+                   "batch fate discards surviving specifier if same name fails later");
+  const std::vector<mosa::OpDef> valid_override{
+      {450, mosa::Specifier::Xfx, "a"}, {480, mosa::Specifier::Yfx, "a"}};
+  const auto surviving = mosa::surviving_batch_specifier(valid_override, 0);
+  mosa_test::check(!mosa::cleared_in_op_batch(valid_override, 0) && surviving == mosa::Specifier::Yfx,
+                   "batch fate reports final surviving specifier on valid override");
 }
 
 }  // namespace
@@ -485,5 +520,6 @@ int main() {
   check_view_late_user_after_shadow();
   check_define_batch();
   check_apply_batch_step_rejections();
+  check_batch_fate_cutoff();
   return mosa_test::failures();
 }

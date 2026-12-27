@@ -442,6 +442,60 @@ void check_define_user_ops_surviving_culprit() {
                    "define_user_ops skips index 0 when surviving yfx is masked and fails at comma index 1");
 }
 
+// BUG-08 R6 Medium 1: declare_module は公開演算子の検証に失敗したとき既存モジュールやファイル対応を壊さない。
+void check_declare_module_op_failure_atomic() {
+  const auto good = temp_file("moz_r6_good.pl", ":- module(moz_r6_shared, [good_p/1]).\ngood_p(42).\n");
+  const auto hijack = temp_file("moz_r6_hijack.pl",
+                                ":- module(moz_r6_shared, [bad_p/1, op(300, xf, +)]).\nbad_p(99).\n");
+  const auto ghost = temp_file("moz_r6_ghost.pl", ":- module(moz_r6_ghost, [op(300, xf, +)]).\n");
+  const auto client = temp_file("moz_r6_client.pl",
+                                ":- module(moz_r6_client, [run_client/1]).\n"
+                                ":- use_module('" + good + "', [good_p/1]).\nrun_client(X) :- good_p(X).\n");
+  const auto main_pl = temp_file("moz_r6_main.pl",
+                                 ":- use_module('" + good + "').\n:- dynamic(flag/0).\n:- assertz(flag).\n"
+                                 ":- if(\\+ flag).\n:- use_module('" + hijack + "').\n"
+                                 ":- use_module('" + ghost + "').\n:- endif.\n:- use_module('" + client + "').\n");
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  mosa::TranslationLog log;
+  impl.translation = &log;
+  const bool ok = machine->consult(main_pl);
+  impl.translation = nullptr;
+  const mosa::Module* shared = mosa::find_module(impl, impl.atoms.intern("moz_r6_shared"));
+  const mosa::Module* phantom = mosa::find_module(impl, impl.atoms.intern("moz_r6_ghost"));
+  mosa_test::check(ok && shared != nullptr && shared->file.find("moz_r6_good.pl") != std::string::npos &&
+                       shared->exports.size() == 1 && phantom == nullptr &&
+                       succeeds(*machine, "run_client(42), moz_r6_shared:good_p(42).") &&
+                       machine->query("moz_r6_shared:bad_p(_).").kind == mosa::StopKind::Exception,
+                   "failed declare_module export_ops in tolerated branch keeps existing module and adds no ghost");
+}
+
+// BUG-08 R6 Low 1: 到達不能なバッチ内失敗（反対分類衝突等）を飛び越えて消去・置換扱いしない。
+void check_batch_unreachable_failure_cutoff() {
+  auto loc = mosa::Machine::create();
+  mosa_test::check(loc->load_program(":- op(300, xf, a).\n:- op(300, xf, b).\n").ok &&
+                       !loc->load_program(":- module(moz_r6_bad, [op(450, xfx, a), op(450, xfx, b), "
+                                          "op(300, xf, a), op(0, xfx, a)]).\n")
+                            .ok &&
+                       mentions(*loc, "permission_error(create,operator,a)"),
+                   "define_local_ops reports index 0 culprit a when later op(0) is unreachable");
+  auto masked = mosa::Machine::create();
+  mosa_test::check(masked->load_program(":- module(moz_r6_my, []).\n:- op(0, yfx, a).\n:- op(300, xf, a).\n").ok,
+                   "load module masking yfx a");
+  const std::array<mosa::OpDef, 4> clash_before{
+      mosa::OpDef{450, mosa::Specifier::Xfx, "a"}, mosa::OpDef{500, mosa::Specifier::Xfx, ","},
+      mosa::OpDef{300, mosa::Specifier::Xf, "a"}, mosa::OpDef{480, mosa::Specifier::Yfx, "a"}};
+  const auto f1 = mosa::define_user_ops(mosa::engine_impl(*masked), clash_before);
+  mosa_test::check(f1.has_value() && f1->index == 0 && f1->result == mosa::OpResult::InfixAndPostfix,
+                   "define_user_ops stops surviving scan before intra-batch infix/postfix clash");
+  const std::array<mosa::OpDef, 4> clash_after{
+      mosa::OpDef{450, mosa::Specifier::Xfx, "a"}, mosa::OpDef{480, mosa::Specifier::Yfx, "a"},
+      mosa::OpDef{500, mosa::Specifier::Xfx, ","}, mosa::OpDef{300, mosa::Specifier::Xf, "a"}};
+  const auto f2 = mosa::define_user_ops(mosa::engine_impl(*masked), clash_after);
+  mosa_test::check(f2.has_value() && f2->index == 0 && f2->result == mosa::OpResult::InfixAndPostfix,
+                   "define_user_ops does not treat aborted override sequence as surviving");
+}
+
 }  // namespace
 
 int main() {
@@ -458,5 +512,7 @@ int main() {
   check_op_directive_atomic_and_order();
   check_reexport_rollback_on_failure();
   check_define_user_ops_surviving_culprit();
+  check_declare_module_op_failure_atomic();
+  check_batch_unreachable_failure_cutoff();
   return mosa_test::failures();
 }
