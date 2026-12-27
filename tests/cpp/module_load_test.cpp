@@ -1,8 +1,11 @@
 // module/2、export/1、use_module/1,2 の読み込み（SPEC 第5節、計画の Task 4 と 5）。読み込みの失敗は例外ではなく診断なので C++ で見る。
 #include "harness.hpp"
+#include "../../src/machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
+#include "mosa/writer.hpp"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -637,6 +640,119 @@ void check_reexport_merge_and_culprit_order() {
                    "define_local_ops reports base conflict at index 0 before comma failure at index 1");
 }
 
+// BUG-08 R5 High 1: 反対分類正定義の前の op(0, ...) を後続の同指定子 op(0, ...) が落とさない。
+void check_leading_zero_guard_export() {
+  const auto single =
+      temp_file("moz_r5_single.pl", ":- module(moz_r5_single, [op(0, yfx, +), op(300, xf, +), op(0, yfx, +)]).\n");
+  auto u_single = mosa::Machine::create();
+  mosa_test::check(u_single->load_program(":- use_module('" + single + "').\n").ok &&
+                       succeeds(*u_single, "current_op(300, xf, +), \\+ current_op(_, yfx, +), "
+                                           "module_property(moz_r5_single, exported_operators([op(300, xf, +), op(0, yfx, +)]))."),
+                   "single module leading/trailing op(0) imports into user");
+  auto c_single = mosa::Machine::create();
+  mosa_test::check(c_single->load_program(use_text("moz_r5_sc", "", single, "")).ok &&
+                       succeeds(*c_single, "moz_r5_sc:current_op(300, xf, +), \\+ moz_r5_sc:current_op(_, yfx, +), "
+                                           "current_op(500, yfx, +)."),
+                   "single module leading/trailing op(0) imports into client module");
+  const auto m1 = temp_file("moz_r5_m1.pl", ":- module(moz_r5_m1, [op(0, yfx, +), op(300, xf, +)]).\n");
+  const auto m2 = temp_file("moz_r5_m2.pl", ":- module(moz_r5_m2, [op(0, yfx, +)]).\n");
+  const auto m3 = temp_file("moz_r5_m3.pl",
+                            ":- module(moz_r5_m3, []).\n:- reexport('" + m1 + "').\n:- reexport('" + m2 + "').\n");
+  const auto m4 = temp_file("moz_r5_m4.pl",
+                            ":- module(moz_r5_m4, []).\n:- reexport('" + m3 + "').\n:- reexport('" + m3 + "').\n");
+  const auto m1d = temp_file("moz_r5_m1d.pl",
+                             ":- module(moz_r5_m1d, []).\n:- reexport('" + m1 + "').\n:- reexport('" + m1 + "').\n"
+                             ":- reexport('" + m1 + "').\n");
+  auto u_re = mosa::Machine::create();
+  mosa_test::check(u_re->load_program(":- use_module('" + m3 + "').\n").ok &&
+                       u_re->load_program(":- use_module('" + m4 + "').\n").ok &&
+                       succeeds(*u_re, "current_op(300, xf, +), \\+ current_op(_, yfx, +), "
+                                       "module_property(moz_r5_m3, exported_operators([op(300, xf, +), op(0, yfx, +)]))."),
+                   "reexport m1 then m2 preserves leading op(0) guard into user");
+  auto c_re = mosa::Machine::create();
+  mosa_test::check(c_re->load_program(use_text("moz_r5_rc", "", m3, "")).ok &&
+                       c_re->load_program(use_text("moz_r5_r4", "", m4, "")).ok &&
+                       c_re->load_program(use_text("moz_r5_r1", "", m1d, "")).ok &&
+                       succeeds(*c_re, "moz_r5_rc:current_op(300, xf, +), \\+ moz_r5_rc:current_op(_, yfx, +), "
+                                       "moz_r5_r4:current_op(300, xf, +), moz_r5_r1:current_op(300, xf, +), "
+                                       "module_property(moz_r5_m4, exported_operators([op(300, xf, +), op(0, yfx, +)])), "
+                                       "module_property(moz_r5_m1d, exported_operators([op(0, yfx, +), op(300, xf, +)]))."),
+                   "reexport m1+m2 and repeated reexports succeed in client modules");
+  auto& impl = mosa::engine_impl(*c_re);
+  const auto* mod4 = mosa::find_module(impl, impl.atoms.intern("moz_r5_m4"));
+  const auto* mod1d = mosa::find_module(impl, impl.atoms.intern("moz_r5_m1d"));
+  mosa_test::check(mod4 != nullptr && mod4->export_ops.size() == 3 && mod1d != nullptr && mod1d->export_ops.size() == 3,
+                   "repeated reexport export_ops stays bounded");
+}
+
+// BUG-08 R5 Low 2: define_user_ops は同分類の別指定子に最終的に置き換わる中間指定子で既存モジュールと誤衝突しない。
+void check_define_user_ops_overwritten() {
+  const std::array<mosa::OpDef, 2> batch{mosa::OpDef{450, mosa::Specifier::Xfx, "+"},
+                                         mosa::OpDef{480, mosa::Specifier::Yfx, "+"}};
+  auto ok_m = mosa::Machine::create();
+  mosa_test::check(ok_m->load_program(":- module(moz_r5_my, []).\n:- op(0, yfx, +).\n:- op(300, xf, +).\n").ok,
+                   "load module masking yfx +");
+  const auto ok_fail = mosa::define_user_ops(mosa::engine_impl(*ok_m), batch);
+  mosa_test::check(!ok_fail.has_value() &&
+                       succeeds(*ok_m, "current_op(480, yfx, +), \\+ current_op(_, xfx, +), "
+                                       "findall(P-S, moz_r5_my:current_op(P, S, +), [200-fy, 300-xf])."),
+                   "define_user_ops skips overwritten xfx when surviving yfx is masked");
+  auto bad_m = mosa::Machine::create();
+  mosa_test::check(bad_m->load_program(":- op(500, xfx, +).\n").ok &&
+                       bad_m->load_program(":- module(moz_r5_mx, []).\n:- op(0, xfx, +).\n:- op(300, xf, +).\n").ok,
+                   "load module masking xfx +");
+  const auto bad_fail = mosa::define_user_ops(mosa::engine_impl(*bad_m), batch);
+  mosa_test::check(bad_fail.has_value() && bad_fail->index == 1 && bad_fail->result == mosa::OpResult::InfixAndPostfix &&
+                       succeeds(*bad_m, "current_op(500, xfx, +), \\+ current_op(_, yfx, +)."),
+                   "define_user_ops still rejects unmasked surviving yfx at index 1");
+  const std::array<mosa::OpDef, 3> aba{mosa::OpDef{450, mosa::Specifier::Xfx, "+"},
+                                       mosa::OpDef{480, mosa::Specifier::Yfx, "+"},
+                                       mosa::OpDef{490, mosa::Specifier::Xfx, "+"}};
+  mosa_test::check(!mosa::define_user_ops(mosa::engine_impl(*bad_m), aba).has_value() &&
+                       succeeds(*bad_m, "current_op(490, xfx, +), \\+ current_op(_, yfx, +)."),
+                   "define_user_ops skips intermediate yfx when final surviving xfx is masked");
+}
+
+// BUG-08 R5 Low 3: apply_imports は import_ops / add_all 失敗時に target->imports と target->aliased を巻き戻す。
+void check_apply_imports_op_rollback() {
+  const auto src = temp_file("moz_r5_src.pl", ":- module(moz_r5_src, [src_p/1, op(300, xf, moz_r5_op)]).\nsrc_p(ok).\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(machine->load_program(":- use_module('" + src + "', []).\n").ok &&
+                       machine->load_program(":- module(moz_r5_dst, []).\n:- op(400, xfx, moz_r5_op).\n").ok,
+                   "prepare conflicting source and target modules");
+  auto& impl = mosa::engine_impl(*machine);
+  const auto from = impl.atoms.intern("moz_r5_src");
+  const auto into = impl.atoms.intern("moz_r5_dst");
+  const auto op_fail = mosa::apply_imports(impl, from, into, mosa::ImportSpec{});
+  const mosa::Module* dst = mosa::find_module(impl, into);
+  mosa_test::check(op_fail.has_value() &&
+                       mosa::write_term(impl.heap, impl.operators, *op_fail, {}, {}) ==
+                           "permission_error(create,operator,moz_r5_op)" &&
+                       dst != nullptr && dst->imports.empty() && !dst->aliased &&
+                       machine->query("moz_r5_dst:src_p(_).").kind == mosa::StopKind::Exception,
+                   "direct apply_imports rolls back imports on import_ops failure");
+  const mosa::ImportSpec bad_alias{mosa::ImportSpec::Kind::Only,
+                                   {mosa::Import{impl.atoms.intern("src_p"), 1, impl.atoms.intern("src_alias"), 0, 0},
+                                    mosa::Import{impl.atoms.intern("src_p"), 1, impl.atoms.intern("atom"), 0, 0}},
+                                   {}};
+  const auto add_fail = mosa::apply_imports(impl, from, into, bad_alias);
+  dst = mosa::find_module(impl, into);
+  mosa_test::check(add_fail.has_value() && dst != nullptr && dst->imports.empty() && !dst->aliased &&
+                       machine->query("moz_r5_dst:src_alias(_).").kind == mosa::StopKind::Exception,
+                   "apply_imports rolls back imports and aliased on add_all failure");
+  const auto tol = temp_file("moz_r5_tol.pl",
+                             ":- module(moz_r5_tol, []).\n:- op(400, xfx, moz_r5_op).\n"
+                             ":- true.\n:- if(true).\n:- use_module('" + src + "').\n:- endif.\n");
+  mosa::TranslationLog log;
+  impl.translation = &log;
+  const bool tol_ok = machine->consult(tol);
+  impl.translation = nullptr;
+  const mosa::Module* tol_mod = mosa::find_module(impl, impl.atoms.intern("moz_r5_tol"));
+  mosa_test::check(tol_ok && tol_mod != nullptr && tol_mod->imports.empty() && !tol_mod->aliased &&
+                       machine->query("moz_r5_tol:src_p(_).").kind == mosa::StopKind::Exception,
+                   "tolerated load does not leak imports when import_ops fails");
+}
+
 }  // namespace
 
 int main() {
@@ -677,5 +793,8 @@ int main() {
   check_reimport_and_diamond_ops();
   check_exported_op_dedup_and_rejections();
   check_reexport_merge_and_culprit_order();
+  check_leading_zero_guard_export();
+  check_define_user_ops_overwritten();
+  check_apply_imports_op_rollback();
   return mosa_test::failures();
 }

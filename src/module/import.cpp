@@ -143,15 +143,10 @@ std::optional<Cell> add_import(Impl& machine, std::uint32_t into, const Import& 
   return std::nullopt;
 }
 
-// 衝突を全部確かめてから表に足す。途中で失敗しても、この取り込みの一部だけが残らない。
+// items を順に表へ足す。巻き戻しは呼び手の apply_imports が import_ops とまとめて行う。
 std::optional<Cell> add_all(Impl& machine, std::uint32_t into, const std::vector<Import>& items) {
-  Module* target = find_module(machine, into);
-  const auto saved = target == nullptr ? std::vector<Import>{} : target->imports;
   for (const Import& item : items) {
-    if (const auto formal = add_import(machine, into, item)) {
-      if (target != nullptr) target->imports = saved;
-      return formal;
-    }
+    if (const auto formal = add_import(machine, into, item)) return formal;
   }
   return std::nullopt;
 }
@@ -186,13 +181,38 @@ std::optional<Cell> apply_imports(Impl& machine, std::uint32_t from, std::uint32
   if (source == nullptr) return std::nullopt;
   std::vector<Import> items;
   if (const auto formal = spec_items(machine, *source, spec, items)) return formal;
-  if (const auto formal = add_all(machine, into, items)) return formal;
+  const Module* target = find_module(machine, into);
+  const bool has_target = target != nullptr;
+  std::vector<Import> saved_imports;
+  bool saved_aliased = false;
+  if (has_target) {
+    saved_imports = target->imports;
+    saved_aliased = target->aliased;
+  }
+  // 述語と演算子の取り込みを一括で成立させ、片方の失敗で半端な取り込みや aliased 印を残さない。
+  auto rollback = [&]() {
+    if (!has_target) return;
+    if (Module* restored = find_module(machine, into)) {
+      restored->imports = std::move(saved_imports);
+      restored->aliased = saved_aliased;
+    }
+  };
+  if (const auto formal = add_all(machine, into, items)) {
+    rollback();
+    return formal;
+  }
+  // 公開の演算子は use_module/1、except、consult で入る。PI のリストでは入らない（iso-notes の決定 A）。
+  if (spec.kind != ImportSpec::Kind::Only) {
+    if (const auto formal = import_ops(machine, from, into)) {
+      rollback();
+      return formal;
+    }
+  }
   // 別名の取り込みは、前に置いたスパイポイントが指す述語を別の名前に替えうる（レビュー RV-I04）。
+  // 述語と演算子の取り込みが両方成功した後にだけ更新する。
   const bool aliased = std::any_of(items.begin(), items.end(), [](const Import& item) { return item.alias != item.name; });
   if (aliased && !machine.debug.spies.empty()) respell_spies(machine);
-  if (spec.kind == ImportSpec::Kind::Only) return std::nullopt;
-  // 公開の演算子は use_module/1、except、consult で入る。PI のリストでは入らない（iso-notes の決定 A）。
-  return import_ops(machine, from, into);
+  return std::nullopt;
 }
 
 std::optional<Cell> import_exports(Impl& machine, std::uint32_t from, std::uint32_t into) {

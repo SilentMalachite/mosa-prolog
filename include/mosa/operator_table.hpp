@@ -37,7 +37,8 @@ class OperatorTable {
   [[nodiscard]] OpResult define(int priority, Specifier specifier, std::string name);
 
   // バッチの index 番目を 1 段適用する（列内自己整合 self 検査は呼び手が先に済ませておく）。
-  // cleared_in_op_batch が真の一時定義は既存表との中間共存検査を飛ばして同分類を上書きする。
+  // cleared_in_op_batch が真の一時定義でも状態非依存の拒否検査は必ず行い、
+  // 既存表に対する中置・後置の共存検査（InfixAndPostfix）だけを後回しにして同分類を上書きする。
   [[nodiscard]] OpResult apply_batch_step(std::span<const OpDef> ops, std::size_t index);
 
   // 演算子列を一括で適用する。列内で後から op(0, ...) により消去される一時定義は、

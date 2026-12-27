@@ -47,6 +47,35 @@ bool overwritten_before_clear(std::span<const OpDef> ops, std::size_t index) {
   return false;
 }
 
+// 同じバッチの後続で同分類の別指定子に最終的に置き換わり、この位置の指定子では生き残らないか。
+// 同指定子の再定義（例: op(450, xfx, [a, ',', a])）では偽を返し、最左の衝突位置を保つ。
+bool replaced_by_other_specifier(std::span<const OpDef> ops, std::size_t index) {
+  Specifier active = ops[index].specifier;
+  for (std::size_t next = index + 1; next < ops.size(); ++next) {
+    if (ops[next].name != ops[index].name) continue;
+    if (ops[next].priority > 0) {
+      if (same_op_class(ops[next].specifier, active)) active = ops[next].specifier;
+      continue;
+    }
+    if (ops[next].specifier == active) return false;
+  }
+  return active != ops[index].specifier;
+}
+
+// 後続の反対分類（中置と後置）の正定義より手前で基底を隠す op(0, ...) か。
+// 途中に同じ指定子の op(0, ...) があればそちらが守るため偽を返す。
+bool guards_later_opposite(std::span<const OpDef> export_ops, std::size_t index) {
+  const OpDef& target = export_ops[index];
+  for (std::size_t next = index + 1; next < export_ops.size(); ++next) {
+    if (export_ops[next].name != target.name) continue;
+    if (export_ops[next].priority == 0 && export_ops[next].specifier == target.specifier) return false;
+    if (export_ops[next].priority > 0 && opposite_infix_postfix(export_ops[next].specifier, target.specifier)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void erase_same_class_export(std::vector<OpDef>& export_ops, const OpDef& def) {
   std::erase_if(export_ops, [&def](const OpDef& old) {
     if (old.name != def.name) return false;
@@ -54,7 +83,8 @@ void erase_same_class_export(std::vector<OpDef>& export_ops, const OpDef& def) {
   });
 }
 
-// 一時正定義を閉じている op(0, ...) は対を壊さないようその場に残し、単独の重複 0 定義だけを末尾へ寄せる。
+// 一時正定義を閉じる op(0, ...) や後続の反対分類正定義を守る op(0, ...) はその場に残し、
+// それ以外の重複 0 定義だけを末尾へ寄せる。
 void append_zero_export(std::vector<OpDef>& export_ops, const OpDef& def) {
   bool class_open = false;
   Specifier active = def.specifier;
@@ -66,8 +96,9 @@ void append_zero_export(std::vector<OpDef>& export_ops, const OpDef& def) {
         class_open = true;
         active = cur.specifier;
       } else if (cur.specifier == def.specifier) {
-        if (!class_open || active != def.specifier) continue;
-        class_open = false;
+        const bool closes_open = class_open && active == def.specifier;
+        if (closes_open) class_open = false;
+        if (!closes_open && !guards_later_opposite(export_ops, read)) continue;
       }
     }
     if (write != read) export_ops[write] = std::move(cur);
@@ -225,7 +256,7 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
       if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
     if (ops[index].priority == 0 || is_prefix_specifier(ops[index].specifier) ||
-        cleared_in_op_batch(ops, index)) {
+        cleared_in_op_batch(ops, index) || replaced_by_other_specifier(ops, index)) {
       continue;
     }
     for (const Module& module : machine.modules) {

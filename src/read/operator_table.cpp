@@ -170,6 +170,12 @@ OpResult OperatorTable::define(int priority, Specifier specifier, std::string na
 OpResult OperatorTable::apply_batch_step(std::span<const OpDef> ops, std::size_t index) {
   assert(index < ops.size());
   if (cleared_in_op_batch(ops, index)) {
+    // 列単体検査を通さず直接呼ばれても、状態非依存の ISO 8.14.3 拒否は必ず効かせ、
+    // 既存表との中置・後置共存検査だけを後回しにする。
+    if (const std::optional<OpResult> rejected =
+            rejection({}, ops[index].priority, ops[index].specifier, ops[index].name)) {
+      return *rejected;
+    }
     erase_class(ops_, ops[index].name, ops[index].specifier);
     upsert(ops_, ops[index].priority, ops[index].specifier, ops[index].name);
     return OpResult::Ok;

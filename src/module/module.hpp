@@ -65,15 +65,17 @@ struct Module {
   std::vector<Import> imports;
   // imports に as の別名（alias が name と違う項目）があれば必ず真。偽なら別名は無い。デバッガの leap が、名前の合わない
   // 呼び出しのたびに imports をなめないために見る（レビュー H-14）。足す add_import が立て、空にする declare_module が
-  // 落とす。add_all が失敗で前の表に戻しても落とさない（真のままでも、なめる分が増えるだけで答えは変わらない）。
+  // 落とす。apply_imports が失敗で取り込みを巻き戻すときは、imports と一緒に前の値へ戻す。
   bool aliased = false;
   // 正規化したパス。use_module がファイルからモジュールを引く。ファイルでないテキストは空。
   std::string file;
   // library(Name) を解決して読んだモジュール。デバッガはこの中から出る呼び出しを見せない（ADR 0028）。
   bool library = false;
   std::vector<PendingMeta> pending_meta;
-  // 固有層の演算子。優先度 0 は下の層を隠す印。export_ops は公開リストの op(P, T, N) を名前ごとに開いたもの。
+  // 固有層の演算子。優先度 0 は下の層を隠す印。
   OperatorTable ops;
+  // 公開リストと reexport の op(P, T, N) を再生可能な順で保持する列。merge_export_ops が維持し、
+  // module_property/2 の exported_operators(L) へは visible_export_ops で実効列にして返す。
   std::vector<OpDef> export_ops;
 };
 

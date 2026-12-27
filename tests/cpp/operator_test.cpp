@@ -1,6 +1,7 @@
 #include "harness.hpp"
 #include "mosa/operator_table.hpp"
 
+#include <cstddef>
 #include <string_view>
 #include <vector>
 
@@ -415,6 +416,61 @@ void check_define_batch() {
                    "target conflict at index 0 reported before self comma failure at index 1");
 }
 
+bool same_ops(const std::vector<mosa::OpDef>& left, const std::vector<mosa::OpDef>& right) {
+  if (left.size() != right.size()) return false;
+  for (std::size_t i = 0; i < left.size(); ++i) {
+    if (left[i].priority != right[i].priority || left[i].specifier != right[i].specifier ||
+        left[i].name != right[i].name) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void check_apply_batch_step_rejections() {
+  auto ops = mosa::OperatorTable::iso_core();
+  const auto before = ops.entries();
+  auto expect_reject = [&](const std::vector<mosa::OpDef>& batch, mosa::OpResult expected,
+                           bool expect_cleared, std::string_view label) {
+    // cleared_in_op_batch の真偽も確かめ、一時定義経路で状態非依存の ISO 8.14.3 拒否が抜けないことを検証する。
+    mosa_test::check(mosa::cleared_in_op_batch(batch, 0) == expect_cleared, label);
+    mosa_test::check(ops.apply_batch_step(batch, 0) == expected, label);
+    mosa_test::check(same_ops(ops.entries(), before), label);
+  };
+  const auto bogus = static_cast<mosa::Specifier>(99);
+  expect_reject({{1000, mosa::Specifier::Xfy, ","}, {0, mosa::Specifier::Xfy, ","}},
+                mosa::OpResult::ModifyComma, true, "apply_batch_step rejects comma");
+  expect_reject({{-1, mosa::Specifier::Xfx, "a"}, {0, mosa::Specifier::Xfx, "a"}},
+                mosa::OpResult::BadPriority, false, "apply_batch_step rejects negative priority");
+  expect_reject({{1201, mosa::Specifier::Xfx, "a"}, {0, mosa::Specifier::Xfx, "a"}},
+                mosa::OpResult::BadPriority, true, "apply_batch_step rejects priority > 1200");
+  expect_reject({{500, bogus, "a"}, {0, bogus, "a"}}, mosa::OpResult::BadSpecifier, true,
+                "apply_batch_step rejects bad specifier");
+  expect_reject({{500, mosa::Specifier::Xfx, "[]"}, {0, mosa::Specifier::Xfx, "[]"}},
+                mosa::OpResult::CreateEmpty, true, "apply_batch_step rejects []");
+  expect_reject({{500, mosa::Specifier::Xfx, "{}"}, {0, mosa::Specifier::Xfx, "{}"}},
+                mosa::OpResult::CreateEmpty, true, "apply_batch_step rejects {}");
+  expect_reject({{500, mosa::Specifier::Xfx, "|"}, {0, mosa::Specifier::Xfx, "|"}},
+                mosa::OpResult::CreateBar, true, "apply_batch_step rejects infix | <= 1000");
+  expect_reject({{1100, mosa::Specifier::Xf, "|"}, {0, mosa::Specifier::Xf, "|"}},
+                mosa::OpResult::CreateBar, true, "apply_batch_step rejects postfix xf |");
+  expect_reject({{1100, mosa::Specifier::Yf, "|"}, {0, mosa::Specifier::Yf, "|"}},
+                mosa::OpResult::CreateBar, true, "apply_batch_step rejects postfix yf |");
+  expect_reject({{1100, mosa::Specifier::Fx, "|"}, {0, mosa::Specifier::Fx, "|"}},
+                mosa::OpResult::CreateBar, true, "apply_batch_step rejects prefix fx |");
+  expect_reject({{1100, mosa::Specifier::Fy, "|"}, {0, mosa::Specifier::Fy, "|"}},
+                mosa::OpResult::CreateBar, true, "apply_batch_step rejects prefix fy |");
+  // 既存中置 + に対する一時後置は状態非依存検査を通るため、apply_batch_step は共存検査だけを後回しにする。
+  const std::vector<mosa::OpDef> transient_plus{
+      {300, mosa::Specifier::Xf, "+"}, {0, mosa::Specifier::Xf, "+"}};
+  mosa_test::check(mosa::cleared_in_op_batch(transient_plus, 0), "transient postfix + is cleared");
+  mosa_test::check(ops.apply_batch_step(transient_plus, 0) == mosa::OpResult::Ok,
+                   "apply_batch_step defers InfixAndPostfix for cleared entry");
+  mosa_test::check(ops.apply_batch_step(transient_plus, 1) == mosa::OpResult::Ok,
+                   "apply_batch_step clears transient postfix + at index 1");
+  mosa_test::check(same_ops(ops.entries(), before), "transient postfix + round-trip restores table");
+}
+
 }  // namespace
 
 int main() {
@@ -428,5 +484,6 @@ int main() {
   check_view_shadow_mask_isolated();
   check_view_late_user_after_shadow();
   check_define_batch();
+  check_apply_batch_step_rejections();
   return mosa_test::failures();
 }
