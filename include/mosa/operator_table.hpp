@@ -36,10 +36,10 @@ class OperatorTable {
   // 表に入っている順。名前を決めない current_op/3 はこの順で返す。
   [[nodiscard]] std::vector<OpDef> entries() const;
 
-  // その名前で同じ類（前置、中置、後置）の項目。優先度 0 の印も返すので、固有層が下の層を隠すかを決められる。
-  [[nodiscard]] std::optional<OpDef> stored_class(std::string_view name, Specifier specifier) const;
+  // 固有層の定義（同じ類全体）または優先度 0 の印（同じ指定子）が、下の層の (name, specifier) を隠すか。
+  [[nodiscard]] bool hides(std::string_view name, Specifier specifier) const;
 
-  // モジュールの固有層に置く。優先度 0 も消さずに印として残し、下の層の同じ類を隠す。
+  // モジュールの固有層に置く。優先度 0 はその指定子だけを消して印を残し、0 以外は同じ類全体を置き換える。
   // 検査は呼び手が OperatorView::admits で済ませておく。
   void define_local(int priority, Specifier specifier, std::string name);
 
@@ -47,7 +47,7 @@ class OperatorTable {
   std::vector<OpDef> ops_;
 };
 
-// 固有層、user 層（ISO の核を含む）の順に引く見え方（ADR 0006）。固有層の名前と類の組は、下の層の同じ組を隠す。
+// 固有層、user 層（ISO の核を含む）の順に引く見え方（ADR 0006）。固有層の定義は同じ類を、優先度 0 の印は同じ指定子を隠す。
 // 二つのポインタだけを持つ。使う間、元の表を動かさないこと。
 class OperatorView {
  public:

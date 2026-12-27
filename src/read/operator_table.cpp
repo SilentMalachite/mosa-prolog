@@ -40,6 +40,9 @@ constexpr std::array<CoreOp, 45> k_iso_core{{
 }};
 
 // 列挙子は Xf から Fy まで隙間なく並ぶ。この範囲外は BadSpecifier にする。
+constexpr std::array<Specifier, 7> k_all_specifiers{
+    Specifier::Xf, Specifier::Yf, Specifier::Xfx, Specifier::Xfy, Specifier::Yfx, Specifier::Fx, Specifier::Fy};
+
 bool known_specifier(Specifier specifier) {
   const auto rank = static_cast<int>(specifier);
   return rank >= static_cast<int>(Specifier::Xf) && rank <= static_cast<int>(Specifier::Fy);
@@ -149,11 +152,12 @@ OpResult OperatorTable::define(int priority, Specifier specifier, std::string na
 
 std::vector<OpDef> OperatorTable::entries() const { return ops_; }
 
-std::optional<OpDef> OperatorTable::stored_class(std::string_view name, Specifier specifier) const {
+bool OperatorTable::hides(std::string_view name, Specifier specifier) const {
   for (const OpDef& op : ops_) {
-    if (op.name == name && same_class(op.specifier, specifier)) return op;
+    if (op.name != name) continue;
+    if (op.priority > 0 ? same_class(op.specifier, specifier) : op.specifier == specifier) return true;
   }
-  return std::nullopt;
+  return false;
 }
 
 std::vector<OpDef> OperatorTable::lookup(std::string_view name) const {
@@ -166,12 +170,23 @@ std::vector<OpDef> OperatorTable::lookup(std::string_view name) const {
 }
 
 void OperatorTable::define_local(int priority, Specifier specifier, std::string name) {
+  if (priority == 0) {
+    upsert(ops_, 0, specifier, std::move(name));
+    return;
+  }
   erase_class(ops_, name, specifier);
+  // 優先度 > 0 は同分類の基底演算子も上書き消去するため、後からこの指定子を 0 で消しても
+  // 基底の異指定子演算子が復活しないよう兄弟指定子にも優先度 0 の印を残す。
+  for (const Specifier other : k_all_specifiers) {
+    if (other != specifier && same_class(other, specifier)) {
+      ops_.push_back(OpDef{0, other, std::string{name}});
+    }
+  }
   ops_.push_back(OpDef{priority, specifier, std::move(name)});
 }
 
 bool OperatorView::hidden(const OpDef& op) const {
-  return local_ != nullptr && local_->stored_class(op.name, op.specifier).has_value();
+  return local_ != nullptr && local_->hides(op.name, op.specifier);
 }
 
 std::vector<OpDef> OperatorView::lookup(std::string_view name) const {

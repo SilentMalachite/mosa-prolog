@@ -444,6 +444,23 @@ void check_init_after_flag_restore() {
   mosa_test::check(succeeds(*machine, "初期化の旗(codes, false)."), "initialization sees restored flags");
 }
 
+// BUG-08: 公開リストの op(0, Spec, Name) も指定子完全一致で隠蔽し、異指定子の基底演算子を壊さない。
+void check_exported_zero_operator() {
+  const auto exp1 = temp_file("moz_exp1.pl", ":- module(moz_exp1, [op(0, xfx, +), p1/1]).\np1(1 + 2).\n");
+  auto keep = mosa::Machine::create();
+  mosa_test::check(keep->load_program(use_text("moz_imp1", "", exp1, "") + "q1(3 + 4).\n").ok,
+                   "exported op(0, xfx, +) keeps 500 yfx + in exporter and importer");
+  mosa_test::check(succeeds(*keep, "moz_imp1:p1('+'(1, 2)), moz_imp1:q1('+'(3, 4))."),
+                   "clauses parsed with surviving 500 yfx +");
+  const auto exp2 = temp_file("moz_exp2.pl", ":- module(moz_exp2, [op(0, yfx, +)]).\n");
+  auto hide = mosa::Machine::create();
+  mosa_test::check(hide->load_program(use_text("moz_imp2", "", exp2, "")).ok,
+                   "exported op(0, yfx, +) loads into importer");
+  mosa_test::check(succeeds(*hide, "moz_imp2:current_op(200, fy, +), \\+ moz_imp2:current_op(_, yfx, +)."),
+                   "exported op(0, yfx, +) hides infix + and keeps prefix + in importer");
+  mosa_test::check(succeeds(*hide, "current_op(500, yfx, +)."), "user 500 yfx + remains untouched");
+}
+
 }  // namespace
 
 int main() {
@@ -478,5 +495,6 @@ int main() {
   check_builtin_export();
   check_nul_source();
   check_init_after_flag_restore();
+  check_exported_zero_operator();
   return mosa_test::failures();
 }

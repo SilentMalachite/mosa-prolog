@@ -206,7 +206,7 @@ void check_rejections() {
 
 }
 
-// 固有層は名前と類の組で下の層を隠す。優先度 0 の印は、その類を見えなくする（ADR 0006、Task 10）。
+// 固有層の定義は同じ類を置き換え、優先度 0 の印はその指定子だけを隠す（ADR 0006、BUG-08）。
 void check_view() {
   const auto global = mosa::OperatorTable::iso_core();
   mosa::OperatorTable local;
@@ -229,9 +229,76 @@ void check_view() {
   mosa_test::check(plain.lookup("は").empty(), "global view has no local ops");
 }
 
+namespace {
+
+void check_view_zero_mask() {
+  const auto global = mosa::OperatorTable::iso_core();
+  mosa::OperatorTable local;
+  local.define_local(0, mosa::Specifier::Xfx, "+");
+  local.define_local(0, mosa::Specifier::Fx, "-");
+  const mosa::OperatorView view{global, &local};
+  const auto plus = view.lookup("+");
+  mosa_test::check(plus.size() == 2 && plus[0].priority == 200 && plus[0].specifier == mosa::Specifier::Fy &&
+                       plus[1].priority == 500 && plus[1].specifier == mosa::Specifier::Yfx,
+                   "local op(0, xfx, +) keeps global 500 yfx +");
+  const auto minus = view.lookup("-");
+  mosa_test::check(minus.size() == 2 && minus[0].priority == 200 && minus[0].specifier == mosa::Specifier::Fy &&
+                       minus[1].priority == 500 && minus[1].specifier == mosa::Specifier::Yfx,
+                   "local op(0, fx, -) keeps global 200 fy -");
+  mosa_test::check(view.admits(300, mosa::Specifier::Xf, "+") == mosa::OpResult::InfixAndPostfix,
+                   "unhidden global yfx + still blocks local postfix +");
+  // 同分類の別指定子墓石を重ねた後で、一致する yfx だけが基底を隠す。
+  local.define_local(0, mosa::Specifier::Yfx, "+");
+  const auto plus_after = view.lookup("+");
+  mosa_test::check(plus_after.size() == 1 && plus_after[0].priority == 200 &&
+                       plus_after[0].specifier == mosa::Specifier::Fy,
+                   "local op(0, yfx, +) hides global infix + and keeps prefix +");
+  mosa_test::check(global.lookup("+").size() == 2, "global + remains untouched");
+  mosa_test::check(view.admits(300, mosa::Specifier::Xf, "+") == mosa::OpResult::Ok,
+                   "hiding global yfx + admits local postfix +");
+  local.define_local(400, mosa::Specifier::Yfx, "foo");
+  local.define_local(0, mosa::Specifier::Xfx, "foo");
+  const auto foo = view.lookup("foo");
+  mosa_test::check(foo.size() == 1 && foo[0].priority == 400 && foo[0].specifier == mosa::Specifier::Yfx,
+                   "local op(0, xfx, foo) keeps local 400 yfx foo");
+}
+
+void check_view_override_then_zero() {
+  const auto global = mosa::OperatorTable::iso_core();
+  mosa::OperatorTable local2;
+  local2.define_local(0, mosa::Specifier::Yfx, "+");
+  local2.define_local(450, mosa::Specifier::Xfx, "+");
+  const mosa::OperatorView view2{global, &local2};
+  const auto plus_redef = view2.lookup("+");
+  mosa_test::check(plus_redef.size() == 2 && plus_redef[0].priority == 200 &&
+                       plus_redef[0].specifier == mosa::Specifier::Fy && plus_redef[1].priority == 450 &&
+                       plus_redef[1].specifier == mosa::Specifier::Xfx,
+                   "local op(450, xfx, +) overrides prior op(0, yfx, +)");
+  local2.define_local(0, mosa::Specifier::Xfx, "+");
+  const auto plus_gone = view2.lookup("+");
+  mosa_test::check(plus_gone.size() == 1 && plus_gone[0].priority == 200 &&
+                       plus_gone[0].specifier == mosa::Specifier::Fy,
+                   "deleting overridden xfx + does not resurrect global yfx +");
+  mosa::OperatorTable local3;
+  local3.define_local(450, mosa::Specifier::Xfx, "*");
+  const mosa::OperatorView view3{global, &local3};
+  const auto star_redef = view3.lookup("*");
+  mosa_test::check(star_redef.size() == 1 && star_redef[0].priority == 450 &&
+                       star_redef[0].specifier == mosa::Specifier::Xfx,
+                   "local op(450, xfx, *) replaces global 400 yfx *");
+  local3.define_local(0, mosa::Specifier::Xfx, "*");
+  mosa_test::check(view3.lookup("*").empty(), "deleting local 450 xfx * does not resurrect global 400 yfx *");
+  mosa_test::check(view3.admits(300, mosa::Specifier::Xf, "*") == mosa::OpResult::Ok,
+                   "after deleting overridden infix *, local postfix * is admitted");
+}
+
+}  // namespace
+
 int main() {
   check_core();
   check_rejections();
   check_view();
+  check_view_zero_mask();
+  check_view_override_then_zero();
   return mosa_test::failures();
 }

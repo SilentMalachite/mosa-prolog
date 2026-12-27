@@ -427,3 +427,15 @@ test(alias_builtin_retract, retract(len(_, _)), error(permission_error(modify, s
 test(alias_builtin_retractall, retractall(len(_, _)), error(permission_error(modify, static_procedure, length/2))).
 test(alias_builtin_abolish, abolish(len/2), error(permission_error(modify, static_procedure, length/2))).
 test(alias_builtin_clause, clause(len(_, _), _), error(permission_error(access, private_procedure, length/2))).
+
+% BUG-08: モジュール局所の op(0, Spec, Name) は指定子が一致する演算子のみを削除・隠蔽する。
+:- use_module('fixtures/mod_op_zero.pl').
+test(bug08_plus_parse, mod_op_plus_val(X), solutions([X = '+'('+'(1, 2), 3)])).
+test(bug08_neg_parse, mod_op_neg_val(X, Y), solutions([(X = '-'(a), Y = '-'('-'(b)))])).
+test(bug08_current_plus, findall(P-S, mod_op_zero:current_op(P, S, +), L), solutions([L = [200-fy, 500-yfx]])).
+test(bug08_current_minus, findall(P-S, mod_op_zero:current_op(P, S, -), L), solutions([L = [200-fy, 500-yfx]])).
+test(bug08_local_keep, (mod_op_local_keep(X), findall(P-S, mod_op_zero:current_op(P, S, moz_foo), L)), solutions([(X = moz_foo(moz_foo(a, b), c), L = [400-yfx])])).
+test(bug08_redef_after_zero, (mod_op_redef_val(X), findall(P-S, mod_op_zero:current_op(P, S, /), L)), solutions([(X = '/'(a, b), L = [450-xfx])])).
+test(bug08_override_delete_postfix, (mod_op_postfix_after_hide(X), mod_op_writeq_star(S), findall(P-T, mod_op_zero:current_op(P, T, *), L), current_op(400, yfx, *)), solutions([(X = '*'(a), S = 'a*', L = [300-xf])])).
+test(bug08_exact_hide_slash2, (\+ mod_op_zero:current_op(_, _, //), current_op(400, yfx, //)), true).
+test(bug08_unhidden_blocks_postfix, catch(mod_op_zero:op(300, xf, +), error(E, _), true), solutions([E = permission_error(create, operator, +)])).
