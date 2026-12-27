@@ -148,6 +148,28 @@ void check_after_read() {
   check_has(enter, "Z = 3.", "query after a peeked Enter");
 }
 
+// 再読み込みで複数行を give_back したとき、先読み行として捨てるのは終止符直後の行末までに限り、
+// 後続の ; 応答や次の問い合わせ行を先読み扱いして捨てない（BUG-04 2次レビュー M1）。
+void check_after_multiline_give_back() {
+  const std::string goal =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+      "set_prolog_flag(invalid_utf8, replace), read(A), (X = 1 ; X = 2 ; X = 3)";
+  const auto multi = talk_stdin({"-g", goal}, "a.\x80\n;\n;\nY = ok.\nhalt.\n");
+  check_has(multi, "A = a, X = 3.", "multiline give_back reaches third answer");
+  check_lacks(multi, "A = a, X = 2.", "multiline give_back does not stop at second answer");
+  check_has(multi, "Y = ok.", "multiline give_back preserves next query");
+  const auto same_line = talk_stdin({"-g", goal}, "a.\x80 ;\n;\nhalt.\n");
+  check_has(same_line, "A = a, X = 3.", "same-line semicolon after shrunk splice");
+  const auto crlf = talk_stdin({"-g", goal}, "a.\x80\r\n;\r\n;\r\nhalt.\r\n");
+  check_has(crlf, "A = a, X = 3.", "crlf multiline give_back reaches third answer");
+  const std::string peek_goal =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), "
+      "set_prolog_flag(invalid_utf8, replace), read(A), peek_char(_), (X = 1 ; X = 2 ; X = 3)";
+  const auto peeked = talk_stdin({"-g", peek_goal}, "a.\x80\n;\n;\nhalt.\n");
+  check_has(peeked, "A = a, X = 3.", "peek after multiline give_back keeps next replies");
+  mosa_test::check(peeked.err.empty(), "peek after multiline give_back err: " + peeked.err);
+}
+
 // mosac build --interactive の実行ファイルは run_prepared_session で同じ促しを使う。
 void check_prepared_session() {
   std::stringstream feed;
@@ -170,6 +192,7 @@ int main() {
   check_semicolon_enter();
   check_goals_in_a_row();
   check_after_read();
+  check_after_multiline_give_back();
   check_after_peek();
   check_prepared_session();
   return mosa_test::failures();

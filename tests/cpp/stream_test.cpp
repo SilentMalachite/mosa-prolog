@@ -410,6 +410,7 @@ void check_read_term(const std::filesystem::path& eof_path, const std::filesyste
                      const std::filesystem::path& binary_path, const std::filesystem::path& bad_path);
 void check_invalid_utf8(const std::filesystem::path& path, const std::filesystem::path& peek_path,
                         const std::filesystem::path& read_path, const std::filesystem::path& error_path);
+void check_invalid_utf8_lookahead(const std::filesystem::path& path);
 void check_lazy_read(const std::filesystem::path& path, const std::filesystem::path& big_path);
 
 int main() {
@@ -431,6 +432,7 @@ int main() {
                   dir / "phase3-read-utf.txt");
   check_invalid_utf8(dir / "phase3-invalid-utf8.txt", dir / "phase3-invalid-peek.txt",
                      dir / "phase3-invalid-read.txt", dir / "phase3-invalid-error.txt");
+  check_invalid_utf8_lookahead(dir / "phase3-invalid-lookahead.txt");
   check_write_stream(dir / "phase3-write.txt", dir / "phase3-write-binary.txt");
   check_put_bytes(dir / "phase3-put-byte.txt", dir / "phase3-byte-reset.txt");
   check_flush_writes(dir / "phase3-flush.txt", dir / "phase3-flush-append.txt", dir / "phase3-close-byte.txt");

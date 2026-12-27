@@ -77,8 +77,10 @@ ConsoleRead read_console() { return {}; }
 std::string pending;
 std::size_t pending_at = 0;
 bool console_ended = false;
-// 先読みして返した字（後に返したものが先）。read/1 が終止符を確かめるために読んだ次の字を、読まなかったことにする。
+// 先読みして返した字（後に返したものが先）。read/1 が終止符を確かめるために読んだ次の字や、再読み込みで戻した後続行を
+// 読まなかったことにする。先頭 returned_lookahead バイトだけが終止符確認の先読みで、応答の促し前に捨ててよい。
 std::string returned;
+std::size_t returned_lookahead = 0;
 // MOSA_TRANSCRIPT=1。管から読んだ行を、端末が映すように書き返す。
 bool echo_input = false;
 
@@ -157,6 +159,7 @@ int standard_input_get() {
   if (!returned.empty()) {
     const auto byte = static_cast<unsigned char>(returned.back());
     returned.pop_back();
+    if (returned_lookahead > 0) --returned_lookahead;
     return byte;
   }
   while (pending_at >= pending.size()) {
@@ -178,14 +181,20 @@ int standard_input_get() {
 
 void set_standard_input_echo(bool on) { echo_input = on; }
 
-void standard_input_unget(char byte) { returned.push_back(byte); }
+void standard_input_unget(char byte, bool lookahead) {
+  returned.push_back(byte);
+  // 逆順に積むため、後続行（lookahead = false）を積んだ時点で、それより下にある古い返却バイトも先読みではなくなる。
+  if (lookahead) ++returned_lookahead;
+  else returned_lookahead = 0;
+}
 
-bool standard_input_has_returned() { return !returned.empty(); }
+bool standard_input_has_returned() { return returned_lookahead > 0; }
 
 void standard_input_drop_returned_line() {
-  while (!returned.empty()) {
+  while (returned_lookahead > 0) {
     const char byte = returned.back();
     returned.pop_back();
+    --returned_lookahead;
     if (byte == '\n') return;
   }
 }

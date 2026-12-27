@@ -24,8 +24,9 @@ void prepare_console();
 // （MOSA_TRANSCRIPT=1、マニュアルの検査）。standard_input_unget で返された字は書き返さない。既定は偽。
 void set_standard_input_echo(bool on);
 // standard_input_get で読んだ字を返す。次の standard_input_get が返した順の逆に返す（レビュー M12）。
-void standard_input_unget(char byte);
-// 返された字だけを待たずに読むために、次の 1 バイトの出所を調べる。
+// lookahead が真の分だけが終止符確認の先読みとして扱われ、偽（再読み込みで戻した後続行）は応答行の読み飛ばし対象にしない。
+void standard_input_unget(char byte, bool lookahead = true);
+// 返された先読みの字だけを待たずに読むために、次の 1 バイトが終止符確認の先読みかを調べる。
 [[nodiscard]] bool standard_input_has_returned();
 // 入力の終わりの印を下ろす。eof_action(reset) と、端末で Ctrl+D の後に読み続けるため。
 void standard_input_clear();

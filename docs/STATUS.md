@@ -4,11 +4,11 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 3 Task 7 (BUG-04) R1 Low/Nit fixes: stricter pipe match, mid-term/Ctrl-D tests.
+- **Last done:** Wave 3 Task 7 (BUG-04) R2 fixes: lookahead unget boundary, Option A splice, L3/L4.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 299/299 CTest (9 deep-stack outside sandbox; diff 7,493/7,493 = 100.0%).
-- **Sanitizers:** Debug ASan/UBSan lexer, reader, stdin_read, stream, pipe, prolog_tests, smoke pass.
-- **GC stress:** read.pl, japanese.pl, stdin_read_test pass at MOSA_GC_STRESS=1.
+- **Sanitizers:** Debug ASan/UBSan 12/12 pass (console, answer_prompt, stdin_read, stream, prolog_tests).
+- **GC stress:** read.pl, japanese.pl, stdin_read_test, answer_prompt_test pass at MOSA_GC_STRESS=1.
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.
 - **Unsure:** none (all 7 benchmarks emit identical code paths before and after `ADR32-08`/`11`).
 - **Next:** Wave 3 Task 8 (BUG-08 module-local op(0, Spec, Name) specifier mask).

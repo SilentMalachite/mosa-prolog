@@ -302,6 +302,28 @@ void check_invalid_utf8(const std::filesystem::path& path, const std::filesystem
   mosa_test::check(current.kind == mosa::StopKind::Success, "utf flag stays error");
 }
 
+// 案 A（BUG-04 2次レビュー M2）: ファイルストリームでも終止符確認の先読みだけに掛かった未消費の不正 UTF-8 は
+// 最初の read を失敗させず、replace と同じ位置に留めて 2 回目で 1 回だけ representation_error(character) を出す。
+void check_invalid_utf8_lookahead(const std::filesystem::path& path) {
+  write_bytes(path, "a.\x80\nb.\n");
+  const std::string atom = path_atom(path);
+  auto machine = mosa::Machine::create();
+  const std::string setup =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), open(" + atom + ", read, S).";
+  mosa_test::check(machine->query(setup).kind == mosa::StopKind::Success, "lookahead file open");
+  auto first = machine->query("read('$stream'(3), T1), "
+                              "stream_property('$stream'(3), position(stream_position(N1, _, _))).");
+  mosa_test::check(first.kind == mosa::StopKind::Success && binding_named(*machine, first, "T1") == "a" &&
+                       binding_named(*machine, first, "N1") == "2",
+                   "lookahead file first read stays at pos 2");
+  auto second = machine->query("read('$stream'(3), _).");
+  mosa_test::check(formal_text(*machine, second) == "representation_error(character)",
+                   "lookahead file second read faults once");
+  auto third = machine->query("read('$stream'(3), T3), close('$stream'(3)).");
+  mosa_test::check(third.kind == mosa::StopKind::Success && binding_named(*machine, third, "T3") == "end_of_file",
+                   "lookahead file third read eof");
+}
+
 // 読みの流れは開くときに全体を読まない（全体レビュー推奨2、持ち主の選択 B）。開いた後に外で足した分が見え、
 // まだ読んでいない先への set_stream_position も、必要な分だけ読み足して届く。
 void check_lazy_read(const std::filesystem::path& path, const std::filesystem::path& big_path) {

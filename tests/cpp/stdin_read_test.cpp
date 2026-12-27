@@ -257,6 +257,11 @@ void check_resumed_close() {
                "set_prolog_flag(char_conversion, on), char_conversion(p, '/'), char_conversion(s, '*'), "
                "char_conversion('*', '.'), char_conversion('/', ' '), read(T), T = (_ = A), A == a.",
                "a resumed block comment closed by the last char");
+  check_pulled("X = a ps.%\x80*/. ",
+               "set_prolog_flag(char_conversion, on), char_conversion(p, '/'), char_conversion(s, '*'), "
+               "char_conversion('*', '.'), char_conversion('/', ' '), set_prolog_flag(invalid_utf8, replace), "
+               "read(T), T = (_ = A), A == a.",
+               "a resumed block comment with invalid utf-8 closed by the last char");
   // 閉じた引用符が '' の半分のこともある。次の字が ' なら、引用は続く。
   check_pulled("X = q.%.''x'. ",
                "set_prolog_flag(char_conversion, on), char_conversion(q, ''''), char_conversion('''', ' '), "
@@ -291,24 +296,32 @@ class LivePipeBuf : public std::streambuf {
   char current_ = 0;
 };
 
-// console.cpp の先読み返却バッファはプロセス全体で共有されるため、スコープ終了時に必ず空にする。
+// console.cpp の先読み返却バッファはプロセス全体で共有されるため、開始前・終了時の両方で必ず空にする。
 class LivePipeScope {
  public:
-  explicit LivePipeScope(LivePipeBuf& pipe) : old_(std::cin.rdbuf(&pipe)) { std::cin.clear(); }
+  explicit LivePipeScope(LivePipeBuf& pipe) : old_(std::cin.rdbuf()) {
+    drain_returned();
+    std::cin.rdbuf(&pipe);
+    std::cin.clear();
+  }
   LivePipeScope(const LivePipeScope&) = delete;
   LivePipeScope& operator=(const LivePipeScope&) = delete;
   ~LivePipeScope() {
+    drain_returned();
+    std::cin.rdbuf(old_);
+    std::cin.clear();
+  }
+
+ private:
+  static void drain_returned() {
     std::stringstream empty;
     std::cin.rdbuf(empty.rdbuf());
     std::cin.clear();
     while (mosa::standard_input_get() != EOF) {
     }
     mosa::standard_input_clear();
-    std::cin.rdbuf(old_);
-    std::cin.clear();
   }
 
- private:
   std::streambuf* old_;
 };
 
@@ -384,6 +397,42 @@ void check_comment_invalid_utf8_and_watermark() {
   mosa_test::check(ok && rest.empty(), "ctrl-d on comment-only invalid utf8 (replace) keeps eof [" + rest + "]");
 }
 
+// 案 A（BUG-04 2次レビュー M2）: 終止符確認の先読みだけに掛かった未消費の不正 UTF-8 は今回の read を失敗させず、
+// replace と同じ位置に留めて次の読み込みで 1 回だけ representation_error(character) にする。
+void check_unconsumed_lookahead_splice() {
+  const std::string_view conv_space =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', ' '), ";
+  check_left("a.\x80\nb.\n", std::string{conv_space} + "read(T1), T1 == a.", "\x80\nb.\n",
+             "error mode unconsumed lookahead returns a and keeps raw bad byte");
+  check_left("a.\x80\nb.\n",
+             std::string{conv_space} +
+                 "read(T1), T1 == a, "
+                 "catch(read(_), error(representation_error(character), _), true).",
+             "\n", "error mode second read leaves newline after skipped b");
+  check_left("a.\x80\nb.\n",
+             std::string{conv_space} +
+                 "read(T1), T1 == a, "
+                 "catch(read(_), error(representation_error(character), _), true), "
+                 "read(T3), T3 == end_of_file.",
+             "", "error mode unconsumed lookahead faults once on second read");
+  check_left("a.\x80\nb.\n",
+             "set_prolog_flag(char_conversion, on), char_conversion('\\xFFFD\\', '%'), "
+             "read(T1), T1 == a, "
+             "catch(read(_), error(representation_error(character), _), true), "
+             "read(T3), T3 == end_of_file.",
+             "", "error mode unconsumed lookahead mapped to percent");
+  check_left("(a.\x80\nb.\n",
+             std::string{conv_space} +
+                 "catch(read(_), error(syntax_error(_), _), true), "
+                 "catch(read(_), error(representation_error(character), _), true), "
+                 "read(T3), T3 == end_of_file.",
+             "", "syntax error before unconsumed lookahead splice stays syntax_error");
+  check_left("% \x80\na.\x81\nb.\n",
+             std::string{conv_space} +
+                 "catch(read(_), error(representation_error(character), _), true).",
+             "\x81\nb.\n", "consumed bad byte still faults while keeping unconsumed lookahead");
+}
+
 }  // namespace
 
 int main() {
@@ -398,5 +447,6 @@ int main() {
   check_resumed_close();
   check_open_pipe_invalid_utf8();
   check_comment_invalid_utf8_and_watermark();
+  check_unconsumed_lookahead_splice();
   return mosa_test::failures();
 }

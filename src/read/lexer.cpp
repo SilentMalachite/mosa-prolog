@@ -357,13 +357,15 @@ bool Lexer::closed_at_end(const Lexer& lexer, const std::optional<Scan>& scan, S
   if (state.inside == Inside::None || lexer.cut_ != Inside::None || lexer.index_ < lexer.source_.size()) {
     return false;
   }
+  // ブロック注釈が cut_ == None かつ末尾一致で戻るのは */ で閉じたときだけ。中の不正 UTF-8 で scan->failure が
+  // 立っていても後ろの字で閉じ直しはないため、先に位置を進めて不要な再走を防ぐ。
+  if (state.inside == Inside::Block) {
+    state = Scout{lexer.index_};
+    return true;
+  }
   if (scan && scan->failure) return false;
   if (state.inside == Inside::Quote) {
     state = Scout{lexer.unit_, Inside::Quote, state.quote};
-    return true;
-  }
-  if (state.inside == Inside::Block) {
-    state = Scout{lexer.index_};
     return true;
   }
   return false;

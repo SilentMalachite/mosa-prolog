@@ -480,6 +480,8 @@ void test_scout() {
   const Scouted block_star = scout("/* \x80 *");
   mosa_test::check(waits(block_star, 5, Inside::Block) && scout("/* \x80 */ b. ", block_star.state).stop,
                    "a star after invalid utf-8 in a block comment is read again");
+  const Scouted block_end_bad = scout("/* \x80 */", Scout{2, Inside::Block});
+  mosa_test::check(waits(block_end_bad, 7), "resumed block comment with invalid utf-8 closing at end advances state");
 }
 
 // BUG-04: 注釈内の不正 UTF-8 で途中脱出すると、中の /* や ' が注釈外の字句として後続を飲み込む。

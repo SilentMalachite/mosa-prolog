@@ -293,12 +293,40 @@ class SpliceGuard {
   std::vector<Splice> splices_;
 };
 
+// 今回の消費範囲 [cursor, end) に一時置換が含まれるか。終止符確認の先読みだけに掛かった未消費の不正バイトは
+// ストリームに残るため、今回は失敗させず次の読み込みで 1 回だけ representation_error にする（replace と同じ位置）。
+bool spliced_before(const std::vector<Splice>& splices, std::size_t end) {
+  for (const Splice& splice : splices) {
+    if (splice.at < end) return true;
+  }
+  return false;
+}
+
+// 終止符確認の先読み 1 文字（と同じ行末の空白・改行まで）だけを REPL 応答前で捨てる対象にする。
+// 再読み込みで余分に引いた後続行まで先読み扱いにすると、REPL の ; 応答や次の問い合わせが捨てられる。
+std::size_t lookahead_span(std::string_view tail) {
+  if (tail.empty()) return 0;
+  char32_t code = 0;
+  std::size_t first = 0;
+  if (!decode_scalar(tail, 0, code, first)) first = ill_formed_width(tail, 0);
+  if (tail[0] == '\n') return first;
+  if (tail[0] == '\r' && first < tail.size() && tail[first] == '\n') return first + 1;
+  std::size_t pos = first;
+  while (pos < tail.size() && (tail[pos] == ' ' || tail[pos] == '\t' || tail[pos] == '\r')) ++pos;
+  if (pos < tail.size() && tail[pos] == '\n') return pos + 1;
+  if (pos > first && pos == tail.size() && tail[pos - 1] == '\r') return pos;
+  return first;
+}
+
 // 項（または誤り）の後ろに標準入力から足した字（from から先）を、読み取り口へ返す。終止符を確かめるためだけに読んだ字で、
 // 返さないと user_input に残り、REPL が次の行として読めない（レビュー M12）。peek_char が前に取り込んだ字は残す。
 void give_back(Stream& stream, std::size_t from) {
-  if (stream.kind != Stream::Kind::Standard) return;
+  if (stream.kind != Stream::Kind::Standard || stream.bytes.size() <= from) return;
+  const std::string_view tail = std::string_view{stream.bytes}.substr(from);
+  const std::size_t lookahead_end = from + lookahead_span(tail);
   while (stream.bytes.size() > from) {
-    standard_input_unget(stream.bytes.back());
+    const std::size_t index = stream.bytes.size() - 1;
+    standard_input_unget(stream.bytes.back(), index < lookahead_end);
     stream.bytes.pop_back();
   }
   stream.returned_end = std::min(stream.returned_end, stream.bytes.size());
@@ -525,13 +553,13 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
   }
-  const bool refused = !machine.utf8_replace && !splices.empty();
+  const std::string_view slice = rest(stream);
+  const std::size_t take = intake.consumed > slice.size() ? slice.size() : intake.consumed;
+  const bool refused = !machine.utf8_replace && spliced_before(splices, stream.cursor + take);
   if (intake.outcome.failure && !refused) {
     raise_syntax(machine, goal, stream, guard, had, *intake.outcome.failure, intake.consumed, culprit);
     return;
   }
-  const std::string_view slice = rest(stream);
-  const std::size_t take = intake.consumed > slice.size() ? slice.size() : intake.consumed;
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
   give_back(stream, std::max(had, stream.cursor));

@@ -62,11 +62,32 @@ void check_split_command_line() {
   mosa_test::check(mosa::split_command_line(u"prog  \"\"  x ") == Args{u"prog", u"", u"x"}, "empty argument");
 }
 
+// BUG-04 2次レビュー M1: lookahead=false で戻した後続行は先読み行として捨てられず、後続の get で順に取り出せる。
+void check_returned_lookahead() {
+  mosa::standard_input_unget('\n', false);
+  mosa::standard_input_unget(';', false);
+  mosa_test::check(!mosa::standard_input_has_returned(), "plain unget is not lookahead");
+  mosa::standard_input_unget('\n', true);
+  mosa::standard_input_unget(' ', true);
+  mosa_test::check(mosa::standard_input_has_returned(), "lookahead unget marks returned");
+  mosa::standard_input_drop_returned_line();
+  mosa_test::check(!mosa::standard_input_has_returned(), "drop_returned_line stops at lookahead boundary");
+  mosa_test::check(mosa::standard_input_get() == ';', "plain unget semicolon preserved");
+  mosa_test::check(mosa::standard_input_get() == '\n', "plain unget newline preserved");
+  // 先読みの上に後続行を積んだ場合も、下に埋まった古い先読みは先読みではなくなる。
+  mosa::standard_input_unget('x', true);
+  mosa::standard_input_unget('y', false);
+  mosa_test::check(!mosa::standard_input_has_returned(), "plain unget clears buried lookahead");
+  mosa_test::check(mosa::standard_input_get() == 'y' && mosa::standard_input_get() == 'x',
+                   "buried bytes still read in lifo order");
+}
+
 int main(int argc, char** argv) {
   check_command_line(argc, argv);
   check_console_line_text();
   check_utf8_from_utf16();
   check_not_console();
   check_split_command_line();
+  check_returned_lookahead();
   return mosa_test::failures();
 }
