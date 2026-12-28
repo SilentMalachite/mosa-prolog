@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,7 +47,8 @@ struct ProjectPlan {
 [[nodiscard]] std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& log,
                                                        const DisplayNames& names, bool untaken);
 [[nodiscard]] std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,
-                                                     const DisplayNames& names);
+                                                     const DisplayNames& names,
+                                                     std::span<const PredKey> goal_defined = {});
 
 // 定義は project.cpp。mosac emit --units（units.cpp、Task 11）が同じ選び方で単位と同梱ライブラリを決める。
 [[nodiscard]] std::vector<UnitPlan> plan_units(const Impl& machine, const TranslationLog& log);

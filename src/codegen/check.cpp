@@ -13,8 +13,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace mosa::codegen {
@@ -133,11 +135,32 @@ std::string dynamic_indicator(Impl& machine, const PredKey& key) {
   return write_term(machine.heap, operators, indicator, WriteOptions{}, {});
 }
 
-// 組込、モジュールと取り込みの連鎖で引ける述語、宣言だけの手続き（iso-notes 7.4.2）を定義とみなす。
-bool defined(Impl& machine, const PredKey& key) {
+bool pred_key_less(const PredKey& left, const PredKey& right) {
+  return std::tie(left.module, left.name, left.arity) < std::tie(right.module, right.name, right.arity);
+}
+
+// 別 Machine で読んだゴールライブラリが定義・宣言・取り込みした述語か。
+// default_import の連鎖はプログラム側のモジュール表で辿る。
+bool in_goal_defined(const Impl& machine, const PredKey& key, std::span<const PredKey> goal_defined) {
+  if (goal_defined.empty()) return false;
+  std::uint32_t current = key.module;
+  for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
+    const PredKey wanted{current, key.name, key.arity};
+    if (std::binary_search(goal_defined.begin(), goal_defined.end(), wanted, pred_key_less)) return true;
+    const Module* module = find_module(machine, current);
+    if (module == nullptr || module->default_import == current) return false;
+    current = module->default_import;
+  }
+  return false;
+}
+
+// 組込、モジュールと取り込みの連鎖で引ける述語、宣言だけの手続き（iso-notes 7.4.2）、
+// 別 Machine で読んだゴールライブラリの定義集合を定義とみなす。
+bool defined(Impl& machine, const PredKey& key, std::span<const PredKey> goal_defined) {
   const auto resolved = resolve_pred(machine, key.module, key.name, key.arity);
   if (resolved.builtin || resolved.predicate != nullptr) return true;
-  return declared_only(machine, key.module, key.name, key.arity);
+  if (declared_only(machine, key.module, key.name, key.arity)) return true;
+  return in_goal_defined(machine, key, goal_defined);
 }
 
 // name のモジュールのファイルの記録。原文の無いモジュール（user、system）には無い。
@@ -184,7 +207,8 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
   return lines;
 }
 
-std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log, const DisplayNames& names) {
+std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log, const DisplayNames& names,
+                                      std::span<const PredKey> goal_defined) {
   std::vector<std::string> lines;
   const std::uint32_t dot = machine.atoms.intern(".");
   for (const TranslationLog::Site& site : log.sites) {
@@ -195,7 +219,7 @@ std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,
     collect_goals(machine, *predicate->clauses[site.clause].body, site.pred.module, dot, goals);
     std::vector<std::string> seen;
     for (const PredKey& goal : goals) {
-      if (defined(machine, goal)) continue;
+      if (defined(machine, goal, goal_defined)) continue;
       const std::string text = indicator(machine, goal);
       if (std::find(seen.begin(), seen.end(), text) != seen.end()) continue;
       seen.push_back(text);

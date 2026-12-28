@@ -6,7 +6,8 @@
 #           reexport|cond_late_lib|cond_build_mod|cond_skip_op|cond_export|
 #           cond_goal_mod|cond_goal_lib|cond_build_fail|cond_else_build|cond_consult_if|cond_consult_elif|
 #           cond_half_main|cond_half_lib|cond_clause_fail|cond_clause_late|cond_after_apart|cond_after_late|debugger_state|
-#           takeover_lists|takeover_apply|reattach_tail|catalog_goal_lib>
+#           takeover_lists|takeover_apply|reattach_tail|catalog_goal_lib|
+#           goal_lib_clobber|goal_lib_root|goal_lib_multifile>
 #   -DSRC=<tests/mosac>
 #   -DWORK=<一時ディレクトリ> -DCXX=<コンパイラ。空なら mosac の既定> -DEXE_SUFFIX=<.exe など> -P standalone_test.cmake
 # CTest は MOSA_LIB を外し（ENVIRONMENT_MODIFICATION）、LANG=ja_JP.UTF-8 を与える。
@@ -119,11 +120,22 @@ elseif(CASE STREQUAL "reattach_tail")
   set(sources reattach_tail.pl reattach_tail_lists.pl)
   set(program reattach_tail)
 elseif(CASE STREQUAL "catalog_goal_lib")
-  # 独自の文面の表 messages_ja を MOSA_LIB で渡す。ほかのライブラリ（messages_en、format、apply）は mosac の隣の lib/ から読む。
+  # 独自の文面の表の messages_ja を MOSA_LIB で渡す。ほかのライブラリ（messages_en、format、apply）は mosac の隣の lib/ から読む。
   set(sources raises.pl)
   set(program raises)
   file(COPY "${SRC}/catlib" DESTINATION "${WORK}/src")
   set(library_env "MOSA_LIB=${WORK}/src/catlib")
+elseif(CASE STREQUAL "goal_lib_clobber")
+  set(sources goal_clobber.pl goal_clobber_lists.pl)
+  set(program goal_clobber)
+elseif(CASE STREQUAL "goal_lib_root")
+  set(sources goal_root_lists.pl)
+  set(program goal_root_lists)
+elseif(CASE STREQUAL "goal_lib_multifile")
+  set(sources goal_multifile.pl)
+  set(program goal_multifile)
+  file(COPY "${SRC}/mflib" DESTINATION "${WORK}/src")
+  set(library_env "MOSA_LIB=${WORK}/src/mflib")
 else()
   message(FATAL_ERROR "unknown case ${CASE}")
 endif()
@@ -153,8 +165,8 @@ string(REPLACE "\r\n" "\n" err "${err}")
 # goal_use_late も見方を変える。lists:append/3 の lists はプログラムがどこでも読まないので（mosa でも
 # existence_error(module, lists)）、その 1 行だけが警告になる。前は翻訳が文面の表を同じ機械で読み、その lists で
 # 黙っていた（レビュー 2026-11-20 の H-28）。ゴールでだけ読む apply の apply:maplist/3 には今までどおり出ない。
-# 翻訳は呼ばれない節 never の use_module(library(apply)) もゴールのライブラリとして読むので、apply は翻訳の機械にある
-# （実行時は existence_error(module, apply) になるが、警告は見落とす側に倒れる）。
+# 翻訳は呼ばれない節 never の use_module(library(apply)) も別の機械でゴールのライブラリとして読み、その定義集合だけを
+# 呼び出し警告が参照する（BUG-03）。実行時は existence_error(module, apply) になるが、警告は見落とす側に倒れる。
 if(CASE STREQUAL "goal_use_late")
   string(REGEX MATCHALL "\\.pl:[0-9]+: (Warning|警告): [^\n]*" warnings "${err}")
   list(LENGTH warnings warning_count)
@@ -177,6 +189,12 @@ endif()
 if((CASE STREQUAL "goal_use_body" OR CASE STREQUAL "goal_use_init" OR CASE STREQUAL "goal_use_late") AND
    NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_apply")
   fail("library(apply) named in a goal must be linked as a translated archive")
+endif()
+# BUG-03: ゴールライブラリの読み込みを別 Machine に隔離しても、format と lists の翻訳済み単位は同梱・リンクされる。
+if((CASE STREQUAL "goal_lib_clobber" OR CASE STREQUAL "goal_lib_root") AND
+   (NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_format" OR
+    NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_lists"))
+  fail("goal library format and lists must be linked as translated archives")
 endif()
 # 利用者のライブラリは同梱の lib/ に無いので、原文だけを同梱する。その旨を --verbose で出す。
 if(CASE STREQUAL "plain_use" AND NOT err MATCHES "mosac: 原文だけを同梱するライブラリ[^\n]*: [^\n]*foo[^\n]*util")
@@ -367,6 +385,21 @@ elseif(CASE STREQUAL "catalog_goal_lib")
   # ライブラリを捨てたので、実行ファイルは apply を読めず、文面は鍵の形に落ちた（H-28 の敵対的レビュー A5）。
   if(NOT code EQUAL 2 OR NOT out STREQUAL "" OR NOT err MATCHES "^独自の表: oops")
     fail("a library loaded only by a clause body of a MOSA_LIB message catalog")
+  endif()
+elseif(CASE STREQUAL "goal_lib_clobber")
+  # BUG-03: 未到達節が library(format) を名指しても、利用者のローカル lists モジュールは上書きされない。
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "user_ver-only_user\n" OR NOT err STREQUAL "")
+    fail("a goal library must not clobber a user module with the same name")
+  endif()
+elseif(CASE STREQUAL "goal_lib_root")
+  # BUG-03: ルートファイル自身が module(lists, ...) を宣言しても、本体の翻訳が失われない。
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "root_lists_ok\n" OR NOT err STREQUAL "")
+    fail("a goal library must not clobber a root module named lists")
+  endif()
+elseif(CASE STREQUAL "goal_lib_multifile")
+  # BUG-03: ゴールライブラリが multifile 述語に節を足しても、翻訳時の指紋と起動時が食い違わない。
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "[base]\n[base,from_lib]\n" OR NOT err STREQUAL "")
+    fail("a goal library contributing multifile clauses must match interpreter output")
   endif()
 elseif(CASE STREQUAL "cond_half_main" OR CASE STREQUAL "cond_half_lib")
   # 分岐の中の use_module が途中で失敗したモジュールのファイルは、その前に別のモジュール（cond_half_q と

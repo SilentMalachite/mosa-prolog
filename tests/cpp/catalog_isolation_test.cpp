@@ -6,6 +6,8 @@
 #include "harness.hpp"
 
 #include "codegen/codegen.hpp"
+#include "codegen/emit_state.hpp"
+#include "machine/internal.hpp"
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
@@ -113,9 +115,9 @@ void program_takes_over(std::string_view library) {
   check(main_file != nullptr && has(*main_file, "#include \"u1.hpp\"  // " + name), label + ": u1 is the user's module");
 }
 
-// 節の本体にだけ書いた library(lists) は、ゴールのライブラリとしてプログラムの機械に読む。文面の表を別の機械で
-// 読むのはその後で、プログラムがもう開いたファイル（lib/lists.pl）は read_catalogs が記録に足さないので、
-// 同じ鍵が 2 度入って mosac_duplicate_key で翻訳が止まることはない（順が逆でも FileNote が記録の項目を使い直す）。
+// 節の本体にだけ書いた library(lists) も、ゴールのライブラリとして別の機械で読む（BUG-03）。文面の表を別の機械で
+// 読むのはその後で、既に記録したファイル（lib/lists.pl）は read_catalogs が足さないので、同じ鍵が 2 度入って
+// mosac_duplicate_key で翻訳が止まることはない。
 void goal_loads_lists() {
   const auto dir = base() / "goal_lists";
   write_file(dir / "main.pl", "main :- use_module(library(lists)), lists:append([a], [b], L), write(L), nl.\n");
@@ -133,6 +135,111 @@ void program_machine_untouched() {
   check(project.ok && has(project.warnings, "lists:append/3"), "untouched: warns: " + project.warnings);
 }
 
+// BUG-03: ゴールでだけ（または :- if(false). の分岐内で）名指す標準ライブラリが、同名の利用者モジュールを上書きしてはならない。
+void goal_library_preserves_user_module() {
+  const std::string my_lists =
+      ":- module(lists, [my_pred/1, member/2]).\nmy_pred(user_ver).\nmember(only_user, [only_user]).\n";
+  const auto check_case = [&](std::string_view tag, std::string_view app_src) {
+    const auto dir = base() / ("goal_clobber_" + std::string{tag});
+    write_file(dir / "my_lists.pl", my_lists);
+    write_file(dir / "app.pl", app_src);
+    const Project project = translate(dir / "app.pl");
+    const std::string label = "goal clobber " + std::string{tag};
+    check(project.ok && project.warnings.empty(), label + ": ok: " + project.diagnostic + project.warnings);
+    const std::string* main_file = file_text(project, "main.cpp");
+    check(main_file != nullptr && has(*main_file, "#include \"u1.hpp\"  // lists") && has(*main_file, "\"my_lists.pl\""),
+          label + ": u1 is user lists");
+    const std::string* unit = file_text(project, "u1.cpp");
+    check(unit != nullptr && has(*unit, "// % my_pred(") && has(*unit, "// % member("),
+          label + ": u1 keeps user clauses");
+    for (const std::string_view library : {"format", "lists", "messages_ja", "messages_en"}) {
+      check(bundled(project, library) == 1, label + ": bundles " + std::string{library} + " once");
+    }
+  };
+  check_case("body",
+             ":- use_module('my_lists.pl').\nnever_called :- use_module(library(format)).\n"
+             "main :- my_pred(A), member(B, [only_user]), write(A-B), nl.\n");
+  check_case("if_false",
+             ":- use_module('my_lists.pl').\n:- if(false).\n:- use_module(library(lists)).\n:- endif.\n"
+             "main :- my_pred(A), member(B, [only_user]), write(A-B), nl.\n");
+}
+
+// BUG-03: ルートファイル自身が module(lists, ...) を宣言しても、ゴールライブラリで上書きされず u0 が生成される。
+void goal_library_preserves_root_module() {
+  const auto dir = base() / "goal_root_lists";
+  write_file(dir / "root_lists.pl",
+             ":- module(lists, [main/0]).\nnever_called :- use_module(library(format)).\n"
+             "main :- write(root_lists_ok), nl.\n");
+  const Project project = translate(dir / "root_lists.pl");
+  check(project.ok && project.warnings.empty(), "goal root lists: ok: " + project.diagnostic + project.warnings);
+  const std::string* main_file = file_text(project, "main.cpp");
+  check(main_file != nullptr && has(*main_file, "#include \"u0.hpp\"  // lists"), "goal root lists: u0 is lists");
+  const std::string* unit = file_text(project, "u0.cpp");
+  check(unit != nullptr && has(*unit, "pmain_0"), "goal root lists: u0 has main/0");
+  check(bundled(project, "format") == 1 && bundled(project, "lists") == 1,
+        "goal root lists: bundles format and lists once");
+}
+
+// BUG-03: ゴールライブラリで利用者モジュールが上書きされると、利用者の未定義 export 検査まで素通りする。
+void goal_library_preserves_user_export_check() {
+  const auto dir = base() / "goal_bad_export";
+  write_file(dir / "bad_lists.pl", ":- module(lists, [my_pred/1, typo/0]).\nmy_pred(1).\n");
+  write_file(dir / "app.pl",
+             ":- use_module('bad_lists.pl').\nnever :- use_module(library(format)).\nmain :- my_pred(X), write(X).\n");
+  const Project project = translate(dir / "app.pl");
+  check(!project.ok && has(project.diagnostic, "lists:typo/0"),
+        "goal export check: reports lists:typo/0: " + project.diagnostic);
+}
+
+// BUG-03: ゴールライブラリが multifile 述語に足す節が翻訳時の指紋へ混入しないこと。
+void goal_library_preserves_multifile_fingerprint() {
+  mosa::rt::bundle_library(
+      "goal_mf_unit",
+      ":- module(goal_mf_unit, [touch/0]).\n:- multifile(user:mf_hook/1).\nuser:mf_hook(from_lib).\ntouch.\n");
+  const auto dir = base() / "goal_multifile";
+  write_file(dir / "app.pl",
+             ":- multifile(mf_hook/1).\nmf_hook(base).\nnever :- use_module(library(goal_mf_unit)).\n"
+             "main :- mf_hook(X), write(X), nl.\n");
+  const Project project = translate(dir / "app.pl");
+  check(project.ok && project.warnings.empty(), "goal multifile: ok: " + project.diagnostic + project.warnings);
+  auto baseline = mosa::Machine::create();
+  check(baseline->load_program(":- multifile(mf_hook/1).\nmf_hook(base).\n").ok, "goal multifile: baseline load");
+  auto& impl = mosa::engine_impl(*baseline);
+  const mosa::Predicate* pred =
+      mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("mf_hook"), 1});
+  check(pred != nullptr, "goal multifile: baseline predicate found");
+  const std::string expected_fp = pred == nullptr ? std::string{} : mosa::codegen::hex64(mosa::clause_fingerprint(impl.atoms, *pred));
+  const std::string* unit = file_text(project, "u0.cpp");
+  check(unit != nullptr && has(*unit, "pmf_5fhook_1") && has(*unit, "// % mf_hook(base).") &&
+            !has(*unit, "from_lib") && has(*unit, expected_fp),
+        "goal multifile: u0 matches base fingerprint without from_lib");
+}
+
+// BUG-03: 隔離後も、ゴールライブラリが定義・宣言する述語への修飾呼び出し等の既存警告仕様が変わらないこと。
+void goal_library_warnings_preserved() {
+  mosa::rt::bundle_library(
+      "goal_warn_lib",
+      ":- module(goal_warn_lib, [ok_p/1, dyn_p/1]).\n:- dynamic(dyn_p/1).\nok_p(1).\nuser:goal_user_hook(1).\n");
+  const auto dir = base() / "goal_warnings";
+  write_file(dir / "apply_warn.pl",
+             "main :- use_module(library(apply)), apply:maplist(atom_length, [a], _), maplist(atom_length, [a], _), "
+             "apply:no_such_pred(1).\n");
+  const Project apply_proj = translate(dir / "apply_warn.pl");
+  check(apply_proj.ok, "goal warnings apply: ok: " + apply_proj.diagnostic);
+  check(!has(apply_proj.warnings, "apply:maplist/3"), "goal warnings: qualified maplist quiet: " + apply_proj.warnings);
+  check(has(apply_proj.warnings, ":- dynamic(maplist/3)."),
+        "goal warnings: unqualified maplist warns: " + apply_proj.warnings);
+  check(has(apply_proj.warnings, "apply:no_such_pred/1"),
+        "goal warnings: undefined qualified warns: " + apply_proj.warnings);
+  write_file(dir / "caller_mod.pl", ":- module(caller_mod, [run/0]).\nrun :- goal_user_hook(_).\n");
+  write_file(dir / "dyn_and_user.pl",
+             ":- use_module(caller_mod).\nnever :- use_module(library(goal_warn_lib)).\n"
+             "main :- goal_warn_lib:dyn_p(_), run.\n");
+  const Project dyn_proj = translate(dir / "dyn_and_user.pl");
+  check(dyn_proj.ok && dyn_proj.warnings.empty(),
+        "goal warnings dyn/user: no warnings: " + dyn_proj.diagnostic + dyn_proj.warnings);
+}
+
 }  // namespace
 
 int main() {
@@ -143,5 +250,10 @@ int main() {
   program_takes_over("apply");
   goal_loads_lists();
   program_machine_untouched();
+  goal_library_preserves_user_module();
+  goal_library_preserves_root_module();
+  goal_library_preserves_user_export_check();
+  goal_library_preserves_multifile_fingerprint();
+  goal_library_warnings_preserved();
   return mosa_test::failures();
 }
