@@ -630,6 +630,41 @@ void check_r11_view_filters_global_tombstones() {
                    "R11 L2 named_kind ignores priority-0 tombstones on define");
 }
 
+// ExportOpSet 用の wipe_class / wipe_local_class / erase_local_zero の境界動作を確認する。
+void check_wipe_and_erase_local_zero() {
+  mosa::OperatorTable user_t;
+  mosa_test::check(user_t.define(500, mosa::Specifier::Xfx, "wop") == mosa::OpResult::Ok &&
+                       user_t.define(200, mosa::Specifier::Fx, "wop") == mosa::OpResult::Ok,
+                   "prepare user_t for wipe_class");
+  user_t.wipe_class("wop", mosa::Specifier::Yfx);
+  mosa_test::check(user_t.lookup("wop").size() == 1 && user_t.lookup("wop")[0].specifier == mosa::Specifier::Fx,
+                   "wipe_class removes entire infix class while keeping prefix");
+  mosa::OperatorTable base;
+  mosa_test::check(base.define(500, mosa::Specifier::Xfx, "lw") == mosa::OpResult::Ok &&
+                       base.define(200, mosa::Specifier::Fy, "lw") == mosa::OpResult::Ok,
+                   "prepare base for wipe_local_class");
+  mosa::OperatorTable local;
+  local.define_local(400, mosa::Specifier::Yfx, "lw", base);
+  local.define_local(0, mosa::Specifier::Fx, "lw", base);
+  const std::array<const mosa::OperatorTable*, 1> bases{&base};
+  local.wipe_local_class("lw", mosa::Specifier::Xfx, bases);
+  mosa_test::check(local.hides("lw", mosa::Specifier::Xfx) && local.hides("lw", mosa::Specifier::Fx) &&
+                       !local.hides("lw", mosa::Specifier::Yfx) && !local.hides("lw", mosa::Specifier::Fy),
+                   "wipe_local_class refreshes shadow_masks_ from base and preserves explicit op(0)");
+  local.define_local(300, mosa::Specifier::Xf, "lw", base);
+  const mosa::OperatorView view{base, &local};
+  mosa_test::check(view.admits(450, mosa::Specifier::Xfx, "lw") == mosa::OpResult::InfixAndPostfix,
+                   "shadow_masks_ rebuilt by wipe_local_class prevents infix resurrection");
+  local.define_local(0, mosa::Specifier::Xf, "ez", base);
+  local.define_local(420, mosa::Specifier::Yfx, "ez", base);
+  local.erase_local_zero("ez", mosa::Specifier::Xf);
+  mosa_test::check(!local.hides("ez", mosa::Specifier::Xf) && local.hides("ez", mosa::Specifier::Yfx),
+                   "erase_local_zero removes only explicit zero while keeping local positive");
+  local.erase_local_zero("lw", mosa::Specifier::Xfx);
+  mosa_test::check(local.hides("lw", mosa::Specifier::Xfx),
+                   "erase_local_zero does not clear shadow_masks_");
+}
+
 }  // namespace
 
 int main() {
@@ -649,5 +684,6 @@ int main() {
   check_apply_batch_step_zero_cleared();
   check_r10_batch_step_bounds_and_admits();
   check_r11_view_filters_global_tombstones();
+  check_wipe_and_erase_local_zero();
   return mosa_test::failures();
 }

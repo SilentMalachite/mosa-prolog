@@ -91,7 +91,7 @@ namespace {
 // 公開の演算子はこのモジュールの中でも効く。取り込み側へは import_ops が写す。
 // declare_module がモジュール表を書き換える前に一時表で検証・構築し、cond.tolerate でも半端な変更を残さない。
 std::optional<Cell> build_export_ops(Impl& machine, const std::vector<OpRequest>& requests, OperatorTable& local_ops,
-                                     std::vector<ExportOp>& export_ops) {
+                                     ExportOpSet& export_ops) {
   if (requests.empty()) return std::nullopt;
   std::vector<OpDef> flat;
   std::vector<Cell> culprits;
@@ -105,7 +105,7 @@ std::optional<Cell> build_export_ops(Impl& machine, const std::vector<OpRequest>
     return formal_permission(machine, failure->result == OpResult::ModifyComma ? "modify" : "create", "operator",
                              culprits[failure->index]);
   }
-  merge_export_ops(export_ops, make_export_ops(flat));
+  export_ops = make_export_ops(flat);
   return std::nullopt;
 }
 
@@ -193,7 +193,7 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
     return formal_permission(machine, "create", "module", name);
   }
   OperatorTable new_ops;
-  std::vector<ExportOp> new_export_ops;
+  ExportOpSet new_export_ops;
   if (const auto formal = build_export_ops(machine, ops, new_ops, new_export_ops)) return formal;
   Module* module = find_module(machine, atom_of(name));
   if (module == nullptr) {

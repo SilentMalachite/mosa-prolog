@@ -94,7 +94,6 @@ target_sources(mosa_lib PRIVATE
   src/module/meta.cpp
   src/module/module_ops.cpp
   src/module/export_ops.cpp
-  src/module/export_compact.cpp
   src/module/import.cpp
   src/module/library_path.cpp
   src/machine/load_path.cpp

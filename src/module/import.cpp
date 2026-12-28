@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <utility>
 #include <vector>
 
@@ -228,15 +227,11 @@ std::optional<Cell> add_reexports(Impl& machine, std::uint32_t from, std::uint32
   std::vector<Import> items;
   if (const auto formal = spec_items(machine, *source, spec, items)) return formal;
   // 演算子は取り込みと同じ規則で公開する。PI のリストでは公開しない。
-  // 既に検証済みの target->export_ops の上に source->export_ops を段階適用して共存を確かめてから統合する。
+  // 既に検証済みの target->export_ops 上へ source->export_ops を統合する際の衝突を確かめてから結合する。
   if (spec.kind != ImportSpec::Kind::Only && !source->export_ops.empty()) {
-    OperatorTable check;
-    const OpResult base_ok = apply_export_ops(check, target->export_ops);
-    assert(base_ok == OpResult::Ok);
-    (void)base_ok;
     std::size_t failed = 0;
-    const OpResult result = apply_export_ops(check, source->export_ops, &failed);
-    if (result != OpResult::Ok) return op_permission_formal(machine, result, source->export_ops[failed].def.name);
+    const OpResult result = check_reexport_ops(target->export_ops, source->export_ops, &failed);
+    if (result != OpResult::Ok) return op_permission_formal(machine, result, source->export_ops.visible[failed].name);
     for (const Import& item : items) put_export(*target, Export{item.alias, item.arity, item.from, item.name});
     merge_export_ops(target->export_ops, source->export_ops);
     return std::nullopt;

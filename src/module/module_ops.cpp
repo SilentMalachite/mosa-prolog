@@ -8,14 +8,22 @@
 #include "../machine/internal.hpp"
 
 #include <array>
+#include <cstddef>
 #include <optional>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace mosa {
 
 namespace {
+
+constexpr std::size_t kSpecCount = 7;
+
+Specifier class_rep(int cls) {
+  if (cls == 0) return Specifier::Fx;
+  if (cls == 1) return Specifier::Xfx;
+  return Specifier::Xf;
+}
 
 bool module_conflicts_with_user_op(const OperatorTable& local, const OpDef& op) {
   // op は既に本来の user 表へ !cleared で適用済みのため user 側に反対分類は無く、
@@ -25,27 +33,35 @@ bool module_conflicts_with_user_op(const OperatorTable& local, const OpDef& op) 
          !local.hides(op.name, op.specifier);
 }
 
-int class_group(Specifier specifier) {
-  if (is_prefix_specifier(specifier)) return 0;
-  if (specifier == Specifier::Xf || specifier == Specifier::Yf) return 2;
-  return 1;
-}
-
 std::optional<UserOpFailure> define_local_export_ops(const Impl& machine, OperatorTable& local,
-                                                     std::span<const ExportOp> ops) {
+                                                     const ExportOpSet& ops) {
   if (ops.empty()) return std::nullopt;
   std::vector<const OperatorTable*> bases;
   bases.reserve(machine.set_aside_ops.size() + 1);
   bases.push_back(&machine.operators);
   for (const OperatorTable& aside : machine.set_aside_ops) bases.push_back(&aside);
   OperatorTable trial = local;
-  for (std::size_t index = 0; index < ops.size(); ++index) {
-    const OpDef& op = ops[index].def;
-    if (!ops[index].cleared) {
-      for (const OperatorTable* base : bases) {
-        const OpResult result = OperatorView{*base, &trial}.admits(op.priority, op.specifier, op.name);
-        if (result != OpResult::Ok) return UserOpFailure{index, result};
+  // Phase 1: 残余の分類消去と明示マスク解除、および最終 op(0) 印を適用する。
+  for (const ExportOpEffect& eff : ops.effects) {
+    for (int cls = 0; cls < 3; ++cls) {
+      if ((eff.wiped & (1U << static_cast<unsigned>(cls))) != 0) {
+        trial.wipe_local_class(eff.name, class_rep(cls), bases);
       }
+    }
+    for (std::size_t sp = 0; sp < kSpecCount; ++sp) {
+      if ((eff.unmask & (1U << sp)) != 0) trial.erase_local_zero(eff.name, static_cast<Specifier>(sp));
+    }
+  }
+  for (const OpDef& op : ops.visible) {
+    if (op.priority == 0) trial.define_local(0, op.specifier, op.name, bases);
+  }
+  // Phase 2: 最終生存する正定義だけを左から右へ検査・適用する。
+  for (std::size_t index = 0; index < ops.visible.size(); ++index) {
+    const OpDef& op = ops.visible[index];
+    if (op.priority == 0) continue;
+    for (const OperatorTable* base : bases) {
+      const OpResult result = OperatorView{*base, &trial}.admits(op.priority, op.specifier, op.name);
+      if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
     trial.define_local(op.priority, op.specifier, op.name, bases);
   }
@@ -53,43 +69,39 @@ std::optional<UserOpFailure> define_local_export_ops(const Impl& machine, Operat
   return std::nullopt;
 }
 
-std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> final_surviving_specifiers(
-    std::span<const ExportOp> ops) {
-  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active;
-  for (const ExportOp& eop : ops) {
-    const OpDef& op = eop.def;
-    auto& slot = active[op.name][static_cast<std::size_t>(class_group(op.specifier))];
-    if (op.priority > 0) {
-      slot = op.specifier;
-    } else if (slot && *slot == op.specifier) {
-      slot.reset();
-    }
-  }
-  return active;
-}
-
-std::optional<UserOpFailure> define_user_export_ops(Impl& machine, std::span<const ExportOp> ops) {
+std::optional<UserOpFailure> define_user_export_ops(Impl& machine, const ExportOpSet& ops) {
   if (ops.empty()) return std::nullopt;
   std::vector<OperatorTable> trials;
   trials.reserve(machine.set_aside_ops.size() + 1);
   trials.push_back(machine.operators);
   trials.insert(trials.end(), machine.set_aside_ops.begin(), machine.set_aside_ops.end());
-  const auto surviving_map = final_surviving_specifiers(ops);
-  for (std::size_t index = 0; index < ops.size(); ++index) {
-    const OpDef& op = ops[index].def;
+  // Phase 1: 残余の分類消去と最終 op(0) 削除を先に適用する。
+  for (const ExportOpEffect& eff : ops.effects) {
+    for (int cls = 0; cls < 3; ++cls) {
+      if ((eff.wiped & (1U << static_cast<unsigned>(cls))) == 0) continue;
+      for (OperatorTable& trial : trials) trial.wipe_class(eff.name, class_rep(cls));
+    }
+  }
+  for (std::size_t index = 0; index < ops.visible.size(); ++index) {
+    const OpDef& op = ops.visible[index];
+    if (op.priority != 0) continue;
     for (OperatorTable& trial : trials) {
-      const OpResult result = trial.apply_batch_step(op, ops[index].cleared);
+      const OpResult result = trial.define(0, op.specifier, op.name);
       if (result != OpResult::Ok) return UserOpFailure{index, result};
     }
-    if (op.priority == 0 || is_prefix_specifier(op.specifier) || ops[index].cleared) continue;
-    const auto it = surviving_map.find(op.name);
-    const std::optional<Specifier> surviving =
-        it == surviving_map.end() ? std::nullopt : it->second[static_cast<std::size_t>(class_group(op.specifier))];
+  }
+  // Phase 2: 最終生存する正定義だけを適用し、既存モジュールとの最終共存を O(|L_m|) で確かめる。
+  for (std::size_t index = 0; index < ops.visible.size(); ++index) {
+    const OpDef& op = ops.visible[index];
+    if (op.priority == 0) continue;
+    for (OperatorTable& trial : trials) {
+      const OpResult result = trial.define(op.priority, op.specifier, op.name);
+      if (result != OpResult::Ok) return UserOpFailure{index, result};
+    }
+    if (is_prefix_specifier(op.specifier)) continue;
     for (const Module& module : machine.modules) {
       if (module.name == machine.user_module) continue;
-      if (!module_conflicts_with_user_op(module.ops, op)) continue;
-      if (surviving && *surviving != op.specifier && module.ops.hides(op.name, *surviving)) continue;
-      return UserOpFailure{index, OpResult::InfixAndPostfix};
+      if (module_conflicts_with_user_op(module.ops, op)) return UserOpFailure{index, OpResult::InfixAndPostfix};
     }
   }
   machine.operators = std::move(trials.front());
@@ -162,17 +174,17 @@ OpResult define_op(Impl& machine, std::uint32_t module, int priority, Specifier 
 std::optional<Cell> import_ops(Impl& machine, std::uint32_t from, std::uint32_t into) {
   const Module* source = find_module(machine, from);
   if (source == nullptr || source->export_ops.empty()) return std::nullopt;
-  const std::vector<ExportOp> ops = source->export_ops;
+  const ExportOpSet ops = source->export_ops;
   Module* target = into == machine.user_module ? nullptr : find_module(machine, into);
   if (target == nullptr) {
     // user への取り込みは一括で define_user_export_ops に渡し、公開列途中の仮状態での自己衝突や部分適用を防ぐ。
     if (const auto failure = define_user_export_ops(machine, ops)) {
-      return op_permission_formal(machine, failure->result, ops[failure->index].def.name);
+      return op_permission_formal(machine, failure->result, ops.visible[failure->index].name);
     }
     return std::nullopt;
   }
   if (const auto failure = define_local_export_ops(machine, target->ops, ops)) {
-    return op_permission_formal(machine, failure->result, ops[failure->index].def.name);
+    return op_permission_formal(machine, failure->result, ops.visible[failure->index].name);
   }
   return std::nullopt;
 }

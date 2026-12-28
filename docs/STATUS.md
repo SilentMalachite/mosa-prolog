@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 3 Task 8 (BUG-08) R11: closed-history promote, user-op O(|L_m|), tombstone filter.
+- **Last done:** Wave 3 Task 8 (BUG-08) Option A: canonical ExportOpSet (drop export_compact.cpp).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 301/301 CTest (diff 7,519/7,519; 0 differences).
 - **Sanitizers:** Debug ASan/UBSan 6/6 pass (operator, module_load/ops, export_ops, library_ops, prolog).

@@ -79,6 +79,11 @@ class OperatorTable {
   void define_local(int priority, Specifier specifier, std::string name, const OperatorTable& base);
   void define_local(int priority, Specifier specifier, std::string name,
                     std::span<const OperatorTable* const> bases);
+  // 公開演算子正規形（ExportOpSet）の適用時に、分類全体の正定義や明示的 op(0) 印だけを操作する。
+  void wipe_class(std::string_view name, Specifier class_rep);
+  void wipe_local_class(std::string_view name, Specifier class_rep,
+                        std::span<const OperatorTable* const> bases);
+  void erase_local_zero(std::string_view name, Specifier specifier);
 
  private:
   friend class OperatorView;

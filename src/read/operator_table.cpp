@@ -362,6 +362,34 @@ void OperatorTable::define_local(int priority, Specifier specifier, std::string 
   ops_.push_back(OpDef{priority, specifier, std::move(name)});
 }
 
+void OperatorTable::wipe_class(std::string_view name, Specifier class_rep) {
+  erase_class(ops_, name, class_rep);
+}
+
+void OperatorTable::wipe_local_class(std::string_view name, Specifier class_rep,
+                                     std::span<const OperatorTable* const> bases) {
+  assert(known_specifier(class_rep));
+  // 正定義だけを消し、明示的 op(0, ...) の印は残す。自動墓石は現在の基底スナップショットで張り直す。
+  std::erase_if(ops_, [&](const OpDef& op) {
+    return op.name == name && op.priority > 0 && same_class(op.specifier, class_rep);
+  });
+  erase_class(shadow_masks_, name, class_rep);
+  for (const OperatorTable* base : bases) {
+    if (base == nullptr) continue;
+    for (const OpDef& op : base->ops_) {
+      if (op.name == name && op.priority > 0 && same_class(op.specifier, class_rep)) {
+        upsert(shadow_masks_, 0, op.specifier, std::string{name});
+      }
+    }
+  }
+}
+
+void OperatorTable::erase_local_zero(std::string_view name, Specifier specifier) {
+  std::erase_if(ops_, [&](const OpDef& op) {
+    return op.name == name && op.priority == 0 && op.specifier == specifier;
+  });
+}
+
 bool OperatorView::hidden(const OpDef& op) const {
   return local_ != nullptr && local_->hides(op.name, op.specifier);
 }

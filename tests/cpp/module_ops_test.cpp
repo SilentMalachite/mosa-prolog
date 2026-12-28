@@ -10,10 +10,8 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace {
 
@@ -273,7 +271,8 @@ void check_leading_zero_guard_export() {
   auto& impl = mosa::engine_impl(*c_re);
   const auto* mod4 = mosa::find_module(impl, impl.atoms.intern("moz_r5_m4"));
   const auto* mod1d = mosa::find_module(impl, impl.atoms.intern("moz_r5_m1d"));
-  mosa_test::check(mod4 != nullptr && mod4->export_ops.size() == 3 && mod1d != nullptr && mod1d->export_ops.size() == 2,
+  mosa_test::check(mod4 != nullptr && mod4->export_ops.visible.size() == 2 && mod4->export_ops.effects.empty() &&
+                       mod1d != nullptr && mod1d->export_ops.visible.size() == 2 && mod1d->export_ops.effects.empty(),
                    "repeated reexport export_ops stays bounded");
 }
 
