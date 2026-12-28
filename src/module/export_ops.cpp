@@ -1,11 +1,12 @@
 // 公開演算子列（ExportOp）の生成・適用・統合・実効列抽出（SPEC 第5節、ADR 0006）。
 // 圧縮本体は export_compact.cpp に分離。
-// テスト: tests/pl/modules.pl、tests/cpp/module_ops_test.cpp、tests/cpp/operator_test.cpp
+// テスト: tests/pl/modules.pl、tests/cpp/export_ops_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/operator_test.cpp
 #include "module.hpp"
 
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
@@ -20,6 +21,12 @@ namespace {
 
 constexpr std::size_t kSpecCount = 7;
 
+std::uint8_t spec_bit(Specifier specifier) {
+  const auto rank = static_cast<unsigned>(specifier);
+  assert(rank < kSpecCount);
+  return static_cast<std::uint8_t>(1U << rank);
+}
+
 int class_group(Specifier specifier) {
   if (is_prefix_specifier(specifier)) return 0;
   if (specifier == Specifier::Xf || specifier == Specifier::Yf) return 2;
@@ -30,6 +37,14 @@ int opposite_group(int cls) {
   if (cls == 1) return 2;
   if (cls == 2) return 1;
   return -1;
+}
+
+std::uint8_t all_class_bits(int cls) {
+  if (cls == 0) return static_cast<std::uint8_t>(spec_bit(Specifier::Fx) | spec_bit(Specifier::Fy));
+  if (cls == 1) {
+    return static_cast<std::uint8_t>(spec_bit(Specifier::Xfx) | spec_bit(Specifier::Xfy) | spec_bit(Specifier::Yfx));
+  }
+  return static_cast<std::uint8_t>(spec_bit(Specifier::Xf) | spec_bit(Specifier::Yf));
 }
 
 void assert_valid_export_ops(std::span<const ExportOp> export_ops) {
@@ -57,114 +72,88 @@ void assert_valid_export_ops(std::span<const ExportOp> export_ops) {
 #endif
 }
 
-struct MergeCloseState {
-  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active_end;
-  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> first_close;
-  std::unordered_map<std::string_view, std::array<bool, 3>> opp_after_fc_before_pos;
+struct OldOpenState {
+  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active_old;
+  std::unordered_map<std::string_view, std::array<std::vector<std::size_t>, 3>> open_old;
+  std::unordered_map<std::string_view, std::array<std::uint8_t, 3>> opp_mask_end;
+  std::vector<std::uint8_t> opp_mask_at;
 };
 
-MergeCloseState scan_batch_closures(
-    std::size_t old_len,
-    const std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>>& active_old,
-    std::span<const ExportOp> batch) {
-  MergeCloseState state;
-  state.active_end = active_old;
-  std::unordered_map<std::string_view, std::array<bool, 3>> first_close_by_span;
-  std::unordered_map<std::string_view, std::array<bool, 3>> batch_saw_pos;
-  std::unordered_map<std::string_view, std::array<bool, 3>> fc_reopened;
-  for (std::size_t b_idx = 0; b_idx < batch.size(); ++b_idx) {
-    const OpDef& op = batch[b_idx].def;
+// 左列の各位置での反対分類ガードマスクと末尾の未閉鎖区間を集める。
+// 既存の重複 op(0) ではなく実際にマスクが増えた場合だけ R8 M2-B の途中閉鎖昇格を抑止する。
+OldOpenState scan_old_open_state(std::span<const ExportOp> export_ops) {
+  OldOpenState out;
+  out.opp_mask_at.assign(export_ops.size(), 0);
+  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
+    const OpDef& op = export_ops[idx].def;
     const auto cls = static_cast<std::size_t>(class_group(op.specifier));
     const int opp = opposite_group(static_cast<int>(cls));
-    if (opp >= 0) {
-      const auto opp_u = static_cast<std::size_t>(opp);
-      const auto fc_it = state.first_close.find(op.name);
-      if (fc_it != state.first_close.end() && fc_it->second[opp_u] && !fc_reopened[op.name][opp_u]) {
-        if (!first_close_by_span[op.name][opp_u] || op.priority > 0) {
-          state.opp_after_fc_before_pos[op.name][opp_u] = true;
-        }
+    auto& masks = out.opp_mask_end[op.name];
+    if (opp >= 0) out.opp_mask_at[idx] = masks[static_cast<std::size_t>(opp)];
+    auto& slot = out.active_old[op.name][cls];
+    auto& opens = out.open_old[op.name][cls];
+    if (op.priority > 0) {
+      opens.push_back(idx);
+      slot = op.specifier;
+      masks[cls] = all_class_bits(static_cast<int>(cls));
+    } else {
+      masks[cls] = static_cast<std::uint8_t>(masks[cls] | spec_bit(op.specifier));
+      if (slot && *slot == op.specifier) {
+        opens.clear();
+        slot.reset();
       }
     }
-    auto& slot = state.active_end[op.name][cls];
+  }
+  return out;
+}
+
+// insert による再確保で std::string_view キーが無効になる前に cleared 昇格をすべて終える。
+// 右列で末尾閉鎖した場合は全正定義を昇格し、最初の未消去正定義より前に途中閉鎖した場合は
+// 左列内で後続の反対分類マスク増加が無い未閉鎖正定義だけを昇格する（Pass 2a/3/4 の合同条件と双対）。
+void promote_cleared_on_merge(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch) {
+  const OldOpenState old = scan_old_open_state(export_ops);
+  auto active_end = old.active_old;
+  std::unordered_map<std::string_view, std::array<bool, 3>> seen_unc_pos;
+  std::unordered_map<std::string_view, std::array<bool, 3>> closed_before_unc;
+  for (const ExportOp& eop : batch) {
+    const OpDef& op = eop.def;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    auto& slot = active_end[op.name][cls];
+    auto& s_unc = seen_unc_pos[op.name][cls];
     if (op.priority > 0) {
-      if (state.first_close[op.name][cls]) fc_reopened[op.name][cls] = true;
-      batch_saw_pos[op.name][cls] = true;
+      if (!eop.cleared) s_unc = true;
       slot = op.specifier;
     } else if (slot && *slot == op.specifier) {
-      const auto old_it = active_old.find(op.name);
-      if (!state.first_close[op.name][cls] && old_it != active_old.end() && old_it->second[cls]) {
-        state.first_close[op.name][cls] = old_len + b_idx;
-        first_close_by_span[op.name][cls] = batch_saw_pos[op.name][cls];
+      const auto old_it = old.active_old.find(op.name);
+      if (!s_unc && old_it != old.active_old.end() && old_it->second[cls]) {
+        closed_before_unc[op.name][cls] = true;
       }
       slot.reset();
     }
   }
-  return state;
-}
-
-std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> compute_last_opp_before_fc(
-    std::span<const ExportOp> export_ops, std::span<const ExportOp> batch,
-    const std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>>& first_close) {
-  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> last_cls;
-  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> result;
-  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
-    const OpDef& op = export_ops[idx].def;
-    last_cls[op.name][static_cast<std::size_t>(class_group(op.specifier))] = idx;
-  }
-  for (std::size_t b_idx = 0; b_idx < batch.size(); ++b_idx) {
-    const std::size_t idx = export_ops.size() + b_idx;
-    const OpDef& op = batch[b_idx].def;
-    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-    const auto fc_it = first_close.find(op.name);
-    if (fc_it != first_close.end() && fc_it->second[cls] && *fc_it->second[cls] == idx) {
-      const int opp = opposite_group(static_cast<int>(cls));
-      if (opp >= 0) {
-        const auto last_it = last_cls.find(op.name);
-        if (last_it != last_cls.end()) result[op.name][cls] = last_it->second[static_cast<std::size_t>(opp)];
-      }
-    }
-    last_cls[op.name][cls] = idx;
-  }
-  return result;
-}
-
-// insert による再確保で std::string_view キーが無効になる前に cleared 昇格をすべて終える。
-void promote_cleared_on_merge(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch) {
-  std::unordered_map<std::string_view, std::array<std::optional<Specifier>, 3>> active_old;
-  std::unordered_map<std::string_view, std::array<std::vector<std::size_t>, 3>> open_old;
-  for (std::size_t idx = 0; idx < export_ops.size(); ++idx) {
-    const OpDef& op = export_ops[idx].def;
-    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-    if (op.priority > 0) {
-      open_old[op.name][cls].push_back(idx);
-      active_old[op.name][cls] = op.specifier;
-    } else if (active_old[op.name][cls] && *active_old[op.name][cls] == op.specifier) {
-      open_old[op.name][cls].clear();
-      active_old[op.name][cls].reset();
-    }
-  }
-  const MergeCloseState state = scan_batch_closures(export_ops.size(), active_old, batch);
   for (ExportOp& eop : export_ops) {
     const OpDef& op = eop.def;
     if (op.priority <= 0) continue;
     const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-    const auto end_it = state.active_end.find(op.name);
-    if (active_old[op.name][cls] && (end_it == state.active_end.end() || !end_it->second[cls])) {
+    const auto old_it = old.active_old.find(op.name);
+    const auto end_it = active_end.find(op.name);
+    if (old_it != old.active_old.end() && old_it->second[cls] &&
+        (end_it == active_end.end() || !end_it->second[cls])) {
       eop.cleared = true;
     }
   }
-  const auto last_opp_map = compute_last_opp_before_fc(export_ops, batch, state.first_close);
-  for (const auto& [name, fc_slots] : state.first_close) {
-    const auto end_it = state.active_end.find(name);
-    const auto opp_it = state.opp_after_fc_before_pos.find(name);
-    if (end_it == state.active_end.end() || opp_it == state.opp_after_fc_before_pos.end()) continue;
-    const auto last_it = last_opp_map.find(name);
+  for (const auto& [name, closed_flags] : closed_before_unc) {
+    const auto end_it = active_end.find(name);
+    const auto mask_it = old.opp_mask_end.find(name);
+    const auto open_it = old.open_old.find(name);
+    if (end_it == active_end.end() || mask_it == old.opp_mask_end.end() || open_it == old.open_old.end()) continue;
     for (std::size_t cls = 0; cls < 3; ++cls) {
-      if (!fc_slots[cls] || !end_it->second[cls] || !opp_it->second[cls]) continue;
-      const std::optional<std::size_t> last_opp =
-          last_it == last_opp_map.end() ? std::nullopt : last_it->second[cls];
-      for (const std::size_t pos : open_old[name][cls]) {
-        if (!last_opp || *last_opp <= pos) export_ops[pos].cleared = true;
+      if (!closed_flags[cls] || !end_it->second[cls]) continue;
+      const int opp = opposite_group(static_cast<int>(cls));
+      for (const std::size_t pos : open_it->second[cls]) {
+        if (opp < 0 || old.opp_mask_at[pos] == mask_it->second[static_cast<std::size_t>(opp)]) {
+          export_ops[pos].cleared = true;
+        }
       }
     }
   }

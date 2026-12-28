@@ -1,6 +1,6 @@
 // 公開演算子列（ExportOp）の有界不動点圧縮（Pass 0〜4、SPEC 第5節、ADR 0006）。
 // export_ops.cpp から分離。各パスは名前インデックスを用いて O(N) で走査する。
-// テスト: tests/pl/modules.pl、tests/cpp/module_ops_test.cpp、tests/cpp/operator_test.cpp
+// テスト: tests/pl/modules.pl、tests/cpp/export_ops_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/operator_test.cpp
 #include "module.hpp"
 
 #include <array>
@@ -240,8 +240,6 @@ bool compact_inside_cleared_spans(std::vector<ExportOp>& seq, const NameIndex& b
 }
 
 struct Pass2aBack {
-  std::vector<std::array<bool, 3>> lp_pos;
-  std::vector<std::array<std::uint8_t, 3>> tb_pos;
   std::vector<std::array<bool, 3>> lp_unc;
   std::vector<std::array<std::uint8_t, 3>> tb_unc;
   std::vector<std::array<bool, 3>> lp_any;
@@ -251,18 +249,13 @@ struct Pass2aBack {
 Pass2aBack build_pass2a_back(std::span<const ExportOp> seq, std::span<const std::size_t> pos_list) {
   const std::size_t m = pos_list.size();
   Pass2aBack out{std::vector<std::array<bool, 3>>(m), std::vector<std::array<std::uint8_t, 3>>(m),
-                 std::vector<std::array<bool, 3>>(m), std::vector<std::array<std::uint8_t, 3>>(m),
                  std::vector<std::array<bool, 3>>(m), std::vector<std::array<std::uint8_t, 3>>(m)};
-  std::array<bool, 3> cur_lp_p{};
-  std::array<std::uint8_t, 3> cur_tb_p{};
   std::array<bool, 3> cur_lp_u{};
   std::array<std::uint8_t, 3> cur_tb_u{};
   std::array<bool, 3> cur_lp_a{};
   std::array<std::uint8_t, 3> cur_tb_a{};
   for (std::size_t k = m; k > 0; --k) {
     const std::size_t loc = k - 1;
-    out.lp_pos[loc] = cur_lp_p;
-    out.tb_pos[loc] = cur_tb_p;
     out.lp_unc[loc] = cur_lp_u;
     out.tb_unc[loc] = cur_tb_u;
     out.lp_any[loc] = cur_lp_a;
@@ -272,21 +265,15 @@ Pass2aBack build_pass2a_back(std::span<const ExportOp> seq, std::span<const std:
     const auto cls = static_cast<std::size_t>(class_group(op.specifier));
     const std::uint8_t bit = spec_bit(op.specifier);
     const int opp = opposite_group(static_cast<int>(cls));
-    if (opp >= 0 && op.priority > 0) {
+    if (opp >= 0 && op.priority > 0 && !eop.cleared) {
       const auto opp_u = static_cast<std::size_t>(opp);
-      cur_lp_p[opp_u] = false;
-      cur_tb_p[opp_u] = 0;
-      if (!eop.cleared) {
-        cur_lp_u[opp_u] = false;
-        cur_tb_u[opp_u] = 0;
-      }
+      cur_lp_u[opp_u] = false;
+      cur_tb_u[opp_u] = 0;
     }
     if (op.priority > 0) {
-      cur_lp_p[cls] = true;
       cur_lp_u[cls] = true;
       cur_lp_a[cls] = true;
     }
-    cur_tb_p[cls] = static_cast<std::uint8_t>(cur_tb_p[cls] | bit);
     cur_tb_u[cls] = static_cast<std::uint8_t>(cur_tb_u[cls] | bit);
     cur_tb_a[cls] = static_cast<std::uint8_t>(cur_tb_a[cls] | bit);
   }
@@ -309,19 +296,17 @@ bool pass2a_drop_name(std::span<const ExportOp> seq, std::span<const std::size_t
       const NameSpan& span = spans[*span_at[loc]];
       const auto cls = static_cast<std::size_t>(span.cls);
       const bool has_opp = opposite_group(span.cls) >= 0;
-      // 末尾が開いた列の先頭スパンだけ cleared=true 反対分類で止め、閉鎖列（f3re 等）は未消去反対分類だけで止める。
-      const bool stop_any_pos = has_opp && !wiped[cls] && end_active[cls].has_value();
-      const bool stop_unc = has_opp && (!wiped[cls] || active[cls].has_value());
-      const bool has_later_pos = stop_any_pos ? back.lp_pos[span.close_loc][cls]
-                                              : (stop_unc ? back.lp_unc[span.close_loc][cls]
-                                                          : back.lp_any[span.close_loc][cls]);
-      const std::uint8_t touched = stop_any_pos ? back.tb_pos[span.close_loc][cls]
-                                                : (stop_unc ? back.tb_unc[span.close_loc][cls]
-                                                            : back.tb_any[span.close_loc][cls]);
-      if (has_later_pos && (span.pos_bits & ~touched) == 0) {
-        for (const std::size_t p : span.locs) drop[pos_list[p]] = true;
-        drop[pos_list[span.close_loc]] = true;
-        changed = true;
+      // 合同性のため、開終端の非前置クラスにおける先頭閉鎖スパンは残す（左からの再公開前段を閉じうるため）。
+      const bool lead_open = has_opp && !wiped[cls] && end_active[cls].has_value();
+      if (!lead_open) {
+        const bool stop_unc = has_opp && (!wiped[cls] || active[cls].has_value());
+        const bool has_later_pos = stop_unc ? back.lp_unc[span.close_loc][cls] : back.lp_any[span.close_loc][cls];
+        const std::uint8_t touched = stop_unc ? back.tb_unc[span.close_loc][cls] : back.tb_any[span.close_loc][cls];
+        if (has_later_pos && (span.pos_bits & ~touched) == 0) {
+          for (const std::size_t p : span.locs) drop[pos_list[p]] = true;
+          drop[pos_list[span.close_loc]] = true;
+          changed = true;
+        }
       }
     }
     if (drop[pos_list[loc]]) continue;
@@ -414,50 +399,116 @@ bool simplify_redundant_cleared_spans(std::vector<ExportOp>& seq, const NameInde
   return changed;
 }
 
-// Pass 3: 閉鎖役でなく後続の反対分類要素（cleared=true や op(0) も含む）を守っていない重複 op(0, ...) を落とす。
-bool drop_redundant_zeros(std::vector<ExportOp>& seq, const NameIndex& by_name) {
-  const std::vector<bool> closing = closing_zero_mask(seq);
-  std::vector<bool> drop(seq.size(), false);
-  bool changed = false;
-  for (const auto& [name, pos_list] : by_name) {
-    (void)name;
-    const std::size_t m = pos_list.size();
-    std::vector<bool> nxt_exists(m, false);
-    std::vector<bool> opp_between(m, false);
-    std::array<bool, kSpecCount> seen_spec{};
-    std::array<bool, kSpecCount> opp_since{};
-    for (std::size_t k = m; k > 0; --k) {
-      const std::size_t loc = k - 1;
-      const OpDef& op = seq[pos_list[loc]].def;
-      const auto sp = static_cast<std::size_t>(op.specifier);
-      const int opp = opposite_group(class_group(op.specifier));
-      nxt_exists[loc] = seen_spec[sp];
-      opp_between[loc] = opp_since[sp];
-      seen_spec[sp] = true;
-      opp_since[sp] = false;
-      if (opp >= 0) {
-        for (std::uint8_t t = class_spec_start(opp); t < class_spec_end(opp); ++t) opp_since[t] = true;
+// visible_export_ops で最終生存する要素の累積和を O(N) で構築し、重複末尾 op(0) 削除時の順保全判定に使う。
+std::vector<std::size_t> build_visible_alive_prefix(std::span<const ExportOp> seq) {
+  std::vector<bool> alive(seq.size(), true);
+  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, 3>> active_pos;
+  std::unordered_map<std::string_view, std::array<std::optional<std::size_t>, kSpecCount>> active_zero;
+  for (std::size_t idx = 0; idx < seq.size(); ++idx) {
+    const OpDef& def = seq[idx].def;
+    const auto cls = static_cast<std::size_t>(class_group(def.specifier));
+    const auto sp = static_cast<std::size_t>(def.specifier);
+    auto& apos = active_pos[def.name][cls];
+    auto& azero = active_zero[def.name][sp];
+    if (def.priority > 0) {
+      if (apos) alive[*apos] = false;
+      if (azero) {
+        alive[*azero] = false;
+        azero.reset();
       }
+      apos = idx;
+    } else {
+      if (apos && seq[*apos].def.specifier == def.specifier) {
+        alive[*apos] = false;
+        apos.reset();
+      }
+      if (azero) alive[*azero] = false;
+      azero = idx;
     }
-    std::array<std::uint8_t, 3> guard_mask{};
-    for (std::size_t loc = 0; loc < m; ++loc) {
-      const std::size_t idx = pos_list[loc];
-      const OpDef& op = seq[idx].def;
-      const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-      const std::uint8_t bit = spec_bit(op.specifier);
-      const int opp = opposite_group(static_cast<int>(cls));
-      if (op.priority == 0 && !closing[idx] && nxt_exists[loc]) {
-        const bool guards = opp >= 0 && (guard_mask[cls] & bit) == 0 && opp_between[loc];
+  }
+  std::vector<std::size_t> prefix(seq.size() + 1, 0);
+  for (std::size_t i = 0; i < seq.size(); ++i) prefix[i + 1] = prefix[i] + (alive[i] ? 1U : 0U);
+  return prefix;
+}
+
+struct Pass3Back {
+  std::vector<bool> nxt_exists;
+  std::vector<bool> opp_between;
+};
+
+Pass3Back build_pass3_back(std::span<const ExportOp> seq, std::span<const std::size_t> pos_list) {
+  const std::size_t m = pos_list.size();
+  Pass3Back out{std::vector<bool>(m, false), std::vector<bool>(m, false)};
+  std::array<bool, kSpecCount> seen_spec{};
+  std::array<bool, kSpecCount> opp_since{};
+  for (std::size_t k = m; k > 0; --k) {
+    const std::size_t loc = k - 1;
+    const OpDef& op = seq[pos_list[loc]].def;
+    const auto sp = static_cast<std::size_t>(op.specifier);
+    const int opp = opposite_group(class_group(op.specifier));
+    out.nxt_exists[loc] = seen_spec[sp];
+    out.opp_between[loc] = opp_since[sp];
+    seen_spec[sp] = true;
+    opp_since[sp] = false;
+    if (opp >= 0) {
+      for (std::uint8_t t = class_spec_start(opp); t < class_spec_end(opp); ++t) opp_since[t] = true;
+    }
+  }
+  return out;
+}
+
+bool drop_name_zeros(std::span<const ExportOp> seq, std::span<const std::size_t> pos_list,
+                     const std::vector<bool>& closing, const std::vector<std::size_t>& vis_prefix,
+                     std::vector<bool>& drop) {
+  const auto end_active = compute_end_active(seq, pos_list);
+  const Pass3Back back = build_pass3_back(seq, pos_list);
+  std::array<std::uint8_t, 3> guard_mask{};
+  std::array<std::optional<std::size_t>, kSpecCount> last_zero_idx;
+  bool changed = false;
+  for (std::size_t loc = 0; loc < pos_list.size(); ++loc) {
+    const std::size_t idx = pos_list[loc];
+    const OpDef& op = seq[idx].def;
+    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+    const auto sp = static_cast<std::size_t>(op.specifier);
+    const std::uint8_t bit = spec_bit(op.specifier);
+    const int opp = opposite_group(static_cast<int>(cls));
+    if (op.priority == 0 && !closing[idx]) {
+      if (back.nxt_exists[loc]) {
+        // 合同性のため、開終端の非前置クラスにおける未ガード先頭 op(0) は残す。
+        const bool guards = opp >= 0 && (guard_mask[cls] & bit) == 0 &&
+                            (back.opp_between[loc] || end_active[cls].has_value());
         if (!guards) {
           drop[idx] = true;
           changed = true;
         }
-      }
-      if (!drop[idx]) {
-        guard_mask[cls] = op.priority > 0 ? all_class_bits(static_cast<int>(cls))
-                                          : static_cast<std::uint8_t>(guard_mask[cls] | bit);
+      } else if (last_zero_idx[sp] && (vis_prefix[idx] - vis_prefix[*last_zero_idx[sp] + 1]) == 0) {
+        // 間に同指定子の正定義も visible 生存要素も無い重複末尾 op(0) は no-op なので落とす。
+        drop[idx] = true;
+        changed = true;
       }
     }
+    if (!drop[idx]) {
+      guard_mask[cls] = op.priority > 0 ? all_class_bits(static_cast<int>(cls))
+                                        : static_cast<std::uint8_t>(guard_mask[cls] | bit);
+      if (op.priority > 0) {
+        last_zero_idx[sp].reset();
+      } else {
+        last_zero_idx[sp] = idx;
+      }
+    }
+  }
+  return changed;
+}
+
+// Pass 3: 閉鎖役でなく反対分類や合同閉鎖を守っていない重複 op(0, ...) を落とす。
+bool drop_redundant_zeros(std::vector<ExportOp>& seq, const NameIndex& by_name) {
+  const std::vector<bool> closing = closing_zero_mask(seq);
+  const std::vector<std::size_t> vis_prefix = build_visible_alive_prefix(seq);
+  std::vector<bool> drop(seq.size(), false);
+  bool changed = false;
+  for (const auto& [name, pos_list] : by_name) {
+    (void)name;
+    if (drop_name_zeros(seq, pos_list, closing, vis_prefix, drop)) changed = true;
   }
   if (changed) apply_drop(seq, drop);
   return changed;
@@ -473,6 +524,47 @@ struct Pass4Back {
   std::vector<std::uint8_t> opp_mask_to_unc;
 };
 
+struct Pass4Cursor {
+  std::array<bool, 3> later_pos{};
+  std::array<bool, 3> closed{};
+  std::array<bool, 3> unc_opp{};
+  std::array<bool, 3> zero{};
+  std::array<bool, kSpecCount> later_spec{};
+  std::array<std::optional<std::size_t>, kSpecCount> nxt_unc;
+  std::array<std::uint8_t, kSpecCount> opp_mask{};
+};
+
+void or_opp_spec_bits(std::array<std::uint8_t, kSpecCount>& opp_mask, int opp, std::uint8_t add_bits) {
+  if (opp < 0) return;
+  for (std::uint8_t t = class_spec_start(opp); t < class_spec_end(opp); ++t) {
+    opp_mask[t] = static_cast<std::uint8_t>(opp_mask[t] | add_bits);
+  }
+}
+
+void advance_pass4_cursor(Pass4Cursor& cur, const ExportOp& eop, std::size_t loc, bool is_closing) {
+  const OpDef& op = eop.def;
+  const auto cls = static_cast<std::size_t>(class_group(op.specifier));
+  const auto sp = static_cast<std::size_t>(op.specifier);
+  const int opp = opposite_group(static_cast<int>(cls));
+  cur.later_spec[sp] = true;
+  if (op.priority > 0) {
+    cur.later_pos[cls] = true;
+    cur.closed[cls] = false;
+    cur.unc_opp[cls] = false;
+    cur.zero[cls] = false;
+    if (!eop.cleared) {
+      cur.nxt_unc[sp] = loc;
+      cur.opp_mask[sp] = 0;
+      if (opp >= 0) cur.unc_opp[static_cast<std::size_t>(opp)] = true;
+    }
+    or_opp_spec_bits(cur.opp_mask, opp, all_class_bits(static_cast<int>(cls)));
+    return;
+  }
+  cur.zero[cls] = true;
+  if (is_closing) cur.closed[cls] = true;
+  or_opp_spec_bits(cur.opp_mask, opp, spec_bit(op.specifier));
+}
+
 Pass4Back build_pass4_back(std::span<const ExportOp> seq, std::span<const std::size_t> pos_list,
                            const std::vector<bool>& closing) {
   const std::size_t m = pos_list.size();
@@ -480,55 +572,21 @@ Pass4Back build_pass4_back(std::span<const ExportOp> seq, std::span<const std::s
                 std::vector<bool>(m),          std::vector<bool>(m),
                 std::vector<bool>(m),          std::vector<std::optional<std::size_t>>(m),
                 std::vector<std::uint8_t>(m)};
-  std::array<bool, 3> cur_later_pos{};
-  std::array<bool, 3> cur_closed{};
-  std::array<bool, 3> cur_unc_opp{};
-  std::array<bool, 3> cur_zero{};
-  std::array<bool, kSpecCount> cur_later_spec{};
-  std::array<std::optional<std::size_t>, kSpecCount> cur_nxt_unc;
-  std::array<std::uint8_t, kSpecCount> cur_opp_mask{};
+  Pass4Cursor cur;
   for (std::size_t k = m; k > 0; --k) {
     const std::size_t loc = k - 1;
     const std::size_t idx = pos_list[loc];
     const ExportOp& eop = seq[idx];
-    const OpDef& op = eop.def;
-    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-    const auto sp = static_cast<std::size_t>(op.specifier);
-    const std::uint8_t bit = spec_bit(op.specifier);
-    const int opp = opposite_group(static_cast<int>(cls));
-    out.closed_by_zero[loc] = cur_closed[cls];
-    out.has_later_pos[loc] = cur_later_pos[cls];
-    out.has_later_spec[loc] = cur_later_spec[sp];
-    out.unc_opp_to_pos[loc] = cur_unc_opp[cls];
-    out.has_zero_to_pos[loc] = cur_zero[cls];
-    out.nxt_unc_loc[loc] = cur_nxt_unc[sp];
-    out.opp_mask_to_unc[loc] = cur_opp_mask[sp];
-    cur_later_spec[sp] = true;
-    if (op.priority > 0) {
-      cur_later_pos[cls] = true;
-      cur_closed[cls] = false;
-      cur_unc_opp[cls] = false;
-      cur_zero[cls] = false;
-      if (!eop.cleared) {
-        cur_nxt_unc[sp] = loc;
-        cur_opp_mask[sp] = 0;
-      }
-      if (opp >= 0) {
-        if (!eop.cleared) cur_unc_opp[static_cast<std::size_t>(opp)] = true;
-        const std::uint8_t add_m = all_class_bits(static_cast<int>(cls));
-        for (std::uint8_t t = class_spec_start(opp); t < class_spec_end(opp); ++t) {
-          cur_opp_mask[t] = static_cast<std::uint8_t>(cur_opp_mask[t] | add_m);
-        }
-      }
-    } else {
-      cur_zero[cls] = true;
-      if (closing[idx]) cur_closed[cls] = true;
-      if (opp >= 0) {
-        for (std::uint8_t t = class_spec_start(opp); t < class_spec_end(opp); ++t) {
-          cur_opp_mask[t] = static_cast<std::uint8_t>(cur_opp_mask[t] | bit);
-        }
-      }
-    }
+    const auto cls = static_cast<std::size_t>(class_group(eop.def.specifier));
+    const auto sp = static_cast<std::size_t>(eop.def.specifier);
+    out.closed_by_zero[loc] = cur.closed[cls];
+    out.has_later_pos[loc] = cur.later_pos[cls];
+    out.has_later_spec[loc] = cur.later_spec[sp];
+    out.unc_opp_to_pos[loc] = cur.unc_opp[cls];
+    out.has_zero_to_pos[loc] = cur.zero[cls];
+    out.nxt_unc_loc[loc] = cur.nxt_unc[sp];
+    out.opp_mask_to_unc[loc] = cur.opp_mask[sp];
+    advance_pass4_cursor(cur, eop, loc, closing[idx]);
   }
   return out;
 }
@@ -555,6 +613,9 @@ bool drop_name_positives(std::span<const ExportOp> seq, std::span<const std::siz
     if (op.priority > 0 && !back.closed_by_zero[loc] && back.has_later_pos[loc] && back.has_later_spec[loc]) {
       if (opp < 0) {
         can_drop = true;
+      } else if (!seen_kept_pos[cls] && back.has_zero_to_pos[loc]) {
+        // 先頭正定義の直後に同分類の op(0) があるとき、これを落とすと左からの再公開前段を誤閉鎖しうる。
+        can_drop = false;
       } else if (eop.cleared) {
         can_drop = seen_kept_pos[cls] || !back.unc_opp_to_pos[loc];
       } else if (seen_kept_unc_spec[sp]) {

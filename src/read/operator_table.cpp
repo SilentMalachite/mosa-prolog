@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -132,6 +133,21 @@ int op_class_index(Specifier specifier) {
   return 2;
 }
 
+std::uint8_t op_spec_bit(Specifier specifier) {
+  return static_cast<std::uint8_t>(1U << static_cast<unsigned>(specifier));
+}
+
+std::uint8_t op_class_bits(Specifier specifier) {
+  if (is_prefix(specifier)) {
+    return static_cast<std::uint8_t>(op_spec_bit(Specifier::Fx) | op_spec_bit(Specifier::Fy));
+  }
+  if (is_postfix(specifier)) {
+    return static_cast<std::uint8_t>(op_spec_bit(Specifier::Xf) | op_spec_bit(Specifier::Yf));
+  }
+  return static_cast<std::uint8_t>(op_spec_bit(Specifier::Xfx) | op_spec_bit(Specifier::Xfy) |
+                                   op_spec_bit(Specifier::Yfx));
+}
+
 struct NameFateState {
   bool failed = false;
   std::array<std::optional<Specifier>, 3> active;
@@ -174,16 +190,31 @@ void finish_name_fate(const NameFateState& state, std::span<const OpDef> ops, st
   }
 }
 
+// 単一添字の運命を O(1) 空間（ヒープ確保なし）で判定する。analyze_op_batch(ops)[index] と同値。
 BatchOpFate analyze_single_op(std::span<const OpDef> ops, std::size_t index) {
   if (index >= ops.size() || ops[index].priority <= 0) return {};
   const std::string_view name = ops[index].name;
-  std::vector<BatchOpFate> fates(ops.size());
-  NameFateState state;
+  const int target_cls = op_class_index(ops[index].specifier);
+  std::array<std::optional<Specifier>, 3> active;
+  bool tracking = false;
   for (std::size_t i = 0; i < ops.size(); ++i) {
-    if (ops[i].name == name) step_name_fate(state, i, ops[i], fates);
+    if (ops[i].name != name) continue;
+    const OpDef& op = ops[i];
+    if (rejection({}, op.priority, op.specifier, op.name)) return {};
+    const int cls = op_class_index(op.specifier);
+    if (op.priority > 0) {
+      if ((cls == 1 && active[2]) || (cls == 2 && active[1])) return {};
+      active[cls] = op.specifier;
+      if (i == index) tracking = true;
+    } else if (active[cls] == op.specifier) {
+      active[cls].reset();
+      if (tracking && cls == target_cls) return BatchOpFate{true, std::nullopt};
+    }
   }
-  finish_name_fate(state, ops, fates);
-  return fates[index];
+  if (tracking && active[target_cls] && *active[target_cls] != ops[index].specifier) {
+    return BatchOpFate{false, active[target_cls]};
+  }
+  return {};
 }
 
 }
@@ -249,7 +280,7 @@ OpResult OperatorTable::apply_batch_step(const OpDef& op, bool cleared) {
 }
 
 OpResult OperatorTable::apply_batch_step(std::span<const OpDef> ops, std::size_t index) {
-  assert(index < ops.size());
+  if (index >= ops.size()) return OpResult::BadPriority;
   return apply_batch_step(ops[index], cleared_in_op_batch(ops, index));
 }
 
@@ -362,8 +393,37 @@ std::vector<OpDef> OperatorView::entries() const {
   return found;
 }
 
+// name だけを対象に local_ の隠蔽ビットを集め、O(|G| + |L|)・ゼロ確保で可視な分類の有無を調べる。
+bool OperatorView::has_kind(std::string_view name, bool (*kind)(Specifier)) const {
+  std::uint8_t hidden_mask = 0;
+  if (local_ != nullptr) {
+    for (const OpDef& op : local_->ops_) {
+      if (op.name != name) continue;
+      if (op.priority > 0) {
+        if (kind(op.specifier)) return true;
+        hidden_mask = static_cast<std::uint8_t>(hidden_mask | op_class_bits(op.specifier));
+      } else {
+        hidden_mask = static_cast<std::uint8_t>(hidden_mask | op_spec_bit(op.specifier));
+      }
+    }
+    for (const OpDef& op : local_->shadow_masks_) {
+      if (op.name == name) hidden_mask = static_cast<std::uint8_t>(hidden_mask | op_spec_bit(op.specifier));
+    }
+  }
+  for (const OpDef& op : global_->ops_) {
+    if (op.name == name && kind(op.specifier) && (hidden_mask & op_spec_bit(op.specifier)) == 0) return true;
+  }
+  return false;
+}
+
 OpResult OperatorView::admits(int priority, Specifier specifier, std::string_view name) const {
-  return rejection(entries(), priority, specifier, name).value_or(OpResult::Ok);
+  if (const std::optional<OpResult> rejected = rejection({}, priority, specifier, name)) return *rejected;
+  if (priority != 0 &&
+      ((is_infix(specifier) && has_kind(name, is_postfix)) ||
+       (is_postfix(specifier) && has_kind(name, is_infix)))) {
+    return OpResult::InfixAndPostfix;
+  }
+  return OpResult::Ok;
 }
 
 }

@@ -553,6 +553,53 @@ void check_apply_batch_step_zero_cleared() {
                    "apply_batch_step(0 xfy ,, cleared=true) rejects ModifyComma without mutating table");
 }
 
+// BUG-08 R10 Low 1 & Medium 2: apply_batch_step の範囲外保護、O(1) 空間 analyze_single_op、admits の同値性。
+void check_r10_batch_step_bounds_and_admits() {
+  auto ops = mosa::OperatorTable::iso_core();
+  const auto before = ops.entries();
+  const std::vector<mosa::OpDef> empty_batch;
+  const std::vector<mosa::OpDef> pair_batch{{400, mosa::Specifier::Xfx, "r10_a"}, {0, mosa::Specifier::Xfx, "r10_a"}};
+  mosa_test::check(ops.apply_batch_step(empty_batch, 0) == mosa::OpResult::BadPriority &&
+                       ops.apply_batch_step(pair_batch, 2) == mosa::OpResult::BadPriority &&
+                       ops.apply_batch_step(pair_batch, 99) == mosa::OpResult::BadPriority &&
+                       same_ops(ops.entries(), before),
+                   "apply_batch_step rejects out-of-range index without UB or mutating table");
+  // analyze_single_op が analyze_op_batch と全パターンで一致することを確認する。
+  const std::vector<mosa::OpDef> closed_then_bad{
+      {400, mosa::Specifier::Xfx, "a"}, {0, mosa::Specifier::Xfx, "a"}, {1201, mosa::Specifier::Xfx, "a"}};
+  const std::vector<mosa::OpDef> ovr_closed{
+      {400, mosa::Specifier::Xfx, "a"}, {450, mosa::Specifier::Yfx, "a"}, {0, mosa::Specifier::Yfx, "a"}};
+  const std::vector<mosa::OpDef> aba_same{
+      {400, mosa::Specifier::Xfx, "a"}, {450, mosa::Specifier::Yfx, "a"}, {480, mosa::Specifier::Xfx, "a"}};
+  for (const auto& seq : {closed_then_bad, ovr_closed, aba_same}) {
+    const auto all = mosa::analyze_op_batch(seq);
+    for (std::size_t i = 0; i < seq.size(); ++i) {
+      mosa_test::check(mosa::cleared_in_op_batch(seq, i) == all[i].cleared &&
+                           mosa::surviving_batch_specifier(seq, i) == all[i].surviving_other,
+                       "O(1)-space analyze_single_op matches analyze_op_batch");
+    }
+    mosa_test::check(!mosa::cleared_in_op_batch(seq, seq.size()) &&
+                         !mosa::surviving_batch_specifier(seq, seq.size()).has_value(),
+                     "analyze_single_op out-of-range returns empty fate");
+  }
+  // OperatorView::admits が基底の正定義・局所の正定義・明示 op(0)・shadow_masks_ を正確に反映する。
+  auto base = mosa::OperatorTable::iso_core();
+  mosa_test::check(base.define(500, mosa::Specifier::Xfx, "vop") == mosa::OpResult::Ok, "base xfx vop");
+  mosa::OperatorTable local;
+  local.define_local(450, mosa::Specifier::Yfx, "vop", base);
+  local.define_local(0, mosa::Specifier::Yfx, "vop", base);
+  const mosa::OperatorView view{base, &local};
+  mosa_test::check(view.admits(300, mosa::Specifier::Xf, "vop") == mosa::OpResult::Ok &&
+                       view.admits(300, mosa::Specifier::Xf, "+") == mosa::OpResult::InfixAndPostfix &&
+                       view.admits(300, mosa::Specifier::Fx, "+") == mosa::OpResult::Ok &&
+                       view.admits(0, mosa::Specifier::Xf, "+") == mosa::OpResult::Ok,
+                   "O(|G|+|L|) OperatorView::admits respects shadow_masks_ and base/local visibility");
+  local.define_local(300, mosa::Specifier::Xf, "vop", base);
+  mosa_test::check(view.admits(400, mosa::Specifier::Xfx, "vop") == mosa::OpResult::InfixAndPostfix &&
+                       view.admits(400, mosa::Specifier::Fx, "vop") == mosa::OpResult::Ok,
+                   "O(|G|+|L|) OperatorView::admits rejects infix against local postfix");
+}
+
 }  // namespace
 
 int main() {
@@ -570,5 +617,6 @@ int main() {
   check_batch_fate_cutoff();
   check_batch_fate_linear_scale();
   check_apply_batch_step_zero_cleared();
+  check_r10_batch_step_bounds_and_admits();
   return mosa_test::failures();
 }

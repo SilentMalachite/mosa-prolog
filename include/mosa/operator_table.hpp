@@ -51,6 +51,7 @@ class OperatorTable {
   // cleared が真かつ正定義の一時定義でも状態非依存の拒否検査は必ず行い、
   // 既存表に対する中置・後置の共存検査（InfixAndPostfix）だけを後回しにして同分類を上書きする。
   // priority <= 0 は常に define() へ渡し、完全一致削除と拒否検査を保つ。
+  // index >= ops.size() の範囲外添字は表を変えず BadPriority を返す。
   [[nodiscard]] OpResult apply_batch_step(const OpDef& op, bool cleared);
   [[nodiscard]] OpResult apply_batch_step(std::span<const OpDef> ops, std::size_t index);
 
@@ -80,6 +81,8 @@ class OperatorTable {
                     std::span<const OperatorTable* const> bases);
 
  private:
+  friend class OperatorView;
+
   std::vector<OpDef> ops_;
   // define_local(priority > 0) が上書きした基底の同分類異指定子に対する自動墓石（明示的な op(0, ...) と区別する）。
   std::vector<OpDef> shadow_masks_;
@@ -100,6 +103,7 @@ class OperatorView {
 
  private:
   [[nodiscard]] bool hidden(const OpDef& op) const;
+  [[nodiscard]] bool has_kind(std::string_view name, bool (*kind)(Specifier)) const;
 
   const OperatorTable* global_;
   const OperatorTable* local_ = nullptr;
