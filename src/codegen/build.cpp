@@ -53,7 +53,7 @@ Args words(std::string_view text) {
 
 Args compile_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, bool debug) {
   const std::string include = utf8_from_path(runtime.include_dir);
-  const bool msvc = is_msvc(toolchain.cxx);
+  const bool msvc = uses_msvc_cli(toolchain.cxx);
   Args flags = msvc ? Args{"/nologo", "/std:c++20", "/EHsc", "/utf-8", "/permissive-", "/Zc:__cplusplus", "/W4", "/MT"}
                     : Args{"-std=c++20", "-Wall", "-Wextra", "-Wpedantic"};
   if (warnings_as_errors()) flags.emplace_back(msvc ? "/WX" : "-Werror");
@@ -72,16 +72,19 @@ Args unit_archives(const Toolchain& toolchain, const RuntimeLayout& runtime, std
 // オブジェクトの後ろに置く旗。libmosa は静的ライブラリなので、それ自身はいつも静的に入る。Linux は C++ の
 // 実行時ライブラリも静的にする。macOS の libc++ は OS の一部で、静的にはできない。
 Args link_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, std::span<const std::string> libraries) {
-  Args flags = is_msvc(toolchain.cxx) ? Args{"/nologo"} : Args{};
+  const bool msvc = uses_msvc_cli(toolchain.cxx);
+  Args flags = msvc ? Args{"/nologo"} : Args{};
   append(flags, unit_archives(toolchain, runtime, libraries));
   flags.push_back(utf8_from_path(runtime.library));
-  if (!is_msvc(toolchain.cxx) && host_os() == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
+  if (!msvc && host_os() == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
   return flags;
 }
 
 // CMake の構成の旗。libmosa は Release の /MT なので、--debug でも実行時ライブラリは /MT に固める。
-Args cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime, bool debug) {
-  const bool msvc = is_msvc(toolchain.cxx);
+}  // namespace
+
+std::vector<std::string> cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime, bool debug) {
+  const bool msvc = uses_msvc_cli(toolchain.cxx);
   const bool static_cxx = !msvc && host_os() == HostOs::linux;
   // CMAKE_CXX_FLAGS と CMAKE_EXE_LINKER_FLAGS は明示する。最初の configure が利用者の CXXFLAGS や LDFLAGS を
   // 読むと、キャッシュの鍵に入らない旗でビルドが変わる。
@@ -98,6 +101,33 @@ Args cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime, boo
   return defines;
 }
 
+std::vector<std::string> direct_compile_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
+                                             const std::filesystem::path& source,
+                                             const std::filesystem::path& object, bool debug) {
+  const bool msvc = uses_msvc_cli(toolchain.cxx);
+  Args compile{utf8_from_path(toolchain.cxx)};
+  append(compile, compile_flags(toolchain, runtime, debug));
+  const std::string input = utf8_from_path(source);
+  const std::string output = utf8_from_path(object);
+  append(compile, msvc ? Args{"/c", input, "/Fo" + output} : Args{"-c", input, "-o", output});
+  return compile;
+}
+
+std::vector<std::string> direct_link_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
+                                          std::span<const std::filesystem::path> objects,
+                                          std::span<const std::string> libraries, const std::filesystem::path& exe,
+                                          bool debug) {
+  const bool msvc = uses_msvc_cli(toolchain.cxx);
+  Args link{utf8_from_path(toolchain.cxx)};
+  for (const std::filesystem::path& object : objects) link.push_back(utf8_from_path(object));
+  append(link, link_flags(toolchain, runtime, libraries));
+  append(link, msvc ? Args{"/Fe" + utf8_from_path(exe)} : Args{"-o", utf8_from_path(exe)});
+  if (msvc && debug) append(link, Args{"/link", "/DEBUG"});
+  return link;
+}
+
+namespace {
+
 // NMake の道に渡るパスのうち、ここで見るのは実行時ライブラリ（include/ とライブラリ）と .mosac-cache（生成コードと
 // オブジェクト）の 2 つ。cache_root は作業場所が読めなければ相対の名前を返すが、NMake の道に渡るのも同じ名前なので
 // そのまま見る。
@@ -105,12 +135,11 @@ bool runtime_and_cache_nmake_safe(const RuntimeLayout& runtime) {
   return nmake_safe_path(utf8_from_path(runtime.root)) && nmake_safe_path(utf8_from_path(cache_root()));
 }
 
-// Windows で cl 以外のコンパイラを CMake に渡すと、既定の Visual Studio の生成器はそれを無視して MSVC で作る。
-// 頼まれたコンパイラで作るため、その組み合わせは直接の道にする。その行を過ぎた Windows のコンパイラは MSVC だけで、
-// ASCII の外の文字を含むパスは NMake の道で化けるので、それも直接の道にする。直接の道は cl を CreateProcessW の
-// UTF-16 の引数で起こすので、その文字が残る。
+// Windows で cl 以外のコンパイラ（clang-cl や MinGW g++）を CMake に渡すと、既定の Visual Studio 生成器が
+// 無視するか MSVC 専用の旗と衝突するため直接の道にする。clang-cl は他 OS のテストでも直接の道へ通す。
 bool use_cmake(const Toolchain& toolchain, const RuntimeLayout& runtime) {
   if (env_is_one("MOSA_NO_CMAKE")) return false;
+  if (is_clang_cl(toolchain.cxx)) return false;
   if (host_os() == HostOs::windows && !is_msvc(toolchain.cxx)) return false;
   if (host_os() == HostOs::windows && !runtime_and_cache_nmake_safe(runtime)) return false;
   return toolchain.cmake.has_value() && cmake_new_enough(toolchain.cmake_version);
@@ -170,25 +199,20 @@ bool run_step(const Job& job, const Args& argv, std::string_view log_name, Stage
 }
 
 std::optional<std::filesystem::path> build_direct(const Job& job, std::span<const ProjectFile> files) {
-  const bool msvc = is_msvc(job.toolchain.cxx);
-  const std::string cxx = utf8_from_path(job.toolchain.cxx);
-  Args link{cxx};
+  const bool msvc = uses_msvc_cli(job.toolchain.cxx);
+  std::vector<std::filesystem::path> objects;
   for (const ProjectFile& file : files) {
     const std::filesystem::path source = path_from_utf8(file.name);
     if (source.extension() != ".cpp") continue;
     const std::string stem = utf8_from_path(source.stem());
-    const std::string object = utf8_from_path(job.dir / "obj" / path_from_utf8(stem + (msvc ? ".obj" : ".o")));
-    const std::string input = utf8_from_path(job.dir / "src" / source);
-    Args compile{cxx};
-    append(compile, compile_flags(job.toolchain, job.runtime, job.request.debug));
-    append(compile, msvc ? Args{"/c", input, "/Fo" + object} : Args{"-c", input, "-o", object});
+    const std::filesystem::path object = job.dir / "obj" / path_from_utf8(stem + (msvc ? ".obj" : ".o"));
+    const Args compile = direct_compile_args(job.toolchain, job.runtime, job.dir / "src" / source, object,
+                                             job.request.debug);
     if (!run_step(job, compile, "compile-" + stem)) return std::nullopt;
-    link.push_back(object);
+    objects.push_back(object);
   }
   const std::filesystem::path exe = job.dir / "build" / job.exe_name;
-  append(link, link_flags(job.toolchain, job.runtime, job.libraries));
-  append(link, msvc ? Args{"/Fe" + utf8_from_path(exe)} : Args{"-o", utf8_from_path(exe)});
-  if (msvc && job.request.debug) append(link, Args{"/link", "/DEBUG"});
+  const Args link = direct_link_args(job.toolchain, job.runtime, objects, job.libraries, exe, job.request.debug);
   if (!run_step(job, link, "link")) return std::nullopt;
   return exe;
 }
@@ -433,12 +457,13 @@ Built build_cached(const BuildRequest& request) {
   options.runtime_dir = utf8_from_path(default_runtime_dir());
   options.trace = request.debug;
   options.interactive = request.interactive;
+  options.heap_limit = request.heap_limit;
   // Prolog の誤りは翻訳の段で止め、コンパイラを探しにも行かない（SPEC 第6節のエラーの扱い）。
   const Project project = translate_program(request.source, options);
   if (!project.warnings.empty()) std::cerr << project.warnings << '\n';
   if (!project.ok) {
     std::cerr << project.diagnostic << '\n';
-    return {};
+    return Built{project.heap_exhausted ? 2 : 1, {}, {}};
   }
   // 翻訳で読み込んだ構成ソース・非実行ファイルの保護と、--clean 時の記号リンク拒否をコンパイラ探索前に行う（BUG-14）。
   if (request.output && !check_build_output(*request.output, request.explicit_output, project.source_files)) return {};

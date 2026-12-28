@@ -147,7 +147,12 @@ std::size_t scratch_limit(const Impl& machine, std::uint32_t module) {
       nodes = std::max(nodes, node_count(clause.head) + node_count(*clause.body));
     }
   }
-  return std::max(std::size_t{1} << 14, nodes * 4 + 64);
+  // 巨大な節でも乗算があふれず、かつ元マシンの上限を超えて予約しないよう丸める（BUG-10C）。
+  const std::size_t limit = machine.heap.limit();
+  const std::size_t wanted = nodes > (std::numeric_limits<std::size_t>::max() - 64) / 4
+                                 ? std::numeric_limits<std::size_t>::max()
+                                 : std::max(std::size_t{1} << 14, nodes * 4 + 64);
+  return std::min(wanted, limit);
 }
 
 std::string proc_signature(const std::string& proc) {

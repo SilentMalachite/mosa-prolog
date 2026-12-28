@@ -9,6 +9,7 @@
 #include "mosa/path_text.hpp"
 #include "mosa/process.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -286,6 +287,52 @@ std::optional<std::string> probe_version(const std::filesystem::path& cxx, const
 }  // namespace
 
 bool is_msvc(const std::filesystem::path& cxx) { return same_name(utf8_from_path(cxx.stem()), "cl"); }
+
+bool is_clang_cl(const std::filesystem::path& cxx) {
+  std::string stem = utf8_from_path(cxx.stem());
+  for (char& ch : stem) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  if (stem == "clang-cl") return true;
+  if (!stem.starts_with("clang-cl-") || stem.size() == 9) return false;
+  const std::string_view suffix{stem.data() + 9, stem.size() - 9};
+  return std::all_of(suffix.begin(), suffix.end(),
+                     [](char ch) { return (ch >= '0' && ch <= '9') || ch == '.'; });
+}
+
+bool uses_msvc_cli(const std::filesystem::path& cxx) { return is_msvc(cxx) || is_clang_cl(cxx); }
+
+// Windows の CMake は -G 省略時に Visual Studio 生成器を選び、-DCMAKE_CXX_COMPILER を無視する（BUG-10A）。
+// 非 MSVC や clang-cl では PATH とコンパイラの隣から対応するビルドツールを探して -G を明示する。
+std::optional<std::vector<std::string>> runtime_cmake_generator(
+    const std::filesystem::path& cxx, HostOs os, std::span<const std::filesystem::path> dirs) {
+  if (os != HostOs::windows) return std::vector<std::string>{};
+  if (is_msvc(cxx)) {
+    return std::vector<std::string>{"-G", "NMake Makefiles", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"};
+  }
+  std::vector<std::filesystem::path> search_dirs(dirs.begin(), dirs.end());
+  if (cxx.has_parent_path()) search_dirs.push_back(cxx.parent_path());
+  const bool clang_cl = is_clang_cl(cxx);
+  const auto with_mt = [&](std::vector<std::string> args) {
+    if (clang_cl) args.emplace_back("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded");
+    return args;
+  };
+  if (const auto ninja = resolve_program("ninja.exe", search_dirs, os)) {
+    return with_mt({"-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + utf8_from_path(*ninja)});
+  }
+  if (clang_cl) {
+    if (const auto nmake = resolve_program("nmake.exe", search_dirs, os)) {
+      return with_mt({"-G", "NMake Makefiles", "-DCMAKE_MAKE_PROGRAM=" + utf8_from_path(*nmake)});
+    }
+    return std::nullopt;
+  }
+  for (const std::string_view name : {"mingw32-make.exe", "make.exe"}) {
+    if (const auto make = resolve_program(name, search_dirs, os)) {
+      return std::vector<std::string>{"-G", "MinGW Makefiles", "-DCMAKE_MAKE_PROGRAM=" + utf8_from_path(*make)};
+    }
+  }
+  return std::nullopt;
+}
 
 // 名指しの cl は vcvarsall を通さない（持ち主の決定 A、2026-10-30）。INCLUDE が無ければ標準ヘッダが見つからず、
 // コンパイルの失敗が「内部エラー」に見えるので、その前に開発者用のプロンプトを案内する。

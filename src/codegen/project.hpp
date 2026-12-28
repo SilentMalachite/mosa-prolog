@@ -47,6 +47,15 @@ struct GoalDefined {
   std::vector<PredKey> declared;
 };
 
+// 例外や早期 return でも impl.translation を確実に解除する RAII ガード。
+struct TranslationScope {
+  Impl& impl;
+  TranslationScope(Impl& machine, TranslationLog& log) : impl(machine) { impl.translation = &log; }
+  ~TranslationScope() { impl.translation = nullptr; }
+  TranslationScope(const TranslationScope&) = delete;
+  TranslationScope& operator=(const TranslationScope&) = delete;
+};
+
 [[nodiscard]] std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view key);
 [[nodiscard]] std::optional<std::size_t> log_library_file(const TranslationLog& log, std::string_view key);
 // untaken_branch または skipped_goal が真のファイルのモジュールを警告側、偽のファイルをエラー側として返す（ADR 0027、BUG-09A）。

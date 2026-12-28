@@ -21,6 +21,7 @@
 #include "emit_state.hpp"
 #include "project.hpp"
 
+#include "mosa/messages.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/heap_option.hpp"
 
@@ -211,6 +212,14 @@ Project fail_with(std::string diagnostic) {
   return project;
 }
 
+Project fail_heap(std::size_t limit) {
+  Project project;
+  project.heap_exhausted = true;
+  project.diagnostic = render_message_fresh(default_message_language(), heap_stop_key(),
+                                            std::array{heap_limit_mib_text(limit)});
+  return project;
+}
+
 }  // namespace
 
 // 実行ファイルが起動時に読むモジュール。条件の分岐の中で初めて開いたファイルのモジュール（プログラムのファイルも
@@ -365,15 +374,6 @@ std::optional<std::size_t> log_library_file(const TranslationLog& log, std::stri
 
 namespace {
 
-// 例外や早期 return でも impl.translation を確実に解除する RAII ガード。
-struct TranslationScope {
-  Impl& impl;
-  TranslationScope(Impl& machine, TranslationLog& log) : impl(machine) { impl.translation = &log; }
-  ~TranslationScope() { impl.translation = nullptr; }
-  TranslationScope(const TranslationScope&) = delete;
-  TranslationScope& operator=(const TranslationScope&) = delete;
-};
-
 // 別の機械で読んだライブラリファイルを、まだ未登録のものだけ翻訳記録へ足す。
 // ファイルのモジュール名のアトムはこの機械の表に写す（H-28、BUG-03）。
 void merge_library_log(Impl& program, TranslationLog& log, const Impl& source, TranslationLog& extra) {
@@ -471,12 +471,12 @@ GoalDefined collect_goal_defined(const Impl& source, const Impl& program) {
 
 // ゴールに字面で書いた library(N) を別の機械で読み、同梱ファイルと定義述語だけを集める（BUG-03）。
 // プログラムの機械で読むと同名の利用者モジュール・ルートモジュール・multifile 述語の指紋を上書きする。
-GoalDefined read_goal_libraries(Impl& program, TranslationLog& log) {
+GoalDefined read_goal_libraries(Impl& program, TranslationLog& log, std::size_t heap_limit) {
   std::vector<std::string> pending = pending_goal_libraries(program, log);
   if (pending.empty()) return {};
   TranslationLog goal_log;  // 機械より先に作り、例外時にも機械が先に消えるようにする
   goal_log.goal_libraries = std::move(pending);
-  auto machine = Machine::create();
+  auto machine = Machine::create(heap_limit);
   Impl& impl = engine_impl(*machine);
   {
     TranslationScope scope(impl, goal_log);
@@ -493,9 +493,9 @@ GoalDefined read_goal_libraries(Impl& program, TranslationLog& log) {
 // プログラムがまだ開いていないファイルだけを記録の後ろに足す。ファイルのモジュール名はこの機械の原子に写す。
 // 節の位置（sites）は足さない。ライブラリのファイルの位置は警告が飛ばし（check.cpp）、別の機械の原子で書いた PredKey は
 // この機械では読めない。
-std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log) {
+std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log, std::size_t heap_limit) {
   TranslationLog catalog_log;  // 機械より先に作り、機械が先に消えるようにする（機械は記録を指している）
-  auto machine = Machine::create();
+  auto machine = Machine::create(heap_limit);
   Impl& impl = engine_impl(*machine);
   bool loaded = false;
   {
@@ -511,43 +511,45 @@ std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log) {
 }  // namespace
 
 Project translate_program(std::string_view path, const ProjectOptions& options) {
-  TranslationLog log;  // 機械より先に作り、例外時や早期 return 時にも機械が先に消えるようにする
-  GoalDefined goal_defined;
-  auto machine = Machine::create();
-  Impl& impl = engine_impl(*machine);
+  // Machine::create から警告整形・build_project（ClauseText 含む）まで全体を捕捉し、std::terminate を防ぐ（BUG-10C）。
   try {
-    TranslationScope scope(impl, log);
-    if (!machine->consult(path)) return fail_with(std::string{machine->diagnostic()});
-    // 実行ファイルが起動時に読むのは、プログラム自身の読み込みが読んだ物だけ。下のゴールのライブラリは、実行時には
-    // 呼ばれたときに読む。そのモジュールへの M:G を生成コードが結ぶと、mosa なら existence_error(module, M)
-    // の呼び出しが existence_error(procedure, M:G) になるので、結ぶのはここまでにあったモジュールだけにする。
-    impl.startup_modules = startup_module_names(impl, log);
-    // ゴールに字面で書いた library(N) も同梱の閉包に入れる（問い 2 の A）。--library の単位は use_module した先を
-    // 出さないので読まない。ヒープの上限はほかの読み込みと同じく下で受ける。--diff の translate_one は変えない。
-    // 同名の利用者モジュールや multifile 指紋を壊さないよう、ゴールのライブラリも文面の表も別の機械で読む（H-28、BUG-03）。
-    if (!options.library) goal_defined = read_goal_libraries(impl, log);
-    if (!options.library) {
-      if (auto missing = read_catalogs(impl, log)) return fail_with(std::move(*missing));
+    TranslationLog log;  // 機械より先に作り、例外時や早期 return 時にも機械が先に消えるようにする
+    GoalDefined goal_defined;
+    auto machine = Machine::create(options.heap_limit);
+    Impl& impl = engine_impl(*machine);
+    {
+      TranslationScope scope(impl, log);
+      if (!machine->consult(path)) return fail_with(std::string{machine->diagnostic()});
+      // 実行ファイルが起動時に読むのは、プログラム自身の読み込みが読んだ物だけ。下のゴールのライブラリは、実行時には
+      // 呼ばれたときに読む。そのモジュールへの M:G を生成コードが結ぶと、mosa なら existence_error(module, M)
+      // の呼び出しが existence_error(procedure, M:G) になるので、結ぶのはここまでにあったモジュールだけにする。
+      impl.startup_modules = startup_module_names(impl, log);
+      // ゴールに字面で書いた library(N) も同梱の閉包に入れる（問い 2 の A）。--library の単位は use_module した先を
+      // 出さないので読まない。同名の利用者モジュールや multifile 指紋を壊さないよう別の機械で読む（H-28、BUG-03）。
+      if (!options.library) goal_defined = read_goal_libraries(impl, log, options.heap_limit);
+      if (!options.library) {
+        if (auto missing = read_catalogs(impl, log, options.heap_limit)) return fail_with(std::move(*missing));
+      }
     }
+    if (log.files.empty()) return fail_with(message_text(impl, "cannot_open_file", {path}));
+    // export の不整合はプログラムの誤りなので止める。未定義の呼び出しは警告にして翻訳を続け、実行ファイルは mosa と
+    // 同じく呼んだときに existence_error か unknown の旗のとおりに動く（レビュー L12、持ち主の決定 A）。
+    const std::string warnings = call_warning_text(impl, log, path, options, goal_defined);
+    // 取らなかった分岐を持つファイルのモジュールの公開の未定義は、その分岐が定義するかもしれないので止めずに
+    // 警告にする（ADR 0027）。読めなかった項があって呼び出しの警告を出さないときも、これは出す。
+    const std::string untaken = joined(export_warnings(impl, log, display_names(log, path), true));
+    std::string diagnostic = joined(export_warnings(impl, log, display_names(log, path), false));
+    Project project = !diagnostic.empty() ? fail_with(std::move(diagnostic))
+                      : options.library   ? build_library(*machine, log, path)
+                                          : build_project(*machine, log, path, options);
+    // 止まったときは止めた理由を先に読ませ、呼び出しの警告はその後ろに足す（L12 の敵対的レビュー A8）。
+    if (!project.ok && !warnings.empty()) project.diagnostic += "\n" + warnings;
+    if (project.ok) project.warnings = untaken + (untaken.empty() || warnings.empty() ? "" : "\n") + warnings;
+    return project;
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
-    return fail_with(heap_limit_text(impl));
+    return fail_heap(options.heap_limit);
   }
-  if (log.files.empty()) return fail_with(message_text(impl, "cannot_open_file", {path}));
-  // export の不整合はプログラムの誤りなので止める。未定義の呼び出しは警告にして翻訳を続け、実行ファイルは mosa と
-  // 同じく呼んだときに existence_error か unknown の旗のとおりに動く（レビュー L12、持ち主の決定 A）。
-  const std::string warnings = call_warning_text(impl, log, path, options, goal_defined);
-  // 取らなかった分岐を持つファイルのモジュールの公開の未定義は、その分岐が定義するかもしれないので止めずに
-  // 警告にする（ADR 0027）。読めなかった項があって呼び出しの警告を出さないときも、これは出す。
-  const std::string untaken = joined(export_warnings(impl, log, display_names(log, path), true));
-  std::string diagnostic = joined(export_warnings(impl, log, display_names(log, path), false));
-  Project project = !diagnostic.empty() ? fail_with(std::move(diagnostic))
-                    : options.library   ? build_library(*machine, log, path)
-                                        : build_project(*machine, log, path, options);
-  // 止まったときは止めた理由を先に読ませ、呼び出しの警告はその後ろに足す（L12 の敵対的レビュー A8）。
-  if (!project.ok && !warnings.empty()) project.diagnostic += "\n" + warnings;
-  if (project.ok) project.warnings = untaken + (untaken.empty() || warnings.empty() ? "" : "\n") + warnings;
-  return project;
 }
 
 }  // namespace mosa::codegen

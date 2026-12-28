@@ -8,12 +8,15 @@
 
 #include "mosa/command_line.hpp"
 #include "mosa/console.hpp"
+#include "mosa/heap.hpp"
+#include "mosa/heap_option.hpp"
 #include "mosa/messages.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/process.hpp"
 #include "mosa/toolchain.hpp"
 #include "mosa/version.hpp"
 
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -110,7 +113,7 @@ int run_emit(const std::vector<std::string>& args) {
   if (!project.warnings.empty()) std::cerr << project.warnings << '\n';
   if (!project.ok) {
     std::cerr << project.diagnostic << '\n';
-    return 1;
+    return project.heap_exhausted ? 2 : 1;
   }
   const std::filesystem::path out = mosa::path_from_utf8(parsed->out);
   if (!check_emit_targets(out, project)) return 1;
@@ -310,7 +313,7 @@ int run_dist(const std::vector<std::string>& args) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   mosa::prepare_console();
   const std::vector<std::string> args = mosa::command_line_utf8(argc, argv);
   // --version は副命令の位置だけで見る。mosac run app.pl -- --version の --version はプログラムの引数である。
@@ -330,4 +333,10 @@ int main(int argc, char** argv) {
   if (args.size() >= 2 && args[1] == "dist") return run_dist(args);
   std::cerr << message("mosac_usage") << '\n';
   return 1;
+} catch (...) {
+  if (!mosa::is_heap_exhaustion()) throw;
+  std::cerr << mosa::render_message_fresh(mosa::default_message_language(), mosa::heap_stop_key(),
+                                          std::array{mosa::heap_limit_mib_text(mosa::kDefaultHeapMax)})
+            << '\n';
+  return 2;
 }

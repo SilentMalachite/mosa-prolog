@@ -37,6 +37,13 @@ target_compile_definitions(catalog_isolation_test PRIVATE MOSA_SOURCE_DIR="${CMA
 target_link_libraries(catalog_isolation_test PRIVATE mosa_lib)
 add_test(NAME catalog_isolation COMMAND $<TARGET_FILE:catalog_isolation_test>)
 
+# BUG-10C。mosac の翻訳・ビルド境界でヒープ上限や予約失敗を例外漏れさせず heap_exhausted / 終了コード 2 で返す。
+add_executable(mosac_oom_test tests/cpp/mosac_oom_test.cpp)
+target_include_directories(mosac_oom_test PRIVATE tests/cpp src)
+target_compile_definitions(mosac_oom_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(mosac_oom_test PRIVATE mosa_lib)
+add_test(NAME mosac_oom COMMAND $<TARGET_FILE:mosac_oom_test>)
+
 # レビュー M-44。<hash>/current を置く publish_dir の、current が既にある道と同時に置く道（同時に流す mosac build の確かめは
 # ほぼ通らない）、private_dir が前のビルドの残りを消す道。
 add_executable(cache_place_test tests/cpp/cache_place_test.cpp)

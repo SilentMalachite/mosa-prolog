@@ -4,6 +4,7 @@
 // テスト: tests/cpp/toolchain_test.cpp
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,6 +77,13 @@ struct NamedCompiler {
 [[nodiscard]] std::string native_path_text(const std::filesystem::path& path);
 // cl（MSVC）か。パスの語幹を大文字小文字を区別せずに見る（cl、CL.EXE、C:\VS\cl.exe）。
 [[nodiscard]] bool is_msvc(const std::filesystem::path& cxx);
+// clang-cl（clang-cl、clang-cl.exe、clang-cl-18 など）か。
+[[nodiscard]] bool is_clang_cl(const std::filesystem::path& cxx);
+// MSVC 互換のコマンドライン旗（/std:c++20、/c、/Fo、/Fe）と .lib を使うドライバ（cl または clang-cl）か。
+[[nodiscard]] bool uses_msvc_cli(const std::filesystem::path& cxx);
+// --runtime-source の CMake 生成器引数。Windows で対応するビルドツールが無ければ nullopt。
+[[nodiscard]] std::optional<std::vector<std::string>> runtime_cmake_generator(
+    const std::filesystem::path& cxx, HostOs os, std::span<const std::filesystem::path> dirs);
 // cl を vcvarsall の環境無しで（名指しの cl は vcvarsall を通さない）、INCLUDE も無いまま動かそうとしているか。
 // そのとき mosac build はコンパイルの前に開発者用のプロンプトを案内して止まる。
 [[nodiscard]] bool needs_developer_prompt(const std::filesystem::path& cxx, bool has_vcvars_env, bool include_set);

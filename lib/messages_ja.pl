@@ -73,6 +73,7 @@ message(mosac_runtime_abi_missing, 'mosac: このコンパイラ用の実行時�
 message(mosac_unit_missing, 'mosac: 翻訳済みのライブラリ ~w が見つかりません~nmosac toolchain で実行時ライブラリの場所を確かめてください').
 message(mosac_runtime_source_missing, 'mosac: 同梱の実行時ライブラリの源が見つかりません: ~w').
 message(mosac_runtime_source_needs_cmake, 'mosac: --runtime-source には CMake 3.25 以上が要ります（mosac toolchain で確かめてください）').
+message(mosac_runtime_source_needs_generator, 'mosac: Windows で ~w を使って --runtime-source をビルドするには Ninja（ninja.exe）か対応する make ツールが PATH かコンパイラの隣に要ります').
 message(mosac_runtime_building, 'mosac: 実行時ライブラリを同梱の源から作ります: ~w').
 message(mosac_runtime_build_failed, 'mosac: 実行時ライブラリを源から作れませんでした（ログ: ~w）~nコンパイラと CMake を確かめてください').
 message(mosac_runtime_cached, 'mosac: 源から作った実行時ライブラリを使い回します: ~w').

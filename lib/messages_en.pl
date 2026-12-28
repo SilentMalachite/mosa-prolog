@@ -73,6 +73,7 @@ message(mosac_runtime_abi_missing, 'mosac: there is no runtime library for this 
 message(mosac_unit_missing, 'mosac: the translated library ~w was not found~nCheck the runtime location with mosac toolchain').
 message(mosac_runtime_source_missing, 'mosac: the bundled runtime source was not found: ~w').
 message(mosac_runtime_source_needs_cmake, 'mosac: --runtime-source needs CMake 3.25 or later (check with mosac toolchain)').
+message(mosac_runtime_source_needs_generator, 'mosac: --runtime-source with ~w on Windows needs Ninja (ninja.exe) or a compatible make tool on PATH or next to the compiler').
 message(mosac_runtime_building, 'mosac: building the runtime library from the bundled source: ~w').
 message(mosac_runtime_build_failed, 'mosac: the runtime library could not be built from source (log: ~w)~nCheck the compiler and CMake').
 message(mosac_runtime_cached, 'mosac: reusing the runtime library built from source: ~w').

@@ -5,6 +5,7 @@
 // translated は生成関数を出した述語の数、interpreted は IR のまま動く節の数である。生成関数の中で
 // interpret_clause に渡す節も、install_unit が付けない述語（native_eligible が偽）の節も数える。
 
+#include "mosa/heap.hpp"
 #include "mosa/machine.hpp"
 
 #include "../module/module.hpp"
@@ -49,6 +50,7 @@ struct ProjectOptions {
   bool trace = false;       // mosac build --debug。生成コードの kTrace を真にする
   bool interactive = false;  // mosac build --interactive。main.cpp が rt::finish_interactive で終わる（REPL を起こす。計画 Task 14）
   bool library = false;     // mosac emit --library。lib/<名前>.pl の単位 <名前>.cpp だけを出す（計画 Task 10）
+  std::size_t heap_limit = kDefaultHeapMax;  // 翻訳用 Machine のヒープ上限（語）。単体テストで OOM 再現に使う
 };
 
 // ok が偽なら files は空で、diagnostic に Prolog の行で書いた診断を改行で区切って入れる。
@@ -56,6 +58,7 @@ struct ProjectOptions {
 // source_only は原文だけを同梱したライブラリ（mosac の隣の lib/ と違う版）。build --verbose が出すだけで、結ぶ物は無い。
 struct Project {
   bool ok = false;
+  bool heap_exhausted = false;  // ResourceLimit / HeapReserveFailed / std::bad_alloc で止まったか（終了コード 2）
   std::string diagnostic;
   // 翻訳を止めない警告（行ごとに改行で区切る）。未定義の述語の呼び出しは、プログラムが unknown や catch で扱う
   // ことがあるので止めない（レビュー L12、持ち主の決定 A）。ok が偽のときは diagnostic の後ろに入り、ここは空。

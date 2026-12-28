@@ -122,17 +122,23 @@ void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_m
 // writeq の形（write_term の quoted）で書く。演算子の名前は書き手が括弧に入れる（7.10.5、(-)/1）。記号文字で
 // 終わる名前（+++ など）は書き手なら +++ /1 と空白で分けるが、案内では (+++)/1 と括弧で区切って見せる（6.4.2）。
 std::string dynamic_indicator(Impl& machine, const PredKey& key) {
+  const std::size_t mark = machine.heap.size();
   const OperatorView operators = op_view(machine, key.module);
   const Cell name_cell = machine.heap.atom(key.name);
   const std::string name = write_term(machine.heap, operators, name_cell, WriteOptions{}, {});
   constexpr std::string_view kSymbolChars = "+-*/\\^<>=~:.?@#&$";
   const bool glues = !name.empty() && kSymbolChars.find(name.back()) != std::string_view::npos;
+  std::string text;
   if (glues && operators.lookup(machine.atoms.name(key.name)).empty()) {
-    return "(" + name + ")/" + std::to_string(key.arity);
+    text = "(" + name + ")/" + std::to_string(key.arity);
+  } else {
+    const std::array<Cell, 2> args{name_cell, machine.heap.integer(key.arity)};
+    const Cell indicator = machine.heap.structure(machine.atoms.intern("/"), args);
+    text = write_term(machine.heap, operators, indicator, WriteOptions{}, {});
   }
-  const std::array<Cell, 2> args{name_cell, machine.heap.integer(key.arity)};
-  const Cell indicator = machine.heap.structure(machine.atoms.intern("/"), args);
-  return write_term(machine.heap, operators, indicator, WriteOptions{}, {});
+  // 警告文字列の整形で消費した一時セルを解放し、上限直前の不要な OOM を防ぐ（BUG-10C）。
+  machine.heap.truncate(mark);
+  return text;
 }
 
 bool pred_key_less(const PredKey& left, const PredKey& right) {

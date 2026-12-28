@@ -17,6 +17,7 @@
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
@@ -57,6 +58,14 @@ std::string message(std::string_view key, std::vector<std::string> args = {}) {
 Project fail_with(std::string diagnostic) {
   Project project;
   project.diagnostic = std::move(diagnostic);
+  return project;
+}
+
+Project fail_heap(std::size_t limit) {
+  Project project;
+  project.heap_exhausted = true;
+  project.diagnostic = render_message_fresh(default_message_language(), heap_stop_key(),
+                                            std::array{heap_limit_mib_text(limit)});
   return project;
 }
 
@@ -140,13 +149,15 @@ void plan_pl(Machine& machine, const TranslationLog& log, std::size_t number, Pr
 
 // 文面の表（ADR 0007）は、実行ファイルの報告と捕まえなかった例外の文面にどの試験も読む。翻訳のときに読んで原文を
 // 同梱の一覧に入れる（推移的に library(format)、library(lists) も入る）。読めなければ mosac の隣に lib/ が無い。
-bool catalog_libraries(std::vector<Library>& libraries, std::string& fatal) {
-  auto machine = Machine::create();
+bool catalog_libraries(std::vector<Library>& libraries, std::string& fatal, std::size_t heap_limit) {
+  TranslationLog log;  // 例外巻き戻しでも machine より長生きさせる
+  auto machine = Machine::create(heap_limit);
   Impl& impl = engine_impl(*machine);
-  TranslationLog log;
-  impl.translation = &log;
-  const bool loaded = load_catalogs(*machine);
-  impl.translation = nullptr;
+  bool loaded = false;
+  {
+    TranslationScope scope(impl, log);
+    loaded = load_catalogs(*machine);
+  }
   if (!loaded) {
     fatal = message_text(impl, "mosac_catalog_missing", {std::string{machine->diagnostic()}});
     return false;
@@ -162,7 +173,7 @@ bool catalog_libraries(std::vector<Library>& libraries, std::string& fatal) {
 // 試験のファイル 1 つを翻訳する。どの機械でも読めない原文（source.loads が偽）は両方の側が同じに失敗するので、
 // 黙って単位の無い欄にする。組み立てられないか翻訳のときだけ読めなければ、単位の無い欄にして標準エラーに知らせる。
 Entry translate_one(const std::filesystem::path& file, std::size_t number, Project& project,
-                    std::vector<Library>& libraries) {
+                    std::vector<Library>& libraries, std::size_t heap_limit) {
   Entry entry;
   const std::string canonical = utf8_from_path(canonical_key(file));
   note_source_file(project, canonical);
@@ -172,13 +183,15 @@ Entry translate_one(const std::filesystem::path& file, std::size_t number, Proje
     add_file(entry, key, source.source);
     return entry;
   }
-  auto machine = Machine::create();
+  TranslationLog log;  // 例外巻き戻しでも machine より長生きさせる
+  auto machine = Machine::create(heap_limit);
   Impl& impl = engine_impl(*machine);
-  TranslationLog log;
-  impl.translation = &log;
   std::string diagnostic = source.error;
-  const bool loaded = diagnostic.empty() && read_for_translation(*machine, file, source, key, diagnostic);
-  impl.translation = nullptr;
+  bool loaded = false;
+  {
+    TranslationScope scope(impl, log);
+    loaded = diagnostic.empty() && read_for_translation(*machine, file, source, key, diagnostic);
+  }
   if (!loaded || (!source.lgt && log.files.empty())) {
     std::cerr << message("mosac_units_skipped", {utf8_from_path(file), diagnostic}) << '\n';
     add_file(entry, key, source.source);
@@ -249,26 +262,31 @@ std::vector<Library> unique_libraries(std::vector<Library> libraries) {
 }  // namespace
 
 Project translate_units(std::string_view dir, const ProjectOptions& options) {
-  const std::vector<std::filesystem::path> files = diff_files(path_from_utf8(dir));
-  if (files.empty()) return fail_with(message("diff_no_files", {std::string{dir}}));
-  Project project;
-  project.ok = true;
-  std::vector<Entry> entries;
-  std::vector<Library> libraries;
-  std::string fatal;
-  if (!catalog_libraries(libraries, fatal)) return fail_with(fatal);
-  for (std::size_t number = 0; number < files.size(); ++number) {
-    entries.push_back(translate_one(files[number], number, project, libraries));
-  }
-  std::string sources = "main.cpp";
-  for (const Entry& entry : entries) {
-    for (const UnitFile& file : entry.files) {
-      if (!file.space.empty()) sources += " " + file.space + ".cpp";
+  try {
+    const std::vector<std::filesystem::path> files = diff_files(path_from_utf8(dir));
+    if (files.empty()) return fail_with(message("diff_no_files", {std::string{dir}}));
+    Project project;
+    project.ok = true;
+    std::vector<Entry> entries;
+    std::vector<Library> libraries;
+    std::string fatal;
+    if (!catalog_libraries(libraries, fatal, options.heap_limit)) return fail_with(fatal);
+    for (std::size_t number = 0; number < files.size(); ++number) {
+      entries.push_back(translate_one(files[number], number, project, libraries, options.heap_limit));
     }
+    std::string sources = "main.cpp";
+    for (const Entry& entry : entries) {
+      for (const UnitFile& file : entry.files) {
+        if (!file.space.empty()) sources += " " + file.space + ".cpp";
+      }
+    }
+    project.files.push_back(ProjectFile{"main.cpp", units_main(entries, unique_libraries(std::move(libraries)))});
+    project.files.push_back(ProjectFile{"CMakeLists.txt", cmake_plain_text("mosa_diff", sources, options.runtime_dir)});
+    return project;
+  } catch (...) {
+    if (!is_heap_exhaustion()) throw;
+    return fail_heap(options.heap_limit);
   }
-  project.files.push_back(ProjectFile{"main.cpp", units_main(entries, unique_libraries(std::move(libraries)))});
-  project.files.push_back(ProjectFile{"CMakeLists.txt", cmake_plain_text("mosa_diff", sources, options.runtime_dir)});
-  return project;
 }
 
 }  // namespace mosa::codegen

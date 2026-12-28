@@ -483,7 +483,7 @@ set_tests_properties(library_path_env PROPERTIES
   ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/tests/tmp/library_path/lib_env")
 # 探索は偽の PATH（tests/tmp/toolchain）を引数で渡して引く。子プロセスは起こさない。
 add_executable(toolchain_test tests/cpp/toolchain_test.cpp)
-target_include_directories(toolchain_test PRIVATE tests/cpp)
+target_include_directories(toolchain_test PRIVATE tests/cpp src)
 target_link_libraries(toolchain_test PRIVATE mosa_lib)
 target_compile_definitions(toolchain_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME toolchain COMMAND $<TARGET_FILE:toolchain_test>)

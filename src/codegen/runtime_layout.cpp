@@ -16,6 +16,7 @@
 #include "mosa/process.hpp"
 
 #include <iostream>
+#include <span>
 #include <thread>
 
 namespace mosa::codegen {
@@ -36,6 +37,7 @@ std::string_view os_name(HostOs os) {
 // コンパイラの族。cl は msvc、`--version` の 1 行目に clang があれば clang（Apple clang、clang-cl も）、ほかは gcc。
 std::string compiler_family(const Toolchain& toolchain) {
   if (is_msvc(toolchain.cxx)) return "msvc";
+  if (is_clang_cl(toolchain.cxx)) return "clang";
   std::string version = toolchain.cxx_version;
   for (char& unit : version) unit = (unit >= 'A' && unit <= 'Z') ? static_cast<char>(unit - 'A' + 'a') : unit;
   return version.find("clang") != std::string::npos ? "clang" : "gcc";
@@ -52,11 +54,35 @@ bool is_dir(const std::filesystem::path& path) {
 }
 
 // root に libmosa と include/mosa/runtime.hpp があればその形。pl/ は結ぶときに個別に確かめる（無いライブラリの名前を出す）。
-std::optional<RuntimeLayout> layout_at(const std::filesystem::path& root, const Toolchain& toolchain) {
-  const std::filesystem::path library = is_msvc(toolchain.cxx) ? "mosa.lib" : "libmosa.a";
-  RuntimeLayout layout{root, root / "include", root / library, root / "pl"};
+// allow_clang_msvc_lib が真なら、Windows 上の clang++（GNU CLI・MSVC ABI 標的）が出す mosa.lib も受け付ける。
+std::optional<RuntimeLayout> layout_at(const std::filesystem::path& root, const Toolchain& toolchain,
+                                       bool allow_clang_msvc_lib = false) {
+  const bool msvc_cli = uses_msvc_cli(toolchain.cxx);
+  std::filesystem::path library = root / (msvc_cli ? "mosa.lib" : "libmosa.a");
+  if (!is_file(library) && !msvc_cli && allow_clang_msvc_lib && host_os() == HostOs::windows &&
+      compiler_family(toolchain) == "clang") {
+    library = root / "mosa.lib";
+  }
+  RuntimeLayout layout{root, root / "include", library, root / "pl"};
   if (!is_file(layout.library) || !is_file(layout.include_dir / "mosa" / "runtime.hpp")) return std::nullopt;
   return layout;
+}
+
+bool same_env_name(std::string_view left, std::string_view right) {
+  const auto lower = [](char ch) { return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch; };
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    if (lower(left[index]) != lower(right[index])) return false;
+  }
+  return true;
+}
+
+std::vector<std::filesystem::path> runtime_search_path(const Toolchain& toolchain) {
+  if (toolchain.env.empty()) return host_toolchain_search({}).path;
+  for (const auto& [key, value] : toolchain.env) {
+    if (same_env_name(key, "PATH")) return split_path_list(value, host_os());
+  }
+  return {};
 }
 
 // 同梱の源。インストールの形では <prefix>/lib/mosa/source/、ビルド木の形では mosac の親（リポジトリの根）。
@@ -99,14 +125,14 @@ std::string parallel_jobs() {
 
 // configure、build、install の 3 段。構成は Release に固め、テストは作らない（MOSA_BUILD_TESTS=OFF）。
 // 入れるのは runtime の部品（libmosa、include/、pl/）だけで、bin/ の 3 コマンドは要らない。
-bool build_runtime(const RuntimeJob& job, const std::filesystem::path& source, const std::filesystem::path& prefix) {
+bool build_runtime(const RuntimeJob& job, const std::filesystem::path& source, const std::filesystem::path& prefix,
+                   std::span<const std::string> generator_args) {
   const std::string cmake = utf8_from_path(*job.toolchain.cmake);
   const std::string build = utf8_from_path(job.dir / "build");
-  const bool msvc = is_msvc(job.toolchain.cxx);
   std::vector<std::string> configure{cmake, "-S", utf8_from_path(source), "-B", build, "-DCMAKE_BUILD_TYPE=Release",
                                      "-DCMAKE_CXX_COMPILER=" + utf8_from_path(job.toolchain.cxx),
                                      "-DMOSA_BUILD_TESTS=OFF", "-DCMAKE_CXX_FLAGS="};
-  if (msvc) configure.insert(configure.end(), {"-G", "NMake Makefiles", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"});
+  configure.insert(configure.end(), generator_args.begin(), generator_args.end());
   if (!run_runtime_step(job, configure, "configure")) return false;
   if (!run_runtime_step(job, {cmake, "--build", build, "--config", "Release", "--parallel", parallel_jobs(), "--target",
                               "mosa_lib", "mosa_pl_units"},
@@ -142,7 +168,7 @@ struct RuntimeKey {
 };
 
 bool runtime_ready(const std::filesystem::path& dir, const RuntimeKey& key, const Toolchain& toolchain) {
-  return runtime_cached(dir, key.text) && layout_at(key.root(dir), toolchain).has_value();
+  return runtime_cached(dir, key.text) && layout_at(key.root(dir), toolchain, true).has_value();
 }
 
 // 新しい作業用のディレクトリで作り、鍵は最後に書く（途中で止まった物を当たりにしない）。できたら current で指す
@@ -150,7 +176,7 @@ bool runtime_ready(const std::filesystem::path& dir, const RuntimeKey& key, cons
 // 失敗した物は指さず、ログは知らせに出したパスに残る。返すのは current の指す物で、先に終えたビルドの物でもある。
 std::optional<std::filesystem::path> make_runtime(const BuildRequest& request, const Toolchain& toolchain,
                                                   const std::filesystem::path& source, const std::filesystem::path& entry,
-                                                  const RuntimeKey& key) {
+                                                  const RuntimeKey& key, std::span<const std::string> generator_args) {
   std::error_code error;
   const auto dir = private_dir(entry, error);
   if (dir) std::filesystem::create_directories(*dir / "logs", error);
@@ -160,7 +186,7 @@ std::optional<std::filesystem::path> make_runtime(const BuildRequest& request, c
     return std::nullopt;
   }
   const RuntimeJob job{request, toolchain, *dir};
-  bool built = build_runtime(job, source, *dir / "prefix");
+  bool built = build_runtime(job, source, *dir / "prefix", generator_args);
   if (const auto failed = built ? write_text(*dir / "key.txt", key.text) : std::nullopt) {
     report_write_error(*dir / "key.txt", *failed);
     built = false;
@@ -197,13 +223,18 @@ std::optional<RuntimeLayout> runtime_from_source(const BuildRequest& request, co
   if (const auto dir = current_dir(entry); dir && runtime_ready(*dir, key, toolchain)) {
     sweep_stale(entry);
     if (request.verbose) std::cerr << mosac_message("mosac_runtime_cached", {utf8_from_path(key.root(*dir))}) << '\n';
-    return layout_at(key.root(*dir), toolchain);
+    return layout_at(key.root(*dir), toolchain, true);
+  }
+  const auto generator = runtime_cmake_generator(toolchain.cxx, host_os(), runtime_search_path(toolchain));
+  if (!generator) {
+    std::cerr << mosac_message("mosac_runtime_source_needs_generator", {utf8_from_path(toolchain.cxx)}) << '\n';
+    return std::nullopt;
   }
   if (request.verbose) std::cerr << mosac_message("mosac_runtime_building", {utf8_from_path(entry)}) << '\n';
-  const auto placed = make_runtime(request, toolchain, *source, entry, key);
+  const auto placed = make_runtime(request, toolchain, *source, entry, key, *generator);
   if (!placed) return std::nullopt;
   // current の指す物から作る。プログラムの鍵は実行時ライブラリのパスを含み、そのディレクトリは動かないので当たり続ける。
-  const auto layout = layout_at(key.root(*placed), toolchain);
+  const auto layout = layout_at(key.root(*placed), toolchain, true);
   if (!layout) std::cerr << mosac_message("mosac_runtime_missing", {utf8_from_path(key.root(*placed))}) << '\n';
   return layout;
 }
@@ -215,17 +246,17 @@ std::string host_os_arch() { return std::string{os_name(host_os())} + "-" + std:
 std::string runtime_abi(const Toolchain& toolchain) { return host_os_arch() + "-" + compiler_family(toolchain); }
 
 std::filesystem::path unit_archive(const Toolchain& toolchain, const RuntimeLayout& layout, std::string_view name) {
-  const std::string file = is_msvc(toolchain.cxx) ? "mosa_pl_" + std::string{name} + ".lib"
-                                                  : "libmosa_pl_" + std::string{name} + ".a";
+  const bool msvc_lib = layout.library.empty() ? uses_msvc_cli(toolchain.cxx) : layout.library.extension() == ".lib";
+  const std::string file = msvc_lib ? "mosa_pl_" + std::string{name} + ".lib" : "libmosa_pl_" + std::string{name} + ".a";
   return layout.units_dir / path_from_utf8(file);
 }
 
 std::optional<RuntimeLayout> runtime_layout(const BuildRequest& request, const Toolchain& toolchain) {
   if (request.runtime_source) return runtime_from_source(request, toolchain);
-  if (const auto layout = layout_at(toolchain.runtime_dir, toolchain)) return layout;
+  if (const auto layout = layout_at(toolchain.runtime_dir, toolchain, false)) return layout;
   const std::filesystem::path installed = toolchain.runtime_dir.parent_path() / "lib" / "mosa";
   const std::filesystem::path root = installed / runtime_abi(toolchain);
-  if (const auto layout = layout_at(root, toolchain)) return layout;
+  if (const auto layout = layout_at(root, toolchain, true)) return layout;
   // lib/mosa/ はあるのにこの鍵のディレクトリが無いなら、コンパイラの族が合っていない。
   if (is_dir(installed)) {
     std::cerr << mosac_message("mosac_runtime_abi_missing", {utf8_from_path(root)}) << '\n';

@@ -268,16 +268,18 @@ std::string cmake_head(const std::string& name, const std::string& sources, std:
 }
 
 std::string cmake_tail(const std::string& name) {
-  std::string out = "# 本体と同じ旗。生成コードの日本語の注釈のため MSVC には /utf-8 を渡す。/EHsc は mosac build が\n";
+  std::string out = "# 本体と同じ旗。生成コードの日本語の注釈のため MSVC と clang-cl には /utf-8 を渡す。/EHsc は mosac build が\n";
   out += "# CMAKE_CXX_FLAGS を空にしても残るよう、ここに置く（直接の道の旗と同じ）。\n";
-  out += "target_compile_options(" + name + " PRIVATE\n";
-  out += "  $<$<CXX_COMPILER_ID:MSVC>:/EHsc;/W4;/utf-8;/permissive-;/Zc:__cplusplus>\n";
-  out += "  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>)\n";
+  out += "if(CMAKE_CXX_COMPILER_ID STREQUAL \"MSVC\" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL \"MSVC\")\n";
+  out += "  target_compile_options(" + name + " PRIVATE /EHsc /W4 /utf-8 /permissive- /Zc:__cplusplus)\nelse()\n";
+  out += "  target_compile_options(" + name + " PRIVATE -Wall -Wextra -Wpedantic)\nendif()\n";
   out += "# 警告を誤りにするのは頼まれたときだけ。新しいコンパイラの警告で利用者のビルドを止めない。\n";
   out += "option(MOSA_WARNINGS_AS_ERRORS \"Treat warnings as errors\" OFF)\n";
   out += "if(\"$ENV{MOSA_WERROR}\" STREQUAL \"1\")\n  set(MOSA_WARNINGS_AS_ERRORS ON)\nendif()\n";
   out += "if(MOSA_WARNINGS_AS_ERRORS)\n";
-  return out + "  target_compile_options(" + name + " PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/WX,-Werror>)\nendif()\n";
+  out += "  if(CMAKE_CXX_COMPILER_ID STREQUAL \"MSVC\" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL \"MSVC\")\n";
+  out += "    target_compile_options(" + name + " PRIVATE /WX)\n  else()\n";
+  return out + "    target_compile_options(" + name + " PRIVATE -Werror)\n  endif()\nendif()\n";
 }
 
 }  // namespace

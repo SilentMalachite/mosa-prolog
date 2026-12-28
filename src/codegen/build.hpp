@@ -9,6 +9,7 @@
 
 #include "codegen.hpp"
 
+#include "mosa/heap.hpp"
 #include "mosa/toolchain.hpp"
 
 #include "../core/fnv.hpp"
@@ -35,6 +36,7 @@ struct BuildRequest {
   bool clean = false;                            // 作る前に .mosac-cache を消す
   bool interactive = false;                      // --interactive。読み込んだあと mosa と同じ REPL を起こす実行ファイルにする
   bool runtime_source = false;                   // --runtime-source。同梱の源から libmosa を作って使う（ABI が合わないとき）
+  std::size_t heap_limit = kDefaultHeapMax;      // 翻訳用 Machine のヒープ上限（語）
 };
 
 // code が 0 なら exe（.mosac-cache/<hash>/ の中）が使える。ほかは mosac の終了コードで、診断は出し終えている。
@@ -64,6 +66,16 @@ struct RuntimeLayout {
 // 翻訳済みのライブラリ name の静的ライブラリ pl/libmosa_pl_<name>.a（MSVC は mosa_pl_<name>.lib）。
 [[nodiscard]] std::filesystem::path unit_archive(const Toolchain& toolchain, const RuntimeLayout& layout,
                                                  std::string_view name);
+// 直接ビルドと CMake 構成の旗（単体テストで clang-cl などの CLI 切替を確かめるため公開する）。
+[[nodiscard]] std::vector<std::string> direct_compile_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
+                                                           const std::filesystem::path& source,
+                                                           const std::filesystem::path& object, bool debug);
+[[nodiscard]] std::vector<std::string> direct_link_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
+                                                        std::span<const std::filesystem::path> objects,
+                                                        std::span<const std::string> libraries,
+                                                        const std::filesystem::path& exe, bool debug);
+[[nodiscard]] std::vector<std::string> cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime,
+                                                     bool debug);
 
 // `cmake version 3.31.2` の版が 3.25 以上か。
 [[nodiscard]] bool cmake_new_enough(std::string_view line);

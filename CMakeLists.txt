@@ -24,10 +24,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(mosa_warnings INTERFACE)
-target_compile_options(mosa_warnings INTERFACE
-  $<$<CXX_COMPILER_ID:MSVC>:/W4;/WX;/utf-8;/permissive-;/Zc:__cplusplus>
-  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>
-)
+# clang-cl は CMAKE_CXX_COMPILER_ID が Clang で FRONTEND_VARIANT が MSVC。build_runtime が CMAKE_CXX_FLAGS を空にするため /EHsc もここに置く。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  target_compile_options(mosa_warnings INTERFACE /EHsc /W4 /WX /utf-8 /permissive- /Zc:__cplusplus)
+else()
+  target_compile_options(mosa_warnings INTERFACE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 add_library(mosa_lib STATIC src/version.cpp)
 target_include_directories(mosa_lib PUBLIC include)

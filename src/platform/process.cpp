@@ -142,7 +142,9 @@ HANDLE inheritable(const std::filesystem::path& path, DWORD access) {
   inherit.nLength = static_cast<DWORD>(sizeof(inherit));
   inherit.bInheritHandle = TRUE;
   if (access == GENERIC_READ) {
-    return CreateFileW(path.c_str(), access, FILE_SHARE_READ, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // NUL デバイスを継承可能で開くには FILE_SHARE_WRITE も併用する（BUG-10D）。
+    return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, nullptr);
   }
   // CREATE_ALWAYS には FILE_FLAG_OPEN_REPARSE_POINT を併用できない。切り詰める前に同じ取っ手で検査する。
   const HANDLE log = CreateFileW(path.c_str(), access, FILE_SHARE_READ, &inherit, OPEN_ALWAYS,
@@ -177,12 +179,12 @@ bool attach(STARTUPINFOW& info, Handles& handles, const std::filesystem::path& l
     handles.output = inheritable(log, GENERIC_WRITE);
     if (handles.output == INVALID_HANDLE_VALUE) return false;
   }
-  if (!input.empty()) {
-    handles.input = inheritable(input, GENERIC_READ);
-    if (handles.input == INVALID_HANDLE_VALUE) return false;
-  }
+  // 親の標準入力が非継承属性だと無効ハンドルが子へ渡るため、input が空なら継承可能な NUL を開く（BUG-10D）。
+  const std::filesystem::path input_path = input.empty() ? std::filesystem::path{L"NUL"} : input;
+  handles.input = inheritable(input_path, GENERIC_READ);
+  if (handles.input == INVALID_HANDLE_VALUE) return false;
   info.dwFlags = STARTF_USESTDHANDLES;
-  info.hStdInput = input.empty() ? GetStdHandle(STD_INPUT_HANDLE) : handles.input;
+  info.hStdInput = handles.input;
   info.hStdOutput = log.empty() ? GetStdHandle(STD_OUTPUT_HANDLE) : handles.output;
   info.hStdError = log.empty() ? GetStdHandle(STD_ERROR_HANDLE) : handles.output;
   return true;
