@@ -4,12 +4,16 @@
 
 #include "../machine/internal.hpp"
 #include "mosa/console.hpp"
+#include "mosa/path_text.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace mosa {
 namespace {
@@ -61,6 +65,23 @@ std::size_t trim_flushed_prefix(Stream& stream) {
   return drop;
 }
 
+bool reclaimable_prefix(const Stream& stream) noexcept {
+  return !stream.closed && stream.kind == Stream::Kind::File && stream.mode != Stream::Mode::Read &&
+         stream.sink.has_value() && !stream.overwrite && stream.on_disk > 0 && stream.on_disk >= stream.bom_bytes;
+}
+
+// 読み戻した先頭 [0, restored_prefix) を noexcept で反映し、base_* と on_disk を先頭基準へ戻す。
+void apply_restored_prefix(Stream& stream, std::string& full, std::size_t restored_prefix) noexcept {
+  stream.bytes.swap(full);
+  stream.cursor += restored_prefix;
+  stream.on_disk += restored_prefix;
+  stream.disk_base = 0;
+  stream.base_char_no = 0;
+  stream.base_line = 1;
+  stream.base_line_pos = 1;
+  stream.bom_bytes = stream.bom ? std::size_t{3} : std::size_t{0};
+}
+
 }  // namespace
 
 // 今のヒープ（バイト換算）と開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
@@ -84,23 +105,89 @@ std::size_t stream_byte_budget(const Impl& machine) {
 // 予算逼迫時のみ、通常ファイル出力ストリーム（sink 保有・非 overwrite）の保存済み先頭領域を RAM から回収する。
 // 通常時は保持されるため file_flush_test の m5_tail_gone や h22 テストの復元契約と両立する。
 // machine.streams への追加・削除は行わないため、呼び出し側の Stream& 参照は無効化されない。
-std::size_t reclaim_flushed_streams(Impl& machine) {
+std::size_t reclaim_flushed_streams(Impl& machine, const Stream* skip_stream, const FileIdentity* skip_file) {
   std::size_t reclaimed = 0;
   for (Stream& stream : machine.streams) {
-    const bool ok = !stream.closed && stream.kind == Stream::Kind::File && stream.mode != Stream::Mode::Read &&
-                    stream.sink.has_value() && !stream.overwrite && stream.on_disk > 0 &&
-                    stream.cursor >= stream.on_disk && stream.on_disk >= stream.bom_bytes;
-    if (ok) reclaimed += trim_flushed_prefix(stream);
+    if (&stream == skip_stream) continue;
+    if (skip_file != nullptr && stream.file_id && *stream.file_id == *skip_file) continue;
+    if (reclaimable_prefix(stream) && stream.cursor >= stream.on_disk) reclaimed += trim_flushed_prefix(stream);
   }
   return reclaimed;
 }
 
 // 出力・open_string・BOM 確保の直前に呼ぶ。note_edit より前に置くことで ResourceLimit 時に状態が汚れない。
-void ensure_stream_budget(Impl& machine, std::size_t needed) {
+void ensure_stream_budget(Impl& machine, std::size_t needed, const Stream* skip_stream, const FileIdentity* skip_file) {
+  if (needed == 0) return;
+  if (stream_byte_budget(machine) >= needed) return;
+  if (reclaim_flushed_streams(machine, skip_stream, skip_file) > 0 && stream_byte_budget(machine) >= needed) return;
+  throw ResourceLimit("heap_limit");
+}
+
+// append 出力で cursor < on_disk のとき、予算に収まる見込みがある場合だけ末尾復帰と自己回収を行う（BUG-11 レビュー M3a）。
+void ensure_append_budget(Impl& machine, Stream& stream, std::size_t needed) {
   if (needed == 0) return;
   if (stream_byte_budget(machine) >= needed) return;
   if (reclaim_flushed_streams(machine) > 0 && stream_byte_budget(machine) >= needed) return;
-  throw ResourceLimit("heap_limit");
+  const std::size_t avail = stream_byte_budget(machine);
+  const std::size_t self_drop =
+      reclaimable_prefix(stream) ? std::min(stream.on_disk, stream.bytes.size()) : std::size_t{0};
+  if (self_drop == 0 || (needed > avail && needed - avail > self_drop)) throw ResourceLimit("heap_limit");
+  seek_stream_end(stream);
+  (void)trim_flushed_prefix(stream);
+  if (stream_byte_budget(machine) < needed) throw ResourceLimit("heap_limit");
+}
+
+// 回収済み先頭 [0, disk_base) を予算内で同一実体から読み戻す（BUG-11 レビュー H1）。
+bool restore_flushed_prefix(Impl& machine, Stream& stream) {
+  if (stream.disk_base == 0) return true;
+  if (!stream.sink) return false;
+  const std::size_t drop = stream.disk_base;
+  ensure_stream_budget(machine, drop, &stream, nullptr);
+  std::string full;
+  full.reserve(drop + stream.bytes.size());
+  full.resize(drop);
+  if (!stream.sink->read_prefix(path_from_utf8(stream.path), std::span<char>{full.data(), drop})) return false;
+  full.append(stream.bytes);
+  apply_restored_prefix(stream, full, drop);
+  return true;
+}
+
+// 同一実体を開いていて回収済み先頭を持つ同僚ストリームを、切詰・保存前に一時バッファへ復元する（BUG-11 レビュー H2）。
+bool stage_reclaimed_writers(Impl& machine, std::size_t exclude_index, const FileIdentity& target,
+                             bool skip_pure_append_peers, std::vector<StagedWriter>& staged,
+                             std::size_t& staged_bytes) {
+  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
+    if (index == exclude_index) continue;
+    const Stream& stream = machine.streams[index];
+    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
+    if (stream.disk_base == 0 || !stream.file_id || *stream.file_id != target) continue;
+    if (skip_pure_append_peers && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
+    if (!stream.sink) return false;
+    const std::size_t need = stream.disk_base;
+    const std::size_t total = heap_byte_budget(machine.heap.limit());
+    std::size_t base = stream_bytes_used(machine);
+    const bool fits_now = base <= total && staged_bytes <= total - base && need <= total - base - staged_bytes;
+    if (!fits_now) {
+      if (reclaim_flushed_streams(machine, &stream, &target) > 0) base = stream_bytes_used(machine);
+      if (base > total || staged_bytes > total - base || need > total - base - staged_bytes) {
+        throw ResourceLimit("heap_limit");
+      }
+    }
+    std::string full;
+    full.reserve(need + stream.bytes.size());
+    full.resize(need);
+    if (!stream.sink->read_prefix(path_from_utf8(stream.path), std::span<char>{full.data(), need})) return false;
+    full.append(stream.bytes);
+    staged.push_back(StagedWriter{index, std::move(full), need});
+    staged_bytes += need;
+  }
+  return true;
+}
+
+void commit_staged_writers(Impl& machine, std::vector<StagedWriter>& staged) noexcept {
+  for (StagedWriter& item : staged) {
+    apply_restored_prefix(machine.streams[item.index], item.full, item.restored_prefix);
+  }
 }
 
 PullStatus pull_stream(Impl& machine, Stream& stream) {

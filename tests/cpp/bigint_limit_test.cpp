@@ -193,6 +193,10 @@ void check_huge_divide() {
            "X is 1 / (1 << 1076), X == 0.0.",
            "X is 1 / (1 << 1077), X == 0.0.",
            "catch(_ is (1 << 1026) / 1, error(E, _), true), E == evaluation_error(float_overflow).",
+           "X is (-(1 << 100)) / (1 << 98), X == -4.0.",
+           "X is (1 << 100) / (-(1 << 98)), X == -4.0.",
+           "X is (-(1 << 100)) / (-(1 << 98)), X == 4.0.",
+           "X is (-((1 << 100) + 1)) / (1 << 100), X == -1.0.",
        }) {
     const auto started = std::chrono::steady_clock::now();
     const Outcome outcome = run(*machine, goal);

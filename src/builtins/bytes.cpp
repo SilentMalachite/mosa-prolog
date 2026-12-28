@@ -186,8 +186,16 @@ void place_byte(Impl& machine, Stream& stream, unsigned char byte) {
     advance_byte(stream);
     return;
   }
+  if (stream.mode == Stream::Mode::Append) {
+    ensure_append_budget(machine, stream, 1);
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    if (stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    note_edit(stream);
+    stream.bytes.push_back(static_cast<char>(byte));
+    advance_byte(stream);
+    return;
+  }
   if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
   if (stream.cursor == stream.bytes.size()) {
     ensure_stream_budget(machine, 1);
     note_edit(stream);

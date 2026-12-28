@@ -142,6 +142,7 @@ target_sources(mosa_lib PRIVATE
   src/platform/address_range.cpp
   src/platform/toolchain.cpp
   src/platform/file_identity.cpp
+  src/platform/file_identity_win.cpp
   src/machine/bench.cpp
   src/machine/bench_report.cpp
   src/machine/answer_text.cpp

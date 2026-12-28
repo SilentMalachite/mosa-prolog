@@ -21,9 +21,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace mosa {
 namespace streams {
@@ -80,12 +82,14 @@ bool write_bytes(const std::filesystem::path& path, std::string_view bytes, std:
 
 // ファイルが on_disk より短ければ、外で切られたか消されたので全体を書く。disk_base > 0 なら解放済み先頭を残して差分を書く。
 bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base, std::size_t on_disk) {
+  if (on_disk > bytes.size()) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - on_disk) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - bytes.size()) return false;
   const std::size_t file_offset = disk_base + on_disk;
   const std::size_t total_size = disk_base + bytes.size();
   std::error_code code;
   const auto size = std::filesystem::file_size(path, code);
-  if (disk_base == 0 && (code || size < on_disk)) return write_bytes(path, bytes, std::ios::trunc);
-  if (code) return false;
+  if (code || size < file_offset) return disk_base == 0 && write_bytes(path, bytes, std::ios::trunc);
   std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
   if (!output) return false;
   output.seekp(static_cast<std::streamoff>(file_offset));
@@ -102,13 +106,15 @@ bool save_file(Stream& stream, bool& recreated) {
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
     if (stream.sink) {
-      if (!stream.sink->append_bytes(path, stream.bytes, stream.on_disk, recreated)) return false;
+      if (!stream.sink->append_bytes(path, stream.bytes, stream.disk_base, stream.on_disk, recreated)) return false;
       if (recreated) stream.file_id = stream.sink->identity();
       return true;
     }
     // 非通常ファイル等のフォールバック。
+    if (stream.on_disk > stream.bytes.size()) return false;
     std::error_code code;
     const bool missing = !std::filesystem::exists(path, code) && !code;
+    if (missing && stream.disk_base > 0) return false;
     const auto rest = std::string_view{stream.bytes}.substr(missing ? 0 : stream.on_disk);
     return write_bytes(path, rest, std::ios::app);
   }
@@ -180,6 +186,13 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
   if (stream.kind != Stream::Kind::File || !stream.unsaved) return true;
   // save_file 後に stream.overwrite を下ろす前に、今回の保存が純粋な末尾追記であったかを記録する。
   const bool pure_append = stream.mode == Stream::Mode::Append && !stream.overwrite;
+  // 同じ実体を開いていて回収済み先頭を持つ同僚を、上書き保存の前に読み戻す（BUG-11 レビュー H2）。
+  // 純粋追記でも Mode::Write の同僚は settle_same_file で精算されるため skip_pure_append_peers = true で走査する。
+  std::vector<StagedWriter> staged;
+  std::size_t staged_bytes = 0;
+  if (stream.file_id && !stage_reclaimed_writers(machine, index, *stream.file_id, pure_append, staged, staged_bytes)) {
+    return false;
+  }
   const std::optional<FileIdentity> old_id = stream.file_id;
   bool recreated = false;
   if (!save_file(stream, recreated)) return false;
@@ -189,6 +202,7 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
   stream.on_disk = stream.bytes.size();
   stream.overwrite = false;
   stream.unsaved = false;
+  commit_staged_writers(machine, staged);
   settle_same_file(machine, index, drop, pure_append);
   return true;
 }
@@ -290,7 +304,11 @@ void flush_open_files(Impl& machine) {
     if (stream.closed || stream.kind != Stream::Kind::File || !stream.unsaved) continue;
     // 書き出せなくても終わり方は変えない。close と違い、誤りを返す相手がいない。保存できたら、同じファイルの後の流れ
     // には全体を書き直させる。前は先に保存した流れの上に、flush 済みの流れが続きだけを足した（レビュー R-M08）。
-    streams::save_output(machine, index, false);
+    // 同僚復元の予算超過で他の流れのフラッシュや終了処理（~Machine）を止めない（BUG-11 レビュー H2）。
+    try {
+      streams::save_output(machine, index, false);
+    } catch (const ResourceLimit&) {
+    }
   }
 }
 

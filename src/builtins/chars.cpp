@@ -23,11 +23,11 @@
 //   流れの誤りは nl/1 と同じ。加えて instantiation_error, type_error(evaluable, F/A),
 //   type_error(integer_expression, N)（値が整数でない。N は評価する前の式）と評価の誤り、
 //   resource_error(cyclic_term)（循環する式、iso-notes 7.3.3）
-//   N が Big（フェーズ10、設計の 8）なら、負は何も書かず、正は int64 の大きな数と同じく書き終わらない。
+//   N が Big（フェーズ10、設計の 8）なら、負は何も書かず、正はどの予算にも収まらないため即座に ResourceLimit("heap_limit") で止める（BUG-11A）。
 // コードの Big は範囲の外の int64 と同じく representation_error(in_character_code) か
 // representation_error(character_code)、'$stream'(N) の N が Big なら existence_error(stream)（stream_number）。
 // テスト: tests/pl/chars.pl, tests/pl/japanese.pl, tests/pl/utilities.pl, tests/pl/bigint.pl, tests/cpp/stream_test.cpp,
-//   tests/cpp/stream_read_test.cpp, tests/cpp/stream_open_safety_test.cpp
+//   tests/cpp/stream_read_test.cpp, tests/cpp/stream_open_safety_test.cpp, tests/cpp/stream_budget_test.cpp
 
 #include "../machine/internal.hpp"
 
@@ -312,8 +312,15 @@ void emit_os(std::size_t index, std::string_view chunk) {
 
 void place_bytes(Impl& machine, Stream& stream, std::string_view chunk) {
   if (!keeps_written(stream)) return;
+  if (stream.mode == Stream::Mode::Append) {
+    ensure_append_budget(machine, stream, chunk.size());
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    if (stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    note_edit(stream);
+    stream.bytes.append(chunk);
+    return;
+  }
   if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
   if (stream.cursor == stream.bytes.size()) {
     ensure_stream_budget(machine, chunk.size());
     note_edit(stream);
@@ -415,23 +422,33 @@ void emit_tab_spaces(Impl& machine, std::size_t index, Stream& stream, std::int6
     }
     return;
   }
-  if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
-  std::int64_t left = total;
-  while (left > 0 && stream.cursor < stream.bytes.size()) {
-    place_bytes(machine, stream, " ");
-    advance(stream, U' ', 1);
-    --left;
+  if (static_cast<std::uint64_t>(total) > std::numeric_limits<std::size_t>::max()) throw ResourceLimit("heap_limit");
+  const auto count = static_cast<std::size_t>(total);
+  if (stream.mode == Stream::Mode::Append) {
+    ensure_append_budget(machine, stream, count);
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    if (stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    note_edit(stream);
+    stream.bytes.append(count, ' ');
+  } else {
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    // バッファを書き換える前に count 文字分の置換長を測り、純増分を原子的に検査する（BUG-11 レビュー M3b）。
+    std::size_t src = stream.cursor;
+    for (std::size_t step = 0; step < count && src < stream.bytes.size(); ++step) {
+      const Got got = classify(stream.bytes, src);
+      const std::size_t room = stream.bytes.size() - src;
+      const std::size_t old = got.step == Step::Char && got.width <= room ? got.width : 1;
+      src += old > room ? room : old;
+    }
+    const std::size_t replaced = src - stream.cursor;
+    const std::size_t growth = count > replaced ? count - replaced : 0;
+    ensure_stream_budget(machine, growth);
+    note_edit(stream);
+    stream.bytes.replace(stream.cursor, replaced, count, ' ');
   }
-  if (left <= 0) return;
-  if (static_cast<std::uint64_t>(left) > std::numeric_limits<std::size_t>::max()) throw ResourceLimit("heap_limit");
-  const auto remaining = static_cast<std::size_t>(left);
-  ensure_stream_budget(machine, remaining);
-  note_edit(stream);
-  stream.bytes.append(remaining, ' ');
-  stream.cursor += remaining;
-  stream.char_no += remaining;
-  stream.line_pos += remaining;
+  stream.cursor += count;
+  stream.char_no += count;
+  stream.line_pos += count;
   stream.past_end = false;
 }
 

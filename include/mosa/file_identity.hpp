@@ -87,13 +87,16 @@ class WriteTargetHandle {
   void finish_append_open() noexcept;
   // 通常ファイルだけを 0 バイトへ切り詰める。非通常ファイル（FIFO 等）は切り詰めずに成功を返す。
   [[nodiscard]] bool truncate_to_zero();
+  // 予算逼迫で回収した先頭領域 [0, buffer.size()) を同一実体から読み戻す（BUG-11 レビュー H1/H2）。
+  [[nodiscard]] bool read_prefix(const std::filesystem::path& path, std::span<char> buffer) const;
   // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。
   [[nodiscard]] bool write_all(const std::filesystem::path& path, std::string_view bytes);
   [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
                                 std::size_t on_disk);
   // append モードの末尾追記を同一実体へ行う。実体が削除済みかつパス非存在（m5_tail_gone）のときだけ再作成する。
-  [[nodiscard]] bool append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk,
-                                  bool& recreated);
+  // disk_base > 0 のときは回収済み先頭が失われるため再作成せず false を返す（BUG-11 レビュー M1）。
+  [[nodiscard]] bool append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
+                                  std::size_t on_disk, bool& recreated);
   // 他ストリームが削除後再作成した新実体へ、同僚 append ストリームを付け替える（P2-05）。
   [[nodiscard]] bool rebind_matching(const std::filesystem::path& path, const FileIdentity& expected);
   // このハンドルが新規作成したファイルを、open 失敗時に削除して空ファイルを残さない（P2-06）。

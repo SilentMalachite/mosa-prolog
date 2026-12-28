@@ -391,13 +391,8 @@ void advance_spot(const Stream& stream, Triple& spot) {
 bool locate(Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor, bool& io_error) {
   io_error = false;
   if (want.beyond) return false;
-  Triple spot;
-  spot.cursor = stream.bom_bytes;
-  spot.char_no = stream.base_char_no;
-  spot.line = stream.base_line;
-  spot.line_pos = stream.base_line_pos;
   // 2 進の流れは行を数えないので、行と行の位置は 1 のまま。ほかの行の位置は、読まずに領域の外にする（レビュー M-33）。
-  if (stream.data == Stream::Data::Binary && (want.line != spot.line || want.line_pos != spot.line_pos)) return false;
+  if (stream.data == Stream::Data::Binary && (want.line != 1 || want.line_pos != 1)) return false;
   // 文字の数は前の行の字（改行を含めて 1 行に 1 字以上）と今の行の字の和なので、C >= (L - 1) + (P - 1) で、1 行目なら
   // C = P - 1。着けないと分かる位置は読み足さずに断る（レビュー R-L11）。前は 1 行目の (3000000,1,1) で 300 万字目
   // まで読み足した。行と行の位置は 1 以上で、どれも int64 に収まるので足しても溢れない。2 進の流れは行を数えない。
@@ -405,6 +400,18 @@ bool locate(Impl& machine, Stream& stream, const Triple& want, std::size_t& curs
   if (text && (want.line == 1 ? want.char_no + 1 != want.line_pos : want.char_no + 2 < want.line + want.line_pos)) {
     return false;
   }
+  // 回収済み先頭より前へ戻す要求は、同一実体から先頭を予算内で読み戻してから走査する（BUG-11 レビュー H1）。
+  if (stream.disk_base > 0 && want.char_no < stream.base_char_no) {
+    if (!restore_flushed_prefix(machine, stream)) {
+      io_error = true;
+      return false;
+    }
+  }
+  Triple spot;
+  spot.cursor = stream.bom_bytes;
+  spot.char_no = stream.base_char_no;
+  spot.line = stream.base_line;
+  spot.line_pos = stream.base_line_pos;
   while (true) {
     if (spot.char_no == want.char_no && spot.line == want.line && spot.line_pos == want.line_pos) {
       cursor = spot.cursor;

@@ -307,7 +307,8 @@ struct StagedReader {
 
 // 既存ストリームの bytes へ直接書き込まず一時バッファへ完成形を先読みする。失敗で例外が飛んでも
 // 既存ストリームの bytes・capacity・読み取り口が一切変質せず、I/O 障害は false で切り詰めを中止する（P1-06・P2-02）。
-bool stage_reader(Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
+bool stage_reader(Impl& machine, const Stream& stream, const FileIdentity& target, std::size_t& staged_bytes,
+                  StagedReader& out) {
   out.full = stream.bytes;
   out.new_pulled = stream.pulled;
   while (true) {
@@ -317,7 +318,7 @@ bool stage_reader(Impl& machine, const Stream& stream, std::size_t& staged_bytes
     std::size_t used = base + std::min(room, staged_bytes);
     const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, out.full.size()), 8 * 1024 * 1024);
     if (used > total || total - used < want) {
-      if (reclaim_flushed_streams(machine) > 0) {
+      if (reclaim_flushed_streams(machine, nullptr, &target) > 0) {
         base = stream_bytes_used(machine);
         room = std::numeric_limits<std::size_t>::max() - base;
         used = base + std::min(room, staged_bytes);
@@ -344,7 +345,7 @@ bool stage_open_readers(Impl& machine, const FileIdentity& target, std::vector<S
     if (!same_open_reader(stream, target)) continue;
     StagedReader item;
     item.index = index;
-    if (!stage_reader(machine, stream, staged_bytes, item)) return false;
+    if (!stage_reader(machine, stream, target, staged_bytes, item)) return false;
     staged.push_back(std::move(item));
   }
   return true;
@@ -384,13 +385,29 @@ struct CreatedFileGuard {
   void disarm() noexcept { target = nullptr; }
 };
 
-// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・0B 切り詰めを完結させる（P1-03〜P1-12・P2-06）。
-// BOM とベクタ枠をファイルオープン前に確保し、切り詰め後はメモリ確保を一切行わずに登録を完了する。
+// write モードの BOM 確保と設定をファイルオープン・先読み後に 1 回だけ行う（BUG-11 レビュー M2）。
+// 3 バイトの UTF-8 BOM は SSO 範囲に収まるため、切り詰め後のコミットでメモリ確保しない（P1-05）。
+void apply_write_bom(Impl& machine, const OpenChoice& choice, const FileIdentity* target_id,
+                     std::size_t staged_bytes, Stream& made) {
+  if (choice.data != Stream::Data::Text) return;
+  made.has_bom_prop = true;
+  if (!choice.bom.value_or(false)) return;
+  const std::size_t need = staged_bytes > std::numeric_limits<std::size_t>::max() - 3
+                               ? std::numeric_limits<std::size_t>::max()
+                               : staged_bytes + 3;
+  ensure_stream_budget(machine, need, nullptr, target_id);
+  made.bom = true;
+  made.bom_bytes = 3;
+  made.bytes = "\xEF\xBB\xBF";
+  made.cursor = 3;
+  made.unsaved = true;
+}
+
+// 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・回収済み同僚復元・0B 切り詰めを完結させる（P1-03〜P1-12・P2-06）。
+// BOM とベクタ枠を切り詰め前に確保し、切り詰め後はメモリ確保を一切行わずに登録を完了する。
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
                        const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
   static_assert(std::is_nothrow_move_constructible_v<Stream>);
-  const bool want_bom = choice.data == Stream::Data::Text && choice.bom.value_or(false);
-  (void)prepare_bom(machine, choice, made);
   ensure_one_more(machine.streams);
   ensure_one_more(machine.trail.slots);
   WriteTargetHandle::Opened opened = WriteTargetHandle::open(path);
@@ -405,32 +422,32 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   }
   WriteTargetHandle& target = *opened.handle;
   CreatedFileGuard created_guard{&target, &path};
-  std::vector<StagedReader> staged;
+  std::vector<StagedReader> staged_readers;
+  std::vector<StagedWriter> staged_writers;
   std::size_t staged_bytes = 0;
-  if (target.identity() && !stage_open_readers(machine, *target.identity(), staged, staged_bytes)) {
+  const FileIdentity* target_id = target.identity() ? &(*target.identity()) : nullptr;
+  if (target_id != nullptr &&
+      (!stage_open_readers(machine, *target_id, staged_readers, staged_bytes) ||
+       !stage_reclaimed_writers(machine, machine.streams.size(), *target_id, false, staged_writers, staged_bytes))) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
   }
-  if (want_bom) {
-    const std::size_t need = staged_bytes > std::numeric_limits<std::size_t>::max() - 3
-                                 ? std::numeric_limits<std::size_t>::max()
-                                 : staged_bytes + 3;
-    ensure_stream_budget(machine, need);
-  }
+  apply_write_bom(machine, choice, target_id, staged_bytes, made);
   if (!target.truncate_to_zero()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
   }
   created_guard.disarm();
   made.file_id = target.identity();
-  if (target.identity()) {
-    mark_truncated_writers(machine, *target.identity());
+  if (target_id != nullptr) {
+    commit_staged_writers(machine, staged_writers);
+    mark_truncated_writers(machine, *target_id);
     made.sink.emplace(std::move(target));
   } else {
     target.close();
   }
-  commit_staged_readers(machine, staged);
+  commit_staged_readers(machine, staged_readers);
   return false;
 }
 
@@ -494,27 +511,16 @@ bool pull_bom_bytes(Impl& machine, Stream& made) {
   return true;
 }
 
-// ファイルのテキストストリームを開いた直後に BOM を処理する。Binary と Append は読み書きせず、
-// Text + Read は既定 true で先頭 3 バイトをスキップし、Text + Write は既定 false で true 指定時のみ BOM を積む。
+// ファイルのテキストストリーム（Read / Append）の BOM を処理する。Write は apply_write_bom が担当する。
 bool prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
   if (choice.data != Stream::Data::Text) return true;
   made.has_bom_prop = true;
-  if (choice.mode == Stream::Mode::Read) {
-    if (!choice.bom.value_or(true)) return true;
-    if (!pull_bom_bytes(machine, made)) return false;
-    if (!made.bytes.starts_with("\xEF\xBB\xBF")) return true;
-    made.bom = true;
-    made.bom_bytes = 3;
-    made.cursor = 3;
-    return true;
-  }
-  if (choice.mode != Stream::Mode::Write || !choice.bom.value_or(false)) return true;
-  ensure_stream_budget(machine, 3);
+  if (choice.mode != Stream::Mode::Read || !choice.bom.value_or(true)) return true;
+  if (!pull_bom_bytes(machine, made)) return false;
+  if (!made.bytes.starts_with("\xEF\xBB\xBF")) return true;
   made.bom = true;
   made.bom_bytes = 3;
-  made.bytes = "\xEF\xBB\xBF";
   made.cursor = 3;
-  made.unsaved = true;
   return true;
 }
 

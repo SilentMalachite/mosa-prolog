@@ -380,7 +380,7 @@ target_compile_definitions(stream_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_D
 target_link_libraries(stream_test PRIVATE mosa_lib)
 add_test(NAME stream_test COMMAND $<TARGET_FILE:stream_test>)
 add_executable(stream_budget_test tests/cpp/stream_budget_test.cpp)
-target_include_directories(stream_budget_test PRIVATE tests/cpp)
+target_include_directories(stream_budget_test PRIVATE tests/cpp src)
 target_compile_definitions(stream_budget_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(stream_budget_test PRIVATE mosa_lib)
 add_test(NAME stream_budget COMMAND $<TARGET_FILE:stream_budget_test>)

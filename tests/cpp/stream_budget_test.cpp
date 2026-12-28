@@ -2,6 +2,7 @@
 // 読むたびに全体から数え、止まった塊は抜けず、終わりを見た後で足された分も peek の後なら読める。
 // stream_test.cpp が 800 行に近づいたので分けた。
 #include "harness.hpp"
+#include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/writer.hpp"
 
@@ -359,6 +360,234 @@ void check_tab_big_standard() {
   mosa_test::check(took.count() < 1.0, "tab(user_output, 1 << 100) stops within 1 s");
 }
 
+// High 1: 回収済み write（通常 / BOM 付き）に対する set_stream_position の読戻しと、予算超過時の ResourceLimit・不正位置 domain_error。
+void check_reclaim_reposition_readback(const std::filesystem::path& target, const std::filesystem::path& bom_target,
+                                       const std::filesystem::path& peer_path, const std::filesystem::path& oom_target) {
+  std::error_code ec;
+  std::filesystem::remove(target, ec);
+  std::filesystem::remove(bom_target, ec);
+  std::filesystem::remove(peer_path, ec);
+  std::filesystem::remove(oom_target, ec);
+  {
+    auto machine = mosa::Machine::create(16384);  // 128 KiB
+    const std::string block(40960, 'a');
+    const auto prep = machine->query("open(" + path_atom(target) + ", write, _, [alias(rp_w), reposition(true)]), "
+                                     "write(rp_w, '" + block + "'), flush_output(rp_w), "
+                                     "open(" + path_atom(peer_path) + ", write, P), tab(P, 100000), close(P).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "h1: reclaim triggered for text write");
+    mosa_test::check(mosa::engine_impl(*machine).streams[3].disk_base == 40960, "h1: disk_base advanced to 40960");
+    const auto moved = machine->query("set_stream_position(rp_w, stream_position(0, 1, 1)), write(rp_w, 'Z'), close(rp_w).");
+    mosa_test::check(moved.kind == mosa::StopKind::Success, "h1: reposition readback succeeds");
+    std::string expect = block;
+    expect[0] = 'Z';
+    mosa_test::check(slurp_file(target) == expect, "h1: overwrite after readback preserves full file");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);
+    const std::string block(40960, 'b');
+    const auto prep = machine->query("open(" + path_atom(bom_target) +
+                                     ", write, _, [alias(rp_b), reposition(true), bom(true)]), "
+                                     "write(rp_b, '" + block + "'), flush_output(rp_b), "
+                                     "open(" + path_atom(peer_path) + ", write, P), tab(P, 100000), close(P).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "h1 bom: reclaim triggered");
+    mosa_test::check(mosa::engine_impl(*machine).streams[3].disk_base == 40963, "h1 bom: disk_base includes BOM");
+    const auto moved = machine->query("set_stream_position(rp_b, stream_position(0, 1, 1)), write(rp_b, 'Q'), close(rp_b).");
+    mosa_test::check(moved.kind == mosa::StopKind::Success, "h1 bom: reposition readback succeeds");
+    std::string expect = std::string{"\xEF\xBB\xBF"} + block;
+    expect[3] = 'Q';
+    mosa_test::check(slurp_file(bom_target) == expect, "h1 bom: BOM kept after readback and overwrite");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);  // 128 KiB
+    const auto prep = machine->query("open(" + path_atom(oom_target) + ", write, _, [alias(rp_o), reposition(true)]), "
+                                     "tab(rp_o, 100000), flush_output(rp_o), tab(rp_o, 60000).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "h1 oom: prepare 100KB flushed + 60KB tail");
+    mosa_test::check(mosa::engine_impl(*machine).streams[3].disk_base > 0, "h1 oom: prefix reclaimed");
+    mosa_test::check(hits_limit(*machine, "set_stream_position(rp_o, stream_position(0, 1, 1))."),
+                     "h1 oom: readback past budget throws ResourceLimit");
+    const auto bad = machine->query(
+        "catch(set_stream_position(rp_o, stream_position(0, 1, 2)), error(E, _), true), "
+        "E == domain_error(stream_position, stream_position(0, 1, 2)).");
+    mosa_test::check(bad.kind == mosa::StopKind::Success, "h1 oom: invalid triple still raises domain_error");
+    mosa_test::check(machine->query("close(rp_o).").kind == mosa::StopKind::Success, "h1 oom: close succeeds");
+  }
+}
+
+// High 2（ケース 1 & 2）: 回収済み W1 がある同一ファイルを W2 が open(write) で切り詰めるとき、
+// 予算内なら W1 の回収済み先頭を復元して位置・全量を保ち、予算超過なら ResourceLimit で元ファイルを保護する。
+void check_reclaim_peer_truncate(const std::filesystem::path& fit_path, const std::filesystem::path& oom_path,
+                                 const std::filesystem::path& peer_path) {
+  std::error_code ec;
+  std::filesystem::remove(fit_path, ec);
+  std::filesystem::remove(oom_path, ec);
+  std::filesystem::remove(peer_path, ec);
+  {
+    auto machine = mosa::Machine::create(16384);
+    const std::string block(40960, 'a');
+    const auto prep = machine->query("open(" + path_atom(fit_path) + ", write, _, [alias(p_w1)]), "
+                                     "write(p_w1, '" + block + "'), flush_output(p_w1), "
+                                     "open(" + path_atom(peer_path) + ", write, P), tab(P, 100000), close(P).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base == 40960,
+                     "h2 open fit: W1 reclaimed");
+    const auto run = machine->query("open(" + path_atom(fit_path) + ", write, W2), write(W2, x), close(W2), "
+                                    "stream_property(p_w1, position(stream_position(40960, 1, 40961))), "
+                                    "write(p_w1, e), close(p_w1).");
+    mosa_test::check(run.kind == mosa::StopKind::Success, "h2 open fit: truncate restores W1 and preserves position");
+    mosa_test::check(slurp_file(fit_path) == block + "e", "h2 open fit: full prefix + tail kept");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(oom_path) + ", write, _, [alias(p_o1)]), "
+                                     "tab(p_o1, 100000), flush_output(p_o1), tab(p_o1, 60000).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base > 0,
+                     "h2 open oom: W1 reclaimed");
+    mosa_test::check(hits_limit(*machine, "open(" + path_atom(oom_path) + ", write, W2), write(W2, x), close(W2)."),
+                     "h2 open oom: open(write) throws ResourceLimit instead of losing prefix");
+    mosa_test::check(slurp_file(oom_path).size() == 100000, "h2 open oom: file not truncated on limit");
+    mosa_test::check(machine->query("close(p_o1).").kind == mosa::StopKind::Success, "h2 open oom: W1 closes cleanly");
+    mosa_test::check(slurp_file(oom_path) == std::string(160000, ' '), "h2 open oom: full 160KB preserved");
+  }
+}
+
+// High 2（ケース 3 & 4）: 既に開いている W2 の save_output / settle_same_file でも W1 の回収済み先頭を保護する。
+void check_reclaim_peer_save(const std::filesystem::path& fit_path, const std::filesystem::path& oom_path,
+                             const std::filesystem::path& peer_path) {
+  std::error_code ec;
+  std::filesystem::remove(fit_path, ec);
+  std::filesystem::remove(oom_path, ec);
+  std::filesystem::remove(peer_path, ec);
+  {
+    auto machine = mosa::Machine::create(16384);
+    const std::string block(40960, 'c');
+    const auto prep = machine->query("open(" + path_atom(fit_path) + ", write, _, [alias(s_w1)]), "
+                                     "open(" + path_atom(fit_path) + ", write, _, [alias(s_w2)]), "
+                                     "write(s_w1, '" + block + "'), flush_output(s_w1), "
+                                     "open(" + path_atom(peer_path) + ", write, P), tab(P, 100000), close(P).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base == 40960,
+                     "h2 save fit: W1 reclaimed");
+    const auto run = machine->query("write(s_w2, 'BBBB'), close(s_w2), write(s_w1, e), close(s_w1).");
+    mosa_test::check(run.kind == mosa::StopKind::Success, "h2 save fit: W2 save restores W1");
+    mosa_test::check(slurp_file(fit_path) == block + "e", "h2 save fit: full prefix + tail kept");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(oom_path) + ", write, _, [alias(s_o1)]), "
+                                     "open(" + path_atom(oom_path) + ", write, _, [alias(s_o2)]), "
+                                     "tab(s_o1, 100000), flush_output(s_o1), tab(s_o1, 60000).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base > 0,
+                     "h2 save oom: W1 reclaimed");
+    mosa_test::check(hits_limit(*machine, "write(s_o2, 'BBBB'), close(s_o2)."),
+                     "h2 save oom: W2 save throws ResourceLimit");
+    mosa_test::check(slurp_file(oom_path).size() == 100000, "h2 save oom: file not overwritten by W2");
+    mosa_test::check(machine->query("close(s_o1).").kind == mosa::StopKind::Success, "h2 save oom: W1 closes cleanly");
+    mosa_test::check(slurp_file(oom_path) == std::string(160000, ' '), "h2 save oom: full 160KB preserved");
+  }
+}
+
+// Medium 1: disk_base > 0 の状態で外部切詰（Write）または外部削除（Append）が起きたら、
+// NUL ホールや先頭欠落ファイルを作らず system_error で失敗する。
+void check_reclaim_external_truncate_and_unlink(const std::filesystem::path& write_path,
+                                                const std::filesystem::path& append_path) {
+  std::error_code ec;
+  std::filesystem::remove(write_path, ec);
+  std::filesystem::remove(append_path, ec);
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(write_path) + ", write, _, [alias(ex_w)]), "
+                                     "tab(ex_w, 100000), flush_output(ex_w), tab(ex_w, 60000).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base > 0,
+                     "m1 write: prefix reclaimed");
+    write_bytes(write_path, "0123456789");
+    const auto failed = machine->query("catch(flush_output(ex_w), error(E, _), true), E == system_error.");
+    mosa_test::check(failed.kind == mosa::StopKind::Success, "m1 write: external truncate raises system_error");
+    mosa_test::check(slurp_file(write_path) == "0123456789", "m1 write: no NUL hole written");
+    mosa_test::check(machine->query("close(ex_w, [force(true)]).").kind == mosa::StopKind::Success,
+                     "m1 write: force close");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(append_path) + ", append, _, [alias(ex_a)]), "
+                                     "tab(ex_a, 100000), flush_output(ex_a), tab(ex_a, 60000).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[3].disk_base > 0,
+                     "m1 append: prefix reclaimed");
+    std::filesystem::remove(append_path, ec);
+    const auto failed = machine->query("catch(flush_output(ex_a), error(E, _), true), E == system_error.");
+    mosa_test::check(failed.kind == mosa::StopKind::Success, "m1 append: external unlink raises system_error");
+    mosa_test::check(!std::filesystem::exists(append_path, ec), "m1 append: partial file is not recreated");
+    mosa_test::check(machine->query("close(ex_a, [force(true)]).").kind == mosa::StopKind::Success,
+                     "m1 append: force close");
+  }
+}
+
+// Medium 2: 予算残 < 3 B かつ別ファイルにフラッシュ済みストリームがある状態で開けないパス（ディレクトリ）へ
+// open(Dir, write, _, [bom(true)]) を呼んでも、ResourceLimit や回収副作用を起こさず permission_error を返す。
+void check_bom_open_error_order(const std::filesystem::path& flushed_path, const std::filesystem::path& fill_path,
+                                const std::filesystem::path& dir_path) {
+  std::error_code ec;
+  std::filesystem::remove(flushed_path, ec);
+  std::filesystem::remove(fill_path, ec);
+  std::filesystem::create_directories(dir_path, ec);
+  auto machine = mosa::Machine::create(16384);
+  const auto setup = machine->query("open(" + path_atom(flushed_path) + ", write, _, [alias(bm_ok)]), "
+                                    "write(bm_ok, 'f'), flush_output(bm_ok), "
+                                    "open(" + path_atom(fill_path) + ", write, _, [alias(bm_fill)]).");
+  mosa_test::check(setup.kind == mosa::StopKind::Success, "m2: setup streams");
+  // bm_fill のバイト数だけで予算残を < 3 B に詰める（未保存のまま置くので close 時に全量書き出せる）。
+  auto& impl = mosa::engine_impl(*machine);
+  auto& bm_ok = impl.streams[3];
+  const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
+  const std::size_t target_fill = total > 3 ? total - 3 : 0;  // bm_ok の 1 B + 残り 2 B
+  impl.streams[4].bytes.assign(target_fill, ' ');
+  impl.streams[4].cursor = target_fill;
+  impl.streams[4].char_no = target_fill;
+  impl.streams[4].line_pos = target_fill + 1;
+  impl.streams[4].unsaved = true;
+  mosa_test::check(bm_ok.disk_base == 0 && bm_ok.on_disk == 1, "m2: bm_ok starts flushed and unreclaimed");
+  mosa_test::check(mosa::stream_byte_budget(impl) < 3, "m2: remaining budget < 3 B");
+  const auto opened = machine->query("catch(open(" + path_atom(dir_path) +
+                                     ", write, _, [bom(true)]), error(E, _), true), "
+                                     "nonvar(E), E = permission_error(open, source_sink, _).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "m2: unopenable bom(true) raises permission_error");
+  mosa_test::check(bm_ok.disk_base == 0 && bm_ok.on_disk == 1,
+                   "m2: failed bom(true) open does not trigger reclaim side effect");
+  mosa_test::check(machine->query("close(bm_fill), close(bm_ok).").kind == mosa::StopKind::Success, "m2: cleanup");
+}
+
+// Medium 3: Append の位置移動後および Write の先頭上書き時に ResourceLimit が起きても、
+// position・bytes・unsaved を部分的に汚さない。
+void check_output_limit_atomic_state(const std::filesystem::path& append_path, const std::filesystem::path& write_path) {
+  std::error_code ec;
+  std::filesystem::remove(append_path, ec);
+  std::filesystem::remove(write_path, ec);
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(append_path) + ", append, _, [alias(at_a)]), "
+                                     "write(at_a, 'abcdef'), flush_output(at_a), "
+                                     "set_stream_position(at_a, stream_position(0, 1, 1)).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "m3a: prepare append at 0");
+    mosa_test::check(hits_limit(*machine, "tab(at_a, 200000)."), "m3a: tab hits limit");
+    const auto& st = mosa::engine_impl(*machine).streams[3];
+    mosa_test::check(st.cursor == 0 && st.char_no == 0 && st.line == 1 && st.line_pos == 1 && !st.unsaved,
+                     "m3a: append position and unsaved stay clean after limit");
+  }
+  {
+    auto machine = mosa::Machine::create(16384);
+    const auto prep = machine->query("open(" + path_atom(write_path) + ", write, _, [alias(at_w)]), "
+                                     "write(at_w, 'abcdef'), flush_output(at_w), "
+                                     "set_stream_position(at_w, stream_position(0, 1, 1)).");
+    mosa_test::check(prep.kind == mosa::StopKind::Success, "m3b: prepare write at 0");
+    mosa_test::check(hits_limit(*machine, "tab(at_w, 200000)."), "m3b: tab hits limit");
+    const auto& st1 = mosa::engine_impl(*machine).streams[3];
+    mosa_test::check(st1.bytes == "abcdef" && st1.cursor == 0 && !st1.unsaved,
+                     "m3b: write tab leaves bytes, cursor, and unsaved intact");
+    const std::string big_atom(140000, 'Z');
+    mosa_test::check(hits_limit(*machine, "write(at_w, '" + big_atom + "')."), "m3b: write big atom hits limit");
+    const auto& st2 = mosa::engine_impl(*machine).streams[3];
+    mosa_test::check(st2.bytes == "abcdef" && st2.cursor == 0 && !st2.unsaved,
+                     "m3b: write atom leaves bytes, cursor, and unsaved intact");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -375,5 +604,12 @@ int main() {
   check_flushed_stream_reclaim(dir / "rec-write.txt", dir / "rec-append.txt", dir / "rec-append-init.txt",
                                dir / "rec-bin.bin", dir / "rec-in.txt");
   check_tab_big_standard();
+  check_reclaim_reposition_readback(dir / "h1-reposition.txt", dir / "h1-reposition-bom.txt", dir / "h1-peer.txt",
+                                    dir / "h1-oom.txt");
+  check_reclaim_peer_truncate(dir / "h2-fit.txt", dir / "h2-oom.txt", dir / "h2-peer.txt");
+  check_reclaim_peer_save(dir / "h2-fit.txt", dir / "h2-oom.txt", dir / "h2-peer.txt");
+  check_reclaim_external_truncate_and_unlink(dir / "m1-write.txt", dir / "m1-append.txt");
+  check_bom_open_error_order(dir / "m2-flushed.txt", dir / "m2-fill.txt", dir / "m2-dir");
+  check_output_limit_atomic_state(dir / "m3-append.txt", dir / "m3-write.txt");
   return mosa_test::failures();
 }

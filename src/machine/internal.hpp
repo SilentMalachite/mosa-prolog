@@ -487,11 +487,24 @@ void sweep_clauses(Predicate& predicate, const std::vector<bool>& held, ScanReco
 [[nodiscard]] std::size_t clause_from(const Predicate& predicate, std::size_t id);
 [[nodiscard]] std::size_t live_count(const Predicate& predicate);
 void reset_at_end(Stream& stream);
-// 流れのバイト予算管理と読み足し（定義は stream_budget.cpp、BUG-11A）。
+// 流れのバイト予算管理・回収・復元と読み足し（定義は stream_budget.cpp、BUG-11A）。
+struct StagedWriter {
+  std::size_t index = 0;
+  std::string full;
+  std::size_t restored_prefix = 0;
+};
 [[nodiscard]] std::size_t stream_bytes_used(const Impl& machine);
 [[nodiscard]] std::size_t stream_byte_budget(const Impl& machine);
-std::size_t reclaim_flushed_streams(Impl& machine);
-void ensure_stream_budget(Impl& machine, std::size_t needed);
+std::size_t reclaim_flushed_streams(Impl& machine, const Stream* skip_stream = nullptr,
+                                    const FileIdentity* skip_file = nullptr);
+void ensure_stream_budget(Impl& machine, std::size_t needed, const Stream* skip_stream = nullptr,
+                          const FileIdentity* skip_file = nullptr);
+void ensure_append_budget(Impl& machine, Stream& stream, std::size_t needed);
+[[nodiscard]] bool restore_flushed_prefix(Impl& machine, Stream& stream);
+[[nodiscard]] bool stage_reclaimed_writers(Impl& machine, std::size_t exclude_index, const FileIdentity& target,
+                                           bool skip_pure_append_peers, std::vector<StagedWriter>& staged,
+                                           std::size_t& staged_bytes);
+void commit_staged_writers(Impl& machine, std::vector<StagedWriter>& staged) noexcept;
 // 流れの bytes へ続きを読み足す（予算は呼ぶたびに全体から数え、足りなければフラッシュ済み先頭を回収する）。
 enum class PullStatus { More, Eof, Error };
 PullStatus pull_stream(Impl& machine, Stream& stream);

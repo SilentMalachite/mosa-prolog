@@ -33,18 +33,16 @@ double quotient_magnitude(const Impl& machine, const BigInt& a, const BigInt& b)
   const std::int64_t shift = 55 - diff;
   check_room(machine, shift >= 0 ? a.bit_length() + static_cast<std::uint64_t>(shift)
                                  : b.bit_length() + static_cast<std::uint64_t>(-shift));
-  BigInt a_abs;
-  BigInt b_abs;
-  const BigInt& abs_a = a.negative() ? (a_abs = -a) : a;
-  const BigInt& abs_b = b.negative() ? (b_abs = -b) : b;
-  const BigQuotient q = shift >= 0 ? divide_truncate(shift_left(abs_a, static_cast<std::uint64_t>(shift)), abs_b)
-                                   : divide_truncate(abs_a, shift_left(abs_b, static_cast<std::uint64_t>(-shift)));
+  // shift_left と divide_truncate は絶対値で演算して符号だけ付けるため、負の被演算子全体を写さない（BUG-11 レビュー Low）。
+  const BigQuotient q = shift >= 0 ? divide_truncate(shift_left(a, static_cast<std::uint64_t>(shift)), b)
+                                   : divide_truncate(a, shift_left(b, static_cast<std::uint64_t>(-shift)));
   // 両方が 0 でなければ、ずらした後の |a| / |b| は 2^54 以上 2^56 未満なので、商はいつも int64 に入る（0 の被演算子は
   // big_divide が先に除く。0 が来れば上のずらしと割り算が先に壊れる）。この確かめが捕まえるのは 2^56 の上限が
   // 破れたときだけで、そのときは 2^1024 以上と同じ無限大を返して、呼ぶ側の float_overflow の道に乗せる。
   const std::optional<std::int64_t> scaled = q.quotient.to_int64();
   if (!scaled) return std::numeric_limits<double>::infinity();
-  const auto bits = static_cast<std::uint64_t>(*scaled);
+  const std::uint64_t bits =
+      *scaled < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(*scaled) : static_cast<std::uint64_t>(*scaled);
   const bool sticky = !q.remainder.is_zero();
   const int length = std::bit_width(bits);
   // 値は [2^exponent, 2^(exponent+1)) にある。

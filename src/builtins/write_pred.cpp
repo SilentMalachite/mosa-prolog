@@ -197,25 +197,6 @@ bool scalar_at(std::string_view text, std::size_t index, Scalar& out) {
   return true;
 }
 
-void place_one(Impl& machine, Stream& stream, std::string_view chunk) {
-  if (!keeps_written(stream)) return;
-  if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
-  if (stream.cursor == stream.bytes.size()) {
-    ensure_stream_budget(machine, chunk.size());
-    note_edit(stream);
-    stream.bytes.append(chunk);
-    return;
-  }
-  Scalar old;
-  const std::size_t width = scalar_at(stream.bytes, stream.cursor, old) ? old.width : 1;
-  const std::size_t room = stream.bytes.size() - stream.cursor;
-  const std::size_t replace_len = width > room ? room : width;
-  if (chunk.size() > replace_len) ensure_stream_budget(machine, chunk.size() - replace_len);
-  note_edit(stream);
-  stream.bytes.replace(stream.cursor, replace_len, chunk);
-}
-
 void advance_out(Stream& stream, char32_t code, std::size_t width) {
   stream.cursor += width;
   stream.char_no += 1;
@@ -226,6 +207,30 @@ void advance_out(Stream& stream, char32_t code, std::size_t width) {
     return;
   }
   stream.line_pos += 1;
+}
+
+// バッファを書き換えずに text が上書きする元バイト長を求める（BUG-11 レビュー M3b）。
+std::size_t replaced_span(std::string_view bytes, std::size_t cursor, std::string_view text) {
+  std::size_t src = cursor;
+  for (std::size_t at = 0; at < text.size() && src < bytes.size();) {
+    Scalar next;
+    if (!scalar_at(text, at, next)) break;
+    Scalar old;
+    const std::size_t width = scalar_at(bytes, src, old) ? old.width : 1;
+    const std::size_t room = bytes.size() - src;
+    src += width > room ? room : width;
+    at += next.width;
+  }
+  return src - cursor;
+}
+
+void advance_text(Stream& stream, std::string_view text) {
+  for (std::size_t at = 0; at < text.size();) {
+    Scalar scalar;
+    if (!scalar_at(text, at, scalar)) return;
+    advance_out(stream, scalar.code, scalar.width);
+    at += scalar.width;
+  }
 }
 
 bool well_formed(std::string_view text) {
@@ -243,32 +248,31 @@ void emit_text(Impl& machine, std::size_t index, std::string_view raw) {
   const std::string_view text = fixed.empty() ? raw : std::string_view{fixed};
   if (text.empty()) return;
   Stream& stream = machine.streams[index];
-  if (keeps_written(stream) && (stream.mode == Stream::Mode::Append || stream.cursor >= stream.bytes.size())) {
-    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-    if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
-    ensure_stream_budget(machine, text.size());
-    note_edit(stream);
-    stream.bytes.append(text);
-    for (std::size_t at = 0; at < text.size();) {
-      Scalar scalar;
-      if (!scalar_at(text, at, scalar)) return;
-      advance_out(stream, scalar.code, scalar.width);
-      at += scalar.width;
-    }
+  if (!keeps_written(stream)) {
+    advance_text(stream, text);
+    // 項は一回で出す。パイプが全バッファでも、標準ストリームはここで見える。
+    if (stream.kind != Stream::Kind::Standard || (index != 1 && index != 2)) return;
+    std::ostream& out = index == 2 ? std::cerr : std::cout;
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
     return;
   }
-  for (std::size_t at = 0; at < text.size();) {
-    Scalar scalar;
-    if (!scalar_at(text, at, scalar)) return;
-    if (keeps_written(stream)) place_one(machine, stream, text.substr(at, scalar.width));
-    advance_out(stream, scalar.code, scalar.width);
-    at += scalar.width;
+  if (stream.mode == Stream::Mode::Append) {
+    ensure_append_budget(machine, stream, text.size());
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    if (stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    note_edit(stream);
+    stream.bytes.append(text);
+    advance_text(stream, text);
+    return;
   }
-  // 項は一回で出す。パイプが全バッファでも、標準ストリームはここで見える。
-  if (stream.kind != Stream::Kind::Standard || (index != 1 && index != 2)) return;
-  std::ostream& out = index == 2 ? std::cerr : std::cout;
-  out.write(text.data(), static_cast<std::streamsize>(text.size()));
-  out.flush();
+  if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+  const std::size_t replaced = replaced_span(stream.bytes, stream.cursor, text);
+  const std::size_t growth = text.size() > replaced ? text.size() - replaced : 0;
+  ensure_stream_budget(machine, growth);
+  note_edit(stream);
+  stream.bytes.replace(stream.cursor, replaced, text);
+  advance_text(stream, text);
 }
 
 Spec spec_of(const Goal& goal, bool term_pred) {
