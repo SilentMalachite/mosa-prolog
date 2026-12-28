@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,6 +26,8 @@ class AtomTable {
   void swap(AtomTable& other) noexcept;
 
   [[nodiscard]] std::uint32_t intern(std::string_view text);
+  // 既存のアトムだけを引き、表を変更しない（未登録なら std::nullopt）。
+  [[nodiscard]] std::optional<std::uint32_t> find(std::string_view text) const;
   // Unicode スカラ値（U+0000..U+D7FF、U+E000..U+10FFFF）1 字の原子。それ以外は std::abort() で止まる。
   [[nodiscard]] std::uint32_t intern_char(char32_t code);
   [[nodiscard]] bool valid(std::uint32_t id) const;

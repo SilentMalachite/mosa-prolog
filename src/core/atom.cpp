@@ -84,6 +84,12 @@ void AtomTable::swap(AtomTable& other) noexcept {
   ids_.swap(other.ids_);
 }
 
+std::optional<std::uint32_t> AtomTable::find(std::string_view text) const {
+  const auto found = ids_.find(text);
+  if (found == ids_.end()) return std::nullopt;
+  return found->second;
+}
+
 std::uint32_t AtomTable::intern(std::string_view text) {
   const auto found = ids_.find(text);
   if (found != ids_.end()) return found->second;

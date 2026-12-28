@@ -40,6 +40,20 @@ constexpr std::array<ScalarCase, 10> kScalarCases{{
     {0x10FFFFU, "\xF4\x8F\xBF\xBF", false},
 }};
 
+// find は表を変更せず、登録済みのアトムだけ ID を返す。
+void check_find() {
+  mosa::AtomTable table;
+  mosa_test::check(!table.find("foo") && !table.find("") && !table.find("日本語"),
+                   "find returns nullopt on empty table");
+  const std::uint32_t first = table.intern("a");
+  mosa_test::check(first == 1, "find does not allocate atom IDs");
+  const std::uint32_t empty = table.intern("");
+  const std::uint32_t jp = table.intern("日本語");
+  mosa_test::check(table.find("a") == first && table.find("") == empty && table.find("日本語") == jp,
+                   "find returns matching IDs for interned atoms");
+  mosa_test::check(!table.find("missing") && !table.find("未登録"), "find returns nullopt for unknown atoms");
+}
+
 void check_scalar_boundaries() {
   mosa::AtomTable table;
   for (const ScalarCase& item : kScalarCases) {
@@ -191,6 +205,7 @@ void check_bad_scalar_aborts(const std::filesystem::path& dir) {
 int main(int argc, char** argv) {
   if (argc == 2) return run_probe(argv[1]);
   const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "atom_abort";
+  check_find();
   check_scalar_boundaries();
   check_abort_probe_contract(dir);
   check_bad_scalar_aborts(dir);

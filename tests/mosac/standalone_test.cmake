@@ -205,6 +205,21 @@ if(CASE STREQUAL "subdir" AND NOT err MATCHES "mosac: 原文だけを同梱す�
   fail("bar and sub/deep must be reported as bundled source only")
 endif()
 
+set(debug_exe "")
+if(CASE STREQUAL "goal_lib_clobber" OR CASE STREQUAL "goal_lib_root" OR CASE STREQUAL "goal_lib_multifile")
+  # BUG-03: Release ビルドのパス非埋め込み検査を保ったまま、IR フォールバックの False Green を防ぐため
+  # --debug 版を別ディレクトリに作ってネイティブ節トレースも検証する。
+  file(MAKE_DIRECTORY "${WORK}/run_debug")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${library_env} ${compiler_env}
+      "${MOSAC}" build --debug "${program}.pl" -o "${WORK}/run_debug/${program}"
+    WORKING_DIRECTORY "${WORK}/src"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 600 ENCODING UTF-8)
+  set(debug_exe "${WORK}/run_debug/${program}${EXE_SUFFIX}")
+  if(NOT code EQUAL 0 OR NOT EXISTS "${debug_exe}")
+    fail("debug build")
+  endif()
+endif()
+
 # 原文を消し、実行ファイルだけのディレクトリで動かす。隣に lib/ も .pl も library/ も無い。
 file(REMOVE_RECURSE "${WORK}/src")
 file(GLOB leftovers "${WORK}/run/*")
@@ -387,19 +402,59 @@ elseif(CASE STREQUAL "catalog_goal_lib")
     fail("a library loaded only by a clause body of a MOSA_LIB message catalog")
   endif()
 elseif(CASE STREQUAL "goal_lib_clobber")
-  # BUG-03: 未到達節が library(format) を名指しても、利用者のローカル lists モジュールは上書きされない。
+  # BUG-03: 未到達節が library(format) を名指しても、利用者のローカル lists モジュールが翻訳単位として動く。
   if(NOT code EQUAL 0 OR NOT out STREQUAL "user_ver-only_user\n" OR NOT err STREQUAL "")
     fail("a goal library must not clobber a user module with the same name")
   endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=MOSA_LIB "LANG=ja_JP.UTF-8" "${debug_exe}"
+    WORKING_DIRECTORY "${WORK}/run_debug"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 60 ENCODING UTF-8)
+  string(REPLACE "\r\n" "\n" out "${out}")
+  string(REPLACE "\r\n" "\n" err "${err}")
+  string(REGEX MATCHALL "[^\n]+" trace_lines "${err}")
+  list(LENGTH trace_lines trace_count)
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "user_ver-only_user\n" OR NOT trace_count EQUAL 3)
+    fail("debug trace count for goal_lib_clobber")
+  endif()
+  list(GET trace_lines 0 first_trace)
+  list(GET trace_lines 1 second_trace)
+  list(GET trace_lines 2 third_trace)
+  if(NOT first_trace MATCHES "^main :- " OR NOT second_trace STREQUAL "my_pred(user_ver)." OR
+     NOT third_trace STREQUAL "member(only_user, [only_user]).")
+    fail("user lists clauses must execute as translated native code")
+  endif()
 elseif(CASE STREQUAL "goal_lib_root")
-  # BUG-03: ルートファイル自身が module(lists, ...) を宣言しても、本体の翻訳が失われない。
+  # BUG-03: ルートファイル自身が module(lists, ...) を宣言しても、main/0 が翻訳単位 u0 として動く。
   if(NOT code EQUAL 0 OR NOT out STREQUAL "root_lists_ok\n" OR NOT err STREQUAL "")
     fail("a goal library must not clobber a root module named lists")
   endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=MOSA_LIB "LANG=ja_JP.UTF-8" "${debug_exe}"
+    WORKING_DIRECTORY "${WORK}/run_debug"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 60 ENCODING UTF-8)
+  string(REPLACE "\r\n" "\n" out "${out}")
+  string(REPLACE "\r\n" "\n" err "${err}")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "root_lists_ok\n" OR NOT err STREQUAL "main :- write(root_lists_ok),nl.\n")
+    fail("debug trace for goal_lib_root")
+  endif()
 elseif(CASE STREQUAL "goal_lib_multifile")
-  # BUG-03: ゴールライブラリが multifile 述語に節を足しても、翻訳時の指紋と起動時が食い違わない。
+  # BUG-03: 初回 findall では生成関数が走り、goal_mf ロード後の 2 回目はデタッチされて IR 実行になる。
   if(NOT code EQUAL 0 OR NOT out STREQUAL "[base]\n[base,from_lib]\n" OR NOT err STREQUAL "")
     fail("a goal library contributing multifile clauses must match interpreter output")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=MOSA_LIB "LANG=ja_JP.UTF-8" "${debug_exe}"
+    WORKING_DIRECTORY "${WORK}/run_debug"
+    OUTPUT_VARIABLE out ERROR_VARIABLE err RESULT_VARIABLE code TIMEOUT 60 ENCODING UTF-8)
+  string(REPLACE "\r\n" "\n" out "${out}")
+  string(REPLACE "\r\n" "\n" err "${err}")
+  string(REGEX MATCHALL "[^\n]+" trace_lines "${err}")
+  list(LENGTH trace_lines trace_count)
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "[base]\n[base,from_lib]\n" OR NOT trace_count EQUAL 2)
+    fail("debug trace count for goal_lib_multifile")
+  endif()
+  list(GET trace_lines 0 first_trace)
+  list(GET trace_lines 1 second_trace)
+  if(NOT first_trace MATCHES "^main :- " OR NOT second_trace STREQUAL "mf_hook(base).")
+    fail("mf_hook(base). must be traced exactly once before goal_mf detaches it")
   endif()
 elseif(CASE STREQUAL "cond_half_main" OR CASE STREQUAL "cond_half_lib")
   # 分岐の中の use_module が途中で失敗したモジュールのファイルは、その前に別のモジュール（cond_half_q と

@@ -245,7 +245,7 @@ std::string joined(const std::vector<std::string>& lines) {
 
 // 未定義の述語を呼ぶ節の警告。読めなかった項の定義は翻訳器に見えず、それを未定義と取り違えるので出さない。
 std::string call_warning_text(Impl& machine, const TranslationLog& log, std::string_view path,
-                              const ProjectOptions& options, std::span<const PredKey> goal_defined) {
+                              const ProjectOptions& options, const GoalDefined& goal_defined) {
   if (!options.check_calls || any_opaque(log)) return {};
   return joined(call_warnings(machine, log, display_names(log, path), goal_defined));
 }
@@ -338,6 +338,15 @@ std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view 
 
 namespace {
 
+// 例外や早期 return でも impl.translation を確実に解除する RAII ガード。
+struct TranslationScope {
+  Impl& impl;
+  TranslationScope(Impl& machine, TranslationLog& log) : impl(machine) { impl.translation = &log; }
+  ~TranslationScope() { impl.translation = nullptr; }
+  TranslationScope(const TranslationScope&) = delete;
+  TranslationScope& operator=(const TranslationScope&) = delete;
+};
+
 // 別の機械で読んだライブラリファイルを、まだ未登録のものだけ翻訳記録へ足す。
 // ファイルのモジュール名のアトムはこの機械の表に写す（H-28、BUG-03）。
 void merge_library_log(Impl& program, TranslationLog& log, const Impl& source, TranslationLog& extra) {
@@ -355,11 +364,16 @@ void merge_library_log(Impl& program, TranslationLog& log, const Impl& source, T
   }
 }
 
+// 分岐内ロードや、後続ファイルによる同名モジュールの乗っ取りがある場合は再読込が必要。
 bool already_loaded_library(const Impl& program, const TranslationLog& log, std::string_view name) {
   for (const auto& open : log.library_opens) {
     if (open.name != name) continue;
     const auto file = log_file(log, open.key);
-    if (!file || !log.files[*file].library) continue;
+    if (!file) continue;
+    const TranslationLog::File& entry = log.files[*file];
+    if (!entry.library || entry.in_branch || !entry.module) continue;
+    const Module* mod = find_module(program, *entry.module);
+    if (mod == nullptr || mod->file != open.key) continue;
     if (std::find(program.prepared.begin(), program.prepared.end(), open.key) != program.prepared.end()) {
       return true;
     }
@@ -375,58 +389,72 @@ std::vector<std::string> pending_goal_libraries(const Impl& program, const Trans
   return pending;
 }
 
-// 別 Machine で読んだゴールライブラリが定義・宣言・取り込みした述語を、プログラム側のアトムへ写して返す。
-// 呼び出し警告（call_warnings）だけが参照し、プログラムのモジュール表や指紋には混ぜない。
-std::vector<PredKey> collect_goal_defined(Impl& source, Impl& program) {
-  std::vector<PredKey> out;
-  const auto add = [&source, &program, &out](std::uint32_t module, std::uint32_t name, std::uint16_t arity) {
-    out.push_back(PredKey{program.atoms.intern(source.atoms.name(module)),
-                          program.atoms.intern(source.atoms.name(name)), arity});
-  };
-  std::vector<std::pair<std::uint32_t, std::uint16_t>> user_defs;
-  for (const Predicate& pred : source.predicates) {
-    if (pred.abolished) continue;
-    add(pred.module, pred.name, pred.arity);
-    if (pred.module == source.user_module) user_defs.emplace_back(pred.name, pred.arity);
-  }
-  for (const SharedPred& item : source.declared) {
-    add(item.module, item.name, item.arity);
-    if (item.module == source.user_module) user_defs.emplace_back(item.name, item.arity);
-  }
-  for (const Module& module : source.modules) {
-    for (const Import& imp : module.imports) {
-      if (is_builtin_procedure(source, imp.name, imp.arity) ||
-          find_pred(source, PredKey{imp.from, imp.name, imp.arity}) != nullptr) {
-        add(module.name, imp.alias, imp.arity);
-      }
-    }
-    if (module.default_import == source.user_module && module.name != source.user_module) {
-      for (const auto& [name, arity] : user_defs) add(module.name, name, arity);
-    }
-  }
+bool has_import(const Module& module, std::uint32_t name, std::uint16_t arity) {
+  return std::any_of(module.imports.begin(), module.imports.end(),
+                     [name, arity](const Import& item) { return item.alias == name && item.arity == arity; });
+}
+
+void sort_unique_keys(std::vector<PredKey>& keys) {
   const auto less = [](const PredKey& left, const PredKey& right) {
     return std::tie(left.module, left.name, left.arity) < std::tie(right.module, right.name, right.arity);
   };
   const auto same = [](const PredKey& left, const PredKey& right) {
     return std::tie(left.module, left.name, left.arity) == std::tie(right.module, right.name, right.arity);
   };
-  std::sort(out.begin(), out.end(), less);
-  out.erase(std::unique(out.begin(), out.end(), same), out.end());
-  return out;
+  std::sort(keys.begin(), keys.end(), less);
+  keys.erase(std::unique(keys.begin(), keys.end(), same), keys.end());
+}
+
+// 別 Machine で読んだゴールライブラリが定義・宣言・取り込みした述語を、プログラム側にあるアトムだけへ写して返す。
+// 呼び出し警告（call_warnings）だけが参照し、プログラムのモジュール表・アトム表・指紋は一切変更しない。
+GoalDefined collect_goal_defined(const Impl& source, const Impl& program) {
+  GoalDefined defined;
+  const auto add_to = [&source, &program](std::vector<PredKey>& dest, std::uint32_t module, std::uint32_t name,
+                                          std::uint16_t arity) {
+    const auto mapped_mod = program.atoms.find(source.atoms.name(module));
+    const auto mapped_name = program.atoms.find(source.atoms.name(name));
+    if (mapped_mod && mapped_name) dest.push_back(PredKey{*mapped_mod, *mapped_name, arity});
+  };
+  std::vector<std::pair<std::uint32_t, std::uint16_t>> user_defs;
+  for (const Predicate& pred : source.predicates) {
+    if (pred.abolished) continue;
+    add_to(defined.predicates, pred.module, pred.name, pred.arity);
+    if (pred.module == source.user_module) user_defs.emplace_back(pred.name, pred.arity);
+  }
+  for (const SharedPred& item : source.declared) {
+    add_to(defined.declared, item.module, item.name, item.arity);
+  }
+  for (const Module& module : source.modules) {
+    for (const Import& imp : module.imports) {
+      const Predicate* target = find_pred(source, PredKey{imp.from, imp.name, imp.arity});
+      if (is_builtin_procedure(source, imp.name, imp.arity) || (target != nullptr && !target->abolished)) {
+        add_to(defined.predicates, module.name, imp.alias, imp.arity);
+      }
+    }
+    if (module.default_import == source.user_module && module.name != source.user_module) {
+      for (const auto& [name, arity] : user_defs) {
+        if (!has_import(module, name, arity)) add_to(defined.predicates, module.name, name, arity);
+      }
+    }
+  }
+  sort_unique_keys(defined.predicates);
+  sort_unique_keys(defined.declared);
+  return defined;
 }
 
 // ゴールに字面で書いた library(N) を別の機械で読み、同梱ファイルと定義述語だけを集める（BUG-03）。
 // プログラムの機械で読むと同名の利用者モジュール・ルートモジュール・multifile 述語の指紋を上書きする。
-std::vector<PredKey> read_goal_libraries(Impl& program, TranslationLog& log) {
+GoalDefined read_goal_libraries(Impl& program, TranslationLog& log) {
   std::vector<std::string> pending = pending_goal_libraries(program, log);
   if (pending.empty()) return {};
   TranslationLog goal_log;  // 機械より先に作り、例外時にも機械が先に消えるようにする
   goal_log.goal_libraries = std::move(pending);
   auto machine = Machine::create();
   Impl& impl = engine_impl(*machine);
-  impl.translation = &goal_log;
-  load_goal_libraries(impl);
-  impl.translation = nullptr;
+  {
+    TranslationScope scope(impl, goal_log);
+    load_goal_libraries(impl);
+  }
   merge_library_log(program, log, impl, goal_log);
   return collect_goal_defined(impl, program);
 }
@@ -442,10 +470,12 @@ std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log) {
   TranslationLog catalog_log;  // 機械より先に作り、機械が先に消えるようにする（機械は記録を指している）
   auto machine = Machine::create();
   Impl& impl = engine_impl(*machine);
-  impl.translation = &catalog_log;
-  const bool loaded = load_catalogs(*machine);
-  if (loaded) load_goal_libraries(impl);
-  impl.translation = nullptr;
+  bool loaded = false;
+  {
+    TranslationScope scope(impl, catalog_log);
+    loaded = load_catalogs(*machine);
+    if (loaded) load_goal_libraries(impl);
+  }
   if (!loaded) return message_text(program, "mosac_catalog_missing", {std::string{machine->diagnostic()}});
   merge_library_log(program, log, impl, catalog_log);
   return std::nullopt;
@@ -454,12 +484,12 @@ std::optional<std::string> read_catalogs(Impl& program, TranslationLog& log) {
 }  // namespace
 
 Project translate_program(std::string_view path, const ProjectOptions& options) {
+  TranslationLog log;  // 機械より先に作り、例外時や早期 return 時にも機械が先に消えるようにする
+  GoalDefined goal_defined;
   auto machine = Machine::create();
   Impl& impl = engine_impl(*machine);
-  TranslationLog log;
-  std::vector<PredKey> goal_defined;
-  impl.translation = &log;
   try {
+    TranslationScope scope(impl, log);
     if (!machine->consult(path)) return fail_with(std::string{machine->diagnostic()});
     // 実行ファイルが起動時に読むのは、プログラム自身の読み込みが読んだ物だけ。下のゴールのライブラリは、実行時には
     // 呼ばれたときに読む。そのモジュールへの M:G を生成コードが結ぶと、mosa なら existence_error(module, M)
@@ -476,7 +506,6 @@ Project translate_program(std::string_view path, const ProjectOptions& options) 
     if (!is_heap_exhaustion()) throw;
     return fail_with(heap_limit_text(impl));
   }
-  impl.translation = nullptr;
   if (log.files.empty()) return fail_with(message_text(impl, "cannot_open_file", {path}));
   // export の不整合はプログラムの誤りなので止める。未定義の呼び出しは警告にして翻訳を続け、実行ファイルは mosa と
   // 同じく呼んだときに existence_error か unknown の旗のとおりに動く（レビュー L12、持ち主の決定 A）。

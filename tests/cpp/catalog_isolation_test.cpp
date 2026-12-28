@@ -240,6 +240,83 @@ void goal_library_warnings_preserved() {
         "goal warnings dyn/user: no warnings: " + dyn_proj.diagnostic + dyn_proj.warnings);
 }
 
+// BUG-03 レビュー修正: (a) プログラム側の import が user をシャドーイングする場合に警告が消えないこと、
+// (b) as 別名 import 先へのゴールライブラリ multifile 定義で誤警告が出ないこと、
+// (c) ゴールライブラリの user 空 multifile 宣言が他モジュールへ継承されないこと。
+void goal_library_shadowed_by_import() {
+  mosa::rt::bundle_library(
+      "goal_shadow_lib",
+      ":- module(goal_shadow_lib, [touch/0]).\nuser:shadowed_pred(from_user).\ntouch.\n");
+  const auto dir = base() / "goal_shadow";
+  write_file(dir / "other_mod.pl",
+             ":- module(other_mod, [missing_p/1]).\n:- if(false).\nmissing_p(1).\n:- endif.\n");
+  write_file(dir / "caller_shadow.pl",
+             ":- module(caller_shadow, [run/0]).\n"
+             ":- use_module(other_mod, [missing_p/1 as shadowed_pred]).\nrun :- shadowed_pred(_).\n");
+  write_file(dir / "app.pl",
+             ":- use_module(caller_shadow).\nnever :- use_module(library(goal_shadow_lib)).\nmain :- run.\n");
+  const Project project = translate(dir / "app.pl");
+  check(project.ok && has(project.warnings, "caller_shadow:shadowed_pred/1"),
+        "goal shadow: import blocks user fallback: " + project.diagnostic + project.warnings);
+}
+
+void goal_library_multifile_alias_import() {
+  mosa::rt::bundle_library("goal_mf_base", ":- module(goal_mf_base, [orig/1]).\n:- multifile(orig/1).\n");
+  mosa::rt::bundle_library(
+      "goal_mf_ext",
+      ":- module(goal_mf_ext, [touch/0]).\n:- use_module(library(goal_mf_base)).\n"
+      ":- multifile(goal_mf_base:orig/1).\ngoal_mf_base:orig(from_ext).\ntouch.\n");
+  const auto dir = base() / "goal_mf_alias";
+  write_file(dir / "caller_alias.pl",
+             ":- module(caller_alias, [run/0]).\n"
+             ":- use_module(library(goal_mf_base), [orig/1 as aliased_orig]).\nrun :- aliased_orig(_).\n");
+  write_file(dir / "app.pl",
+             ":- use_module(caller_alias).\nnever :- use_module(library(goal_mf_ext)).\nmain :- run.\n");
+  const Project project = translate(dir / "app.pl");
+  check(project.ok && project.warnings.empty(),
+        "goal multifile alias: no false warning: " + project.diagnostic + project.warnings);
+}
+
+void goal_library_empty_multifile_user() {
+  mosa::rt::bundle_library("goal_empty_mf",
+                           ":- module(goal_empty_mf, [touch/0]).\n:- multifile(user:empty_mf/1).\ntouch.\n");
+  const auto dir = base() / "goal_empty_mf";
+  write_file(dir / "caller_mf.pl", ":- module(caller_mf, [run/0]).\nrun :- empty_mf(_).\n");
+  write_file(dir / "app.pl",
+             ":- use_module(caller_mf).\nnever :- use_module(library(goal_empty_mf)).\n"
+             "main :- empty_mf(_), run.\n");
+  const Project project = translate(dir / "app.pl");
+  check(project.ok && has(project.warnings, "caller_mf:empty_mf/1") && !has(project.warnings, "app.pl:"),
+        "goal empty multifile: user only, not inherited: " + project.diagnostic + project.warnings);
+}
+
+void goal_library_resolution_matches_runtime() {
+  goal_library_shadowed_by_import();
+  goal_library_multifile_alias_import();
+  goal_library_empty_multifile_user();
+}
+
+// BUG-03 レビュー修正: 分岐内または無条件で library(format) を読んだ後に利用者モジュール format が乗っ取っても、
+// ゴールに use_module(library(format)) があれば再読込して format:append/3 に誤警告を出さないこと。
+void goal_library_reloaded_after_takeover() {
+  const auto dir = base() / "goal_takeover_reload";
+  write_file(dir / "my_format.pl", ":- module(format, [mine/1]).\nmine(1).\n");
+  write_file(dir / "app_branch.pl",
+             ":- dynamic(skip/0).\n:- initialization(assertz(skip)).\n"
+             ":- if(\\+ skip).\n:- use_module(library(format)).\n:- endif.\n"
+             ":- use_module(my_format).\n"
+             "main :- use_module(library(format)), format:append([a], [b], _), mine(_).\n");
+  const Project branch_proj = translate(dir / "app_branch.pl");
+  check(branch_proj.ok && branch_proj.warnings.empty(),
+        "goal takeover branch: no warning: " + branch_proj.diagnostic + branch_proj.warnings);
+  write_file(dir / "app_uncond.pl",
+             ":- use_module(library(format)).\n:- use_module(my_format).\n"
+             "main :- use_module(library(format)), format:append([a], [b], _), mine(_).\n");
+  const Project uncond_proj = translate(dir / "app_uncond.pl");
+  check(uncond_proj.ok && uncond_proj.warnings.empty(),
+        "goal takeover uncond: no warning: " + uncond_proj.diagnostic + uncond_proj.warnings);
+}
+
 }  // namespace
 
 int main() {
@@ -255,5 +332,7 @@ int main() {
   goal_library_preserves_user_export_check();
   goal_library_preserves_multifile_fingerprint();
   goal_library_warnings_preserved();
+  goal_library_resolution_matches_runtime();
+  goal_library_reloaded_after_takeover();
   return mosa_test::failures();
 }

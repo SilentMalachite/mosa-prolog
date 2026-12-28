@@ -42,13 +42,19 @@ struct ProjectPlan {
   std::vector<std::string> keys;
 };
 
+// 別 Machine で読んだゴールライブラリが定義・取り込みした実体述語と、宣言のみの述語（どちらも PredKey 昇順）。
+struct GoalDefined {
+  std::vector<PredKey> predicates;
+  std::vector<PredKey> declared;
+};
+
 [[nodiscard]] std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view key);
 // untaken_branch が untaken のファイルのモジュールだけを見る。偽の結果は翻訳を止め、真の結果は警告にする（ADR 0027）。
 [[nodiscard]] std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& log,
                                                        const DisplayNames& names, bool untaken);
 [[nodiscard]] std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,
                                                      const DisplayNames& names,
-                                                     std::span<const PredKey> goal_defined = {});
+                                                     const GoalDefined& goal_defined = {});
 
 // 定義は project.cpp。mosac emit --units（units.cpp、Task 11）が同じ選び方で単位と同梱ライブラリを決める。
 [[nodiscard]] std::vector<UnitPlan> plan_units(const Impl& machine, const TranslationLog& log);
