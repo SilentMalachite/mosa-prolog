@@ -1,11 +1,8 @@
 // module/2、export/1、use_module/1,2 の読み込み（SPEC 第5節、計画の Task 4 と 5）。読み込みの失敗は例外ではなく診断なので C++ で見る。
 #include "harness.hpp"
-#include "../../src/machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
-#include "mosa/writer.hpp"
 
-#include <array>
 #include <filesystem>
 #include <fstream>
 #include <string>

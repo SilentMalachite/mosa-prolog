@@ -359,6 +359,89 @@ void check_r10_admits_large_table_scale() {
                    "R10 M2: 1000 user ops + 1000 exported ops load and import cleanly via O(|G|+|L|) admits");
 }
 
+// BUG-08 R11 Medium 1: 既閉鎖の !cleared 履歴は右列の末尾閉鎖で昇格せず、結合法則も保つ。
+void check_r11_closed_history_reexport() {
+  const auto ma = temp_file("r11_ma.pl", ":- module(r11_ma, [op(450, xfx, r11_w), op(0, yf, r11_w)]).\n");
+  const auto mb = temp_file("r11_mb.pl", ":- module(r11_mb, [op(0, xfx, r11_w), op(450, xfx, r11_w)]).\n");
+  const auto mx = temp_file("r11_mx.pl", ":- module(r11_mx, []).\n:- reexport('" + ma + "').\n:- reexport('" + mb + "').\n");
+  const auto my = temp_file("r11_my.pl", ":- module(r11_my, [op(0, xfx, r11_w)]).\n");
+  const auto mz = temp_file("r11_mz.pl", ":- module(r11_mz, [op(450, xfx, r11_w)]).\n");
+  const auto mxy = temp_file("r11_mxy.pl", ":- module(r11_mxy, []).\n:- reexport('" + mx + "').\n:- reexport('" + my + "').\n");
+  const auto mxy_z = temp_file("r11_mxy_z.pl", ":- module(r11_mxy_z, []).\n:- reexport('" + mxy + "').\n:- reexport('" + mz + "').\n");
+  const auto myz = temp_file("r11_myz.pl", ":- module(r11_myz, []).\n:- reexport('" + my + "').\n:- reexport('" + mz + "').\n");
+  const auto mx_yz = temp_file("r11_mx_yz.pl", ":- module(r11_mx_yz, []).\n:- reexport('" + mx + "').\n:- reexport('" + myz + "').\n");
+  const auto check_reject = [](std::string_view tag, const std::string& path) {
+    auto m = mosa::Machine::create();
+    mosa_test::check(!m->load_program(":- module(r11_c_" + std::string{tag} + ", []).\n"
+                                      ":- op(200, yf, r11_w).\n:- use_module('" + path + "').\n")
+                          .ok &&
+                         mentions(*m, "permission_error(create,operator,r11_w)"),
+                     "R11 M1 closed history rejected for " + std::string{tag});
+  };
+  check_reject("mx", mx);
+  check_reject("mxy", mxy);
+  check_reject("mxy_z", mxy_z);
+  check_reject("mx_yz", mx_yz);
+}
+
+// BUG-08 R11 Medium 1: 右列の先頭に未消去正定義があって末尾閉鎖する場合も最左 culprit 順を保つ。
+void check_r11_end_closed_culprit_order() {
+  const auto ml = temp_file("r11_ml.pl", ":- module(r11_ml, [op(400, xfx, r11_k), op(300, xfx, r11_o)]).\n");
+  const auto mk1 = temp_file("r11_mk1.pl", ":- module(r11_mk1, [op(420, yfx, r11_k), op(0, xf, r11_k)]).\n");
+  const auto mk2 = temp_file("r11_mk2.pl", ":- module(r11_mk2, [op(0, yfx, r11_k), op(450, yfx, r11_k)]).\n");
+  const auto mk3 = temp_file("r11_mk3.pl", ":- module(r11_mk3, [op(0, yfx, r11_k)]).\n");
+  const auto mf = temp_file("r11_mf.pl",
+                            ":- module(r11_mf, []).\n:- reexport('" + ml + "').\n:- reexport('" + mk1 +
+                                "').\n:- reexport('" + mk2 + "').\n:- reexport('" + mk3 + "').\n");
+  const auto mk12 = temp_file("r11_mk12.pl", ":- module(r11_mk12, []).\n:- reexport('" + mk1 + "').\n:- reexport('" + mk2 + "').\n");
+  const auto mk123 = temp_file("r11_mk123.pl", ":- module(r11_mk123, []).\n:- reexport('" + mk12 + "').\n:- reexport('" + mk3 + "').\n");
+  const auto mg = temp_file("r11_mg.pl", ":- module(r11_mg, []).\n:- reexport('" + ml + "').\n:- reexport('" + mk123 + "').\n");
+  auto mf_m = mosa::Machine::create();
+  auto mg_m = mosa::Machine::create();
+  const std::string cli = ":- op(200, yf, r11_k).\n:- op(200, xf, r11_o).\n";
+  mosa_test::check(!mf_m->load_program(":- module(r11_cf, []).\n" + cli + ":- use_module('" + mf + "').\n").ok &&
+                       mentions(*mf_m, "permission_error(create,operator,r11_k)") &&
+                       !mg_m->load_program(":- module(r11_cg, []).\n" + cli + ":- use_module('" + mg + "').\n").ok &&
+                       mentions(*mg_m, "permission_error(create,operator,r11_k)"),
+                   "R11 M1 end-closed right batch preserves leftmost culprit r11_k");
+}
+
+// BUG-08 R11 Low 1: 多数の user 演算子とモジュールがある環境でも共存検査が O(|L_m|) で動作する。
+void check_r11_user_ops_many_modules_scale() {
+  std::string user_ops;
+  std::string mod_exports;
+  std::string batch_names;
+  for (int i = 0; i < 400; ++i) {
+    user_ops += ":- op(500, xfx, r11_u" + std::to_string(i) + ").\n";
+    if (i > 0) {
+      mod_exports += ", ";
+      batch_names += ", ";
+    }
+    mod_exports += "op(500, xfx, r11_e" + std::to_string(i) + ")";
+    batch_names += "r11_b" + std::to_string(i);
+  }
+  mod_exports += ", op(400, xfx, r11_mask)";
+  const auto exp_file = temp_file("r11_scale_exp.pl", ":- module(r11_scale_exp, [" + mod_exports + "]).\n");
+  auto m = mosa::Machine::create();
+  mosa_test::check(m->load_program(user_ops).ok, "R11 L1 load 400 user ops");
+  for (int i = 0; i < 80; ++i) {
+    const std::string tag = "r11_mod_" + std::to_string(i);
+    const auto f = temp_file(tag + ".pl", ":- module(" + tag + ", []).\n:- op(300, xf, " + tag + "_p).\n");
+    mosa_test::check(m->load_program(":- use_module('" + f + "', []).\n").ok, "R11 L1 load module " + tag);
+  }
+  const auto clash_f = temp_file("r11_clash_m.pl", ":- module(r11_clash_m, []).\n:- op(300, xf, r11_clash).\n");
+  const auto mask_f = temp_file("r11_mask_m.pl",
+                                ":- module(r11_mask_m, []).\n:- op(0, xfx, r11_mask).\n:- op(300, xf, r11_mask).\n");
+  mosa_test::check(m->load_program(":- use_module('" + clash_f + "', []).\n").ok &&
+                       m->load_program(":- use_module('" + mask_f + "', []).\n").ok &&
+                       m->load_program(":- use_module('" + exp_file + "').\n").ok &&
+                       m->load_program(":- op(500, xfx, [" + batch_names + "]).\n").ok &&
+                       !m->load_program(":- op(400, xfx, r11_clash).\n").ok &&
+                       succeeds(*m, "catch(op(400, xfx, r11_clash), error(permission_error(create, operator, r11_clash), _), true).") &&
+                       succeeds(*m, "user:current_op(400, xfx, r11_mask), r11_mask_m:current_op(300, xf, r11_mask)."),
+                   "R11 L1 O(|L_m|) check accepts masked coexistence and rejects unmasked clash");
+}
+
 }  // namespace
 
 int main() {
@@ -370,5 +453,8 @@ int main() {
   check_r10_grouped_reexport_single_name();
   check_r10_grouped_reexport_culprit();
   check_r10_admits_large_table_scale();
+  check_r11_closed_history_reexport();
+  check_r11_end_closed_culprit_order();
+  check_r11_user_ops_many_modules_scale();
   return mosa_test::failures();
 }

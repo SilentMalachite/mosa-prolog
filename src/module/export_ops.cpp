@@ -108,8 +108,8 @@ OldOpenState scan_old_open_state(std::span<const ExportOp> export_ops) {
 }
 
 // insert による再確保で std::string_view キーが無効になる前に cleared 昇格をすべて終える。
-// 右列で末尾閉鎖した場合は全正定義を昇格し、最初の未消去正定義より前に途中閉鎖した場合は
-// 左列内で後続の反対分類マスク増加が無い未閉鎖正定義だけを昇格する（Pass 2a/3/4 の合同条件と双対）。
+// 右列の最初の未消去正定義より前に左列の未閉鎖区間が閉じたときだけ open_old を昇格する
+// （既に閉鎖済みの履歴は変えず、右列で再オープンが残る場合は左列内で後続の反対分類マスク増加が無いものに限る）。
 void promote_cleared_on_merge(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch) {
   const OldOpenState old = scan_old_open_state(export_ops);
   auto active_end = old.active_old;
@@ -131,27 +131,17 @@ void promote_cleared_on_merge(std::vector<ExportOp>& export_ops, std::span<const
       slot.reset();
     }
   }
-  for (ExportOp& eop : export_ops) {
-    const OpDef& op = eop.def;
-    if (op.priority <= 0) continue;
-    const auto cls = static_cast<std::size_t>(class_group(op.specifier));
-    const auto old_it = old.active_old.find(op.name);
-    const auto end_it = active_end.find(op.name);
-    if (old_it != old.active_old.end() && old_it->second[cls] &&
-        (end_it == active_end.end() || !end_it->second[cls])) {
-      eop.cleared = true;
-    }
-  }
   for (const auto& [name, closed_flags] : closed_before_unc) {
     const auto end_it = active_end.find(name);
     const auto mask_it = old.opp_mask_end.find(name);
     const auto open_it = old.open_old.find(name);
     if (end_it == active_end.end() || mask_it == old.opp_mask_end.end() || open_it == old.open_old.end()) continue;
     for (std::size_t cls = 0; cls < 3; ++cls) {
-      if (!closed_flags[cls] || !end_it->second[cls]) continue;
+      if (!closed_flags[cls]) continue;
+      const bool end_closed = !end_it->second[cls];
       const int opp = opposite_group(static_cast<int>(cls));
       for (const std::size_t pos : open_it->second[cls]) {
-        if (opp < 0 || old.opp_mask_at[pos] == mask_it->second[static_cast<std::size_t>(opp)]) {
+        if (end_closed || opp < 0 || old.opp_mask_at[pos] == mask_it->second[static_cast<std::size_t>(opp)]) {
           export_ops[pos].cleared = true;
         }
       }

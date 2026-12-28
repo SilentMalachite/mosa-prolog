@@ -74,7 +74,7 @@ void sort_lookup(std::vector<OpDef>& found) {
 
 bool named_kind(const std::vector<OpDef>& ops, std::string_view name, bool (*kind)(Specifier)) {
   for (const OpDef& op : ops) {
-    if (op.name == name && kind(op.specifier)) return true;
+    if (op.name == name && op.priority > 0 && kind(op.specifier)) return true;
   }
   return false;
 }
@@ -369,7 +369,7 @@ bool OperatorView::hidden(const OpDef& op) const {
 std::vector<OpDef> OperatorView::lookup(std::string_view name) const {
   std::vector<OpDef> found;
   for (const OpDef& op : global_->lookup(name)) {
-    if (!hidden(op)) found.push_back(op);
+    if (op.priority > 0 && !hidden(op)) found.push_back(op);
   }
   if (local_ != nullptr) {
     for (const OpDef& op : local_->lookup(name)) {
@@ -383,7 +383,7 @@ std::vector<OpDef> OperatorView::lookup(std::string_view name) const {
 std::vector<OpDef> OperatorView::entries() const {
   std::vector<OpDef> found;
   for (const OpDef& op : global_->entries()) {
-    if (!hidden(op)) found.push_back(op);
+    if (op.priority > 0 && !hidden(op)) found.push_back(op);
   }
   if (local_ != nullptr) {
     for (const OpDef& op : local_->entries()) {
@@ -411,7 +411,9 @@ bool OperatorView::has_kind(std::string_view name, bool (*kind)(Specifier)) cons
     }
   }
   for (const OpDef& op : global_->ops_) {
-    if (op.name == name && kind(op.specifier) && (hidden_mask & op_spec_bit(op.specifier)) == 0) return true;
+    if (op.name == name && op.priority > 0 && kind(op.specifier) && (hidden_mask & op_spec_bit(op.specifier)) == 0) {
+      return true;
+    }
   }
   return false;
 }

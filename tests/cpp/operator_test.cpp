@@ -600,6 +600,36 @@ void check_r10_batch_step_bounds_and_admits() {
                    "O(|G|+|L|) OperatorView::admits rejects infix against local postfix");
 }
 
+// BUG-08 R11 Low 2: OperatorView は global_ に含まれる優先度 0 の墓石を lookup / entries / admits から除外する。
+void check_r11_view_filters_global_tombstones() {
+  mosa::OperatorTable global_t;
+  global_t.define_local(0, mosa::Specifier::Xfx, "g0");
+  global_t.define_local(0, mosa::Specifier::Xfx, "gmix");
+  global_t.define_local(400, mosa::Specifier::Yfx, "gmix");
+  const auto has_zero = [](const std::vector<mosa::OpDef>& list) {
+    for (const auto& op : list) {
+      if (op.priority == 0) return true;
+    }
+    return false;
+  };
+  const mosa::OperatorView single{global_t};
+  const auto gmix_ops = single.lookup("gmix");
+  mosa_test::check(single.lookup("g0").empty() && gmix_ops.size() == 1 && gmix_ops[0].priority == 400 &&
+                       gmix_ops[0].specifier == mosa::Specifier::Yfx && !has_zero(single.entries()) &&
+                       single.admits(300, mosa::Specifier::Xf, "g0") == mosa::OpResult::Ok &&
+                       single.admits(300, mosa::Specifier::Xf, "gmix") == mosa::OpResult::InfixAndPostfix,
+                   "R11 L2 single-layer OperatorView filters priority-0 tombstones in global_");
+  mosa::OperatorTable local;
+  local.define_local(0, mosa::Specifier::Yfx, "gmix");
+  const mosa::OperatorView layered{global_t, &local};
+  mosa_test::check(layered.lookup("g0").empty() && layered.lookup("gmix").empty() && layered.entries().empty() &&
+                       layered.admits(300, mosa::Specifier::Xf, "g0") == mosa::OpResult::Ok &&
+                       layered.admits(300, mosa::Specifier::Xf, "gmix") == mosa::OpResult::Ok,
+                   "R11 L2 layered OperatorView filters priority-0 tombstones in global_");
+  mosa_test::check(global_t.define(300, mosa::Specifier::Xf, "g0") == mosa::OpResult::Ok,
+                   "R11 L2 named_kind ignores priority-0 tombstones on define");
+}
+
 }  // namespace
 
 int main() {
@@ -618,5 +648,6 @@ int main() {
   check_batch_fate_linear_scale();
   check_apply_batch_step_zero_cleared();
   check_r10_batch_step_bounds_and_admits();
+  check_r11_view_filters_global_tombstones();
   return mosa_test::failures();
 }

@@ -17,17 +17,12 @@ namespace mosa {
 
 namespace {
 
-bool infix_and_postfix(const OperatorView& view, std::string_view name) {
-  bool infix = false;
-  bool postfix = false;
-  for (const OpDef& op : view.lookup(name)) {
-    if (op.specifier == Specifier::Xfx || op.specifier == Specifier::Xfy || op.specifier == Specifier::Yfx) {
-      infix = true;
-    } else if (op.specifier == Specifier::Xf || op.specifier == Specifier::Yf) {
-      postfix = true;
-    }
-  }
-  return infix && postfix;
+bool module_conflicts_with_user_op(const OperatorTable& local, const OpDef& op) {
+  // op は既に本来の user 表へ !cleared で適用済みのため user 側に反対分類は無く、
+  // モジュールとの共存衝突は「local に反対分類の正定義があり、かつ op.specifier を隠していない」ことと同値。
+  const OperatorTable empty;
+  return OperatorView{empty, &local}.admits(op.priority, op.specifier, op.name) == OpResult::InfixAndPostfix &&
+         !local.hides(op.name, op.specifier);
 }
 
 int class_group(Specifier specifier) {
@@ -79,7 +74,6 @@ std::optional<UserOpFailure> define_user_export_ops(Impl& machine, std::span<con
   trials.reserve(machine.set_aside_ops.size() + 1);
   trials.push_back(machine.operators);
   trials.insert(trials.end(), machine.set_aside_ops.begin(), machine.set_aside_ops.end());
-  const OperatorTable& user_trial = machine.set_aside_ops.empty() ? trials[0] : trials[1];
   const auto surviving_map = final_surviving_specifiers(ops);
   for (std::size_t index = 0; index < ops.size(); ++index) {
     const OpDef& op = ops[index].def;
@@ -93,7 +87,7 @@ std::optional<UserOpFailure> define_user_export_ops(Impl& machine, std::span<con
         it == surviving_map.end() ? std::nullopt : it->second[static_cast<std::size_t>(class_group(op.specifier))];
     for (const Module& module : machine.modules) {
       if (module.name == machine.user_module) continue;
-      if (!infix_and_postfix(OperatorView{user_trial, &module.ops}, op.name)) continue;
+      if (!module_conflicts_with_user_op(module.ops, op)) continue;
       if (surviving && *surviving != op.specifier && module.ops.hides(op.name, *surviving)) continue;
       return UserOpFailure{index, OpResult::InfixAndPostfix};
     }
@@ -191,9 +185,8 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
   trials.reserve(machine.set_aside_ops.size() + 1);
   trials.push_back(machine.operators);
   trials.insert(trials.end(), machine.set_aside_ops.begin(), machine.set_aside_ops.end());
-  // CoreOperatorScope 中の trials[0] 等は library(...) 解析用の一時 ISO 核表なので、既存モジュールとの共存は
-  // 本来の user 表（退避中は先頭の set_aside_ops = trials[1]）に対し、生き残る中置・後置定義だけを検査する。
-  const OperatorTable& user_trial = machine.set_aside_ops.empty() ? trials[0] : trials[1];
+  // CoreOperatorScope 中でも trials には退避中の本来の user 表が含まれ既に op を !cleared 適用済みのため、
+  // 既存モジュールとの共存検査は module.ops 単体で O(|L_m|) に判定できる。
   const std::vector<BatchOpFate> fates = analyze_op_batch(ops);
   OperatorTable self;
   for (std::size_t index = 0; index < ops.size(); ++index) {
@@ -209,7 +202,7 @@ std::optional<UserOpFailure> define_user_ops(Impl& machine, std::span<const OpDe
     const std::optional<Specifier> surviving = fates[index].surviving_other;
     for (const Module& module : machine.modules) {
       if (module.name == machine.user_module) continue;
-      if (!infix_and_postfix(OperatorView{user_trial, &module.ops}, ops[index].name)) continue;
+      if (!module_conflicts_with_user_op(module.ops, ops[index])) continue;
       // 最終生存指定子（同分類の別指定子）をこのモジュールが隠していれば、中間指定子の衝突だけなので見送る。
       if (surviving && module.ops.hides(ops[index].name, *surviving)) continue;
       return UserOpFailure{index, OpResult::InfixAndPostfix};
