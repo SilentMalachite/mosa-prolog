@@ -65,6 +65,23 @@ bool write_stream_handle(HANDLE handle, std::string_view data) {
   return true;
 }
 
+// 追記前後のファイルサイズを確認し、外部追記等が挟まらず disk_base + on_disk から連続しているかを判定する。
+bool append_handle_checked(HANDLE handle, std::string_view rest, std::size_t expected_before,
+                           std::size_t expected_after, bool& contiguous) {
+  if (rest.empty()) {
+    contiguous = true;
+    return true;
+  }
+  LARGE_INTEGER before_li{};
+  const bool before_matches = GetFileSizeEx(handle, &before_li) != 0 && before_li.QuadPart >= 0 &&
+                              static_cast<std::size_t>(before_li.QuadPart) == expected_before;
+  if (!write_stream_handle(handle, rest)) return false;
+  LARGE_INTEGER after_li{};
+  contiguous = before_matches && GetFileSizeEx(handle, &after_li) != 0 && after_li.QuadPart >= 0 &&
+               static_cast<std::size_t>(after_li.QuadPart) == expected_after;
+  return true;
+}
+
 bool write_at_handle(HANDLE handle, std::size_t offset, std::string_view data) {
   LARGE_INTEGER pos{};
   pos.QuadPart = static_cast<LONGLONG>(offset);
@@ -328,13 +345,17 @@ bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::strin
 }
 
 bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
-                                     std::size_t on_disk, bool& recreated) {
+                                     std::size_t on_disk, bool& recreated, bool& contiguous) {
   recreated = false;
+  contiguous = false;
   if (!identity_ || on_disk > bytes.size()) return false;
+  if (disk_base > (std::numeric_limits<std::size_t>::max)() - bytes.size()) return false;
+  const std::size_t expected_before = disk_base + on_disk;
+  const std::size_t expected_after = disk_base + bytes.size();
   constexpr DWORD kAppendAccess = FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
   const HANDLE existing = open_matching_handle(path, *identity_, kAppendAccess);
   if (existing != INVALID_HANDLE_VALUE) {
-    const bool ok = write_stream_handle(existing, bytes.substr(on_disk));
+    const bool ok = append_handle_checked(existing, bytes.substr(on_disk), expected_before, expected_after, contiguous);
     CloseHandle(existing);
     return ok;
   }
@@ -358,6 +379,7 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
   CloseHandle(fresh);
   identity_ = probed.identity;
   recreated = true;
+  contiguous = true;
   return true;
 }
 

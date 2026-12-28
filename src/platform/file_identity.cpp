@@ -176,6 +176,20 @@ bool append_fd_atomic(int fd, std::string_view data) {
   return ok;
 }
 
+// 追記前後のファイルサイズを確認し、外部追記等が挟まらず disk_base + on_disk から連続しているかを判定する。
+bool append_fd_checked(int fd, std::string_view rest, bool before_matches, std::size_t expected_after,
+                       bool& contiguous) {
+  if (rest.empty()) {
+    contiguous = true;
+    return true;
+  }
+  if (!append_fd_atomic(fd, rest)) return false;
+  struct stat after{};
+  contiguous = before_matches && ::fstat(fd, &after) == 0 && after.st_size >= 0 &&
+               static_cast<std::size_t>(after.st_size) == expected_after;
+  return true;
+}
+
 // 保持中の fd が unlink 済み（st_nlink == 0）でパスがディレクトリへ変わったときだけ拒否する（check_flush_failure 互換）。
 // 改名等で実体が生存中（st_nlink >= 1）なら、元のパスがディレクトリでも書き戻しを許可する（P1-11）。
 bool fd_replaced_by_dir(int fd, const std::filesystem::path& path) {
@@ -377,13 +391,18 @@ bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::strin
 }
 
 bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
-                                     std::size_t on_disk, bool& recreated) {
+                                     std::size_t on_disk, bool& recreated, bool& contiguous) {
   recreated = false;
+  contiguous = false;
   if (!open_ || !identity_ || on_disk > bytes.size()) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - bytes.size()) return false;
+  const std::size_t expected_before = disk_base + on_disk;
+  const std::size_t expected_after = disk_base + bytes.size();
   const int fd = to_fd(raw_);
   struct stat st{};
   if (::fstat(fd, &st) != 0) return false;
-  if (st.st_nlink > 0) return append_fd_atomic(fd, bytes.substr(on_disk));
+  const bool before_matches = st.st_size >= 0 && static_cast<std::size_t>(st.st_size) == expected_before;
+  if (st.st_nlink > 0) return append_fd_checked(fd, bytes.substr(on_disk), before_matches, expected_after, contiguous);
   std::error_code ec;
   const bool exists = std::filesystem::exists(path, ec);
   if (!ec && !exists) {
@@ -410,11 +429,12 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     open_ = true;
     identity_ = probed.identity;
     recreated = true;
+    contiguous = true;
     return true;
   }
   if (std::filesystem::is_directory(path, ec) && !ec) return false;
   // 別ファイルへ差し替わった場合は、入れ替え先を汚染せず開いている元の実体へ追記する。
-  return append_fd_atomic(fd, bytes.substr(on_disk));
+  return append_fd_checked(fd, bytes.substr(on_disk), before_matches, expected_after, contiguous);
 }
 
 bool WriteTargetHandle::rebind_matching(const std::filesystem::path& path, const FileIdentity& expected) {

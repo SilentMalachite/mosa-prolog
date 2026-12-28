@@ -370,6 +370,8 @@ void mark_truncated_writers(Impl& machine, const FileIdentity& target) noexcept 
     stream.disk_base = 0;
     stream.on_disk = 0;
     stream.overwrite = true;
+    stream.append_disjoint = false;
+    stream.reclaimed_disjoint = false;
   }
 }
 

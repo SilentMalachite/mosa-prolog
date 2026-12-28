@@ -106,8 +106,17 @@ bool save_file(Stream& stream, bool& recreated) {
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
     if (stream.sink) {
-      if (!stream.sink->append_bytes(path, stream.bytes, stream.disk_base, stream.on_disk, recreated)) return false;
-      if (recreated) stream.file_id = stream.sink->identity();
+      bool contiguous = true;
+      if (!stream.sink->append_bytes(path, stream.bytes, stream.disk_base, stream.on_disk, recreated, contiguous)) {
+        return false;
+      }
+      if (recreated) {
+        stream.file_id = stream.sink->identity();
+        stream.append_disjoint = false;
+        stream.reclaimed_disjoint = false;
+      } else if (!contiguous) {
+        stream.append_disjoint = true;
+      }
       return true;
     }
     // 非通常ファイル等のフォールバック。
@@ -134,9 +143,11 @@ void sync_recreated_append(Impl& machine, std::size_t index, const FileIdentity&
     if (other == index) continue;
     Stream& stream = machine.streams[other];
     if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Append) continue;
+    if (stream.disk_base > 0) continue;
     if (!stream.file_id || *stream.file_id != old_id) continue;
     if (stream.sink && !stream.sink->rebind_matching(path, new_id)) continue;
     stream.file_id = new_id;
+    stream.append_disjoint = true;
   }
 }
 
@@ -172,6 +183,8 @@ void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_app
     stream.disk_base = 0;
     stream.on_disk = 0;
     stream.overwrite = true;
+    stream.append_disjoint = false;
+    stream.reclaimed_disjoint = false;
   }
 }
 
@@ -202,6 +215,10 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
   stream.on_disk = stream.bytes.size();
   stream.overwrite = false;
   stream.unsaved = false;
+  if (!pure_append) {
+    stream.append_disjoint = false;
+    stream.reclaimed_disjoint = false;
+  }
   commit_staged_writers(machine, staged);
   settle_same_file(machine, index, drop, pure_append);
   return true;

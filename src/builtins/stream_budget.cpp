@@ -51,6 +51,7 @@ void advance_base_position(Stream& stream, std::size_t drop) {
 std::size_t trim_flushed_prefix(Stream& stream) {
   const std::size_t drop = std::min(stream.on_disk, stream.bytes.size());
   if (drop == 0) return 0;
+  if (stream.append_disjoint) stream.reclaimed_disjoint = true;
   advance_base_position(stream, drop);
   stream.bytes.erase(0, drop);
   stream.bom_bytes = 0;
@@ -76,6 +77,7 @@ void apply_restored_prefix(Stream& stream, std::string& full, std::size_t restor
   stream.cursor += restored_prefix;
   stream.on_disk += restored_prefix;
   stream.disk_base = 0;
+  stream.reclaimed_disjoint = false;
   stream.base_char_no = 0;
   stream.base_line = 1;
   stream.base_line_pos = 1;
@@ -128,10 +130,15 @@ void ensure_append_budget(Impl& machine, Stream& stream, std::size_t needed) {
   if (needed == 0) return;
   if (stream_byte_budget(machine) >= needed) return;
   if (reclaim_flushed_streams(machine) > 0 && stream_byte_budget(machine) >= needed) return;
-  const std::size_t avail = stream_byte_budget(machine);
+  const std::size_t total = heap_byte_budget(machine.heap.limit());
+  const std::size_t used = stream_bytes_used(machine);
   const std::size_t self_drop =
       reclaimable_prefix(stream) ? std::min(stream.on_disk, stream.bytes.size()) : std::size_t{0};
-  if (self_drop == 0 || (needed > avail && needed - avail > self_drop)) throw ResourceLimit("heap_limit");
+  if (self_drop == 0 || used == std::numeric_limits<std::size_t>::max() || used < self_drop) {
+    throw ResourceLimit("heap_limit");
+  }
+  const std::size_t after_drop = used - self_drop;
+  if (after_drop > total || total - after_drop < needed) throw ResourceLimit("heap_limit");
   seek_stream_end(stream);
   (void)trim_flushed_prefix(stream);
   if (stream_byte_budget(machine) < needed) throw ResourceLimit("heap_limit");
@@ -140,7 +147,7 @@ void ensure_append_budget(Impl& machine, Stream& stream, std::size_t needed) {
 // 回収済み先頭 [0, disk_base) を予算内で同一実体から読み戻す（BUG-11 レビュー H1）。
 bool restore_flushed_prefix(Impl& machine, Stream& stream) {
   if (stream.disk_base == 0) return true;
-  if (!stream.sink) return false;
+  if (!stream.sink || stream.reclaimed_disjoint) return false;
   const std::size_t drop = stream.disk_base;
   ensure_stream_budget(machine, drop, &stream, nullptr);
   std::string full;
@@ -162,7 +169,7 @@ bool stage_reclaimed_writers(Impl& machine, std::size_t exclude_index, const Fil
     if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
     if (stream.disk_base == 0 || !stream.file_id || *stream.file_id != target) continue;
     if (skip_pure_append_peers && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
-    if (!stream.sink) return false;
+    if (!stream.sink || stream.reclaimed_disjoint) return false;
     const std::size_t need = stream.disk_base;
     const std::size_t total = heap_byte_budget(machine.heap.limit());
     std::size_t base = stream_bytes_used(machine);

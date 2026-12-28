@@ -50,6 +50,10 @@ struct Stream {
   std::size_t base_line_pos = 1;
   // 位置を戻して保存済みの部分を書き換えたときと、同じ機械の別の流れが保存したときは末尾追記ではない。
   bool overwrite = false;
+  // append 追記時に外部追記等でディスク上の位置が disk_base + on_disk とずれたか（BUG-11 二次レビュー L2）。
+  bool append_disjoint = false;
+  // append_disjoint の状態で回収が行われ、ディスク上の [0, disk_base) から先頭を復元できないか。
+  bool reclaimed_disjoint = false;
   // 読みのファイルは開いた OS ハンドルから必要な分だけ bytes へ足す（全体レビュー推奨2、P1-03）。
   // ハンドル自身が通常ファイルの実体 ID を持ち、pulled は読み取り累計位置を保つ。
   std::unique_ptr<ReadFileHandle> source;

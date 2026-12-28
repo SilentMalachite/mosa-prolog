@@ -95,8 +95,9 @@ class WriteTargetHandle {
                                 std::size_t on_disk);
   // append モードの末尾追記を同一実体へ行う。実体が削除済みかつパス非存在（m5_tail_gone）のときだけ再作成する。
   // disk_base > 0 のときは回収済み先頭が失われるため再作成せず false を返す（BUG-11 レビュー M1）。
+  // 追記前後のファイルサイズが disk_base + on_disk および disk_base + bytes.size() と一致すれば contiguous = true。
   [[nodiscard]] bool append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
-                                  std::size_t on_disk, bool& recreated);
+                                  std::size_t on_disk, bool& recreated, bool& contiguous);
   // 他ストリームが削除後再作成した新実体へ、同僚 append ストリームを付け替える（P2-05）。
   [[nodiscard]] bool rebind_matching(const std::filesystem::path& path, const FileIdentity& expected);
   // このハンドルが新規作成したファイルを、open 失敗時に削除して空ファイルを残さない（P2-06）。

@@ -588,6 +588,158 @@ void check_output_limit_atomic_state(const std::filesystem::path& append_path, c
   }
 }
 
+// 二次レビュー M1: 外部削除後に append がファイルを再作成したとき、disk_base > 0 の同僚は rebind せず、
+// disk_base == 0 の同僚は rebind したうえで append_disjoint を立てる。
+void check_recreate_skips_reclaimed_peer(const std::filesystem::path& path) {
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+  write_bytes(path, "INIT,");
+  auto machine = mosa::Machine::create(16384);
+  const std::string p = path_atom(path);
+  const auto prep = machine->query("open(" + p + ", append, _, [alias(rc_a1), reposition(true)]), "
+                                   "open(" + p + ", append, _, [alias(rc_a2)]), "
+                                   "open(" + p + ", append, _, [alias(rc_a3), reposition(true)]), "
+                                   "set_stream_position(rc_a1, stream_position(0, 1, 1)), "
+                                   "set_stream_position(rc_a3, stream_position(0, 1, 1)), "
+                                   "tab(rc_a2, 100000), flush_output(rc_a2), tab(rc_a2, 60000).");
+  mosa_test::check(prep.kind == mosa::StopKind::Success, "r2-m1: prepare 3 append streams");
+  auto& impl = mosa::engine_impl(*machine);
+  const auto old_id = impl.streams[4].file_id;
+  mosa_test::check(old_id.has_value() && impl.streams[3].disk_base == 0 && impl.streams[4].disk_base > 0 &&
+                       impl.streams[5].disk_base == 0,
+                   "r2-m1: rc_a2 reclaimed while peers stay unreclaimed");
+  std::filesystem::remove(path, ec);
+  const auto rec = machine->query("write(rc_a1, 's1'), flush_output(rc_a1).");
+  mosa_test::check(rec.kind == mosa::StopKind::Success, "r2-m1: rc_a1 recreates deleted file");
+  mosa_test::check(impl.streams[3].file_id.has_value() && impl.streams[3].file_id != old_id,
+                   "r2-m1: rc_a1 switched to new file id");
+  mosa_test::check(impl.streams[4].file_id == old_id && impl.streams[4].sink &&
+                       impl.streams[4].sink->identity() == old_id,
+                   "r2-m1: reclaimed rc_a2 is not rebound");
+  mosa_test::check(impl.streams[5].file_id == impl.streams[3].file_id && impl.streams[5].append_disjoint,
+                   "r2-m1: unreclaimed rc_a3 rebound and marked append_disjoint");
+  const auto done = machine->query("write(rc_a2, 'TAIL'), close(rc_a2, [force(true)]), close(rc_a1), close(rc_a3).");
+  mosa_test::check(done.kind == mosa::StopKind::Success, "r2-m1: cleanup close");
+  mosa_test::check(slurp_file(path) == "INIT,s1", "r2-m1: rc_a2 tail does not leak into recreated file");
+}
+
+// 二次レビュー L1: used > total の赤字状態で ensure_append_budget が自己回収しても足りないときは
+// seek_stream_end / trim_flushed_prefix を呼ばずに ResourceLimit を投げ、自己回収で収まるときは成功する。
+void check_append_budget_deficit_atomic(const std::filesystem::path& append_path,
+                                        const std::filesystem::path& fill_path) {
+  std::error_code ec;
+  std::filesystem::remove(append_path, ec);
+  std::filesystem::remove(fill_path, ec);
+  auto machine = mosa::Machine::create(16384);
+  const auto prep = machine->query("open(" + path_atom(append_path) + ", append, _, [alias(df_a), reposition(true)]), "
+                                   "tab(df_a, 4000), flush_output(df_a), "
+                                   "set_stream_position(df_a, stream_position(0, 1, 1)), "
+                                   "open(" + path_atom(fill_path) + ", write, _, [alias(df_fill)]).");
+  mosa_test::check(prep.kind == mosa::StopKind::Success, "r2-l1: prepare append and fill");
+  auto& impl = mosa::engine_impl(*machine);
+  const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
+  impl.streams[4].bytes.assign(total + 1000, ' ');
+  impl.streams[4].unsaved = true;
+  mosa_test::check(hits_limit(*machine, "write(df_a, 'abc')."), "r2-l1: deficit past self_drop throws ResourceLimit");
+  const auto& st = impl.streams[3];
+  mosa_test::check(st.cursor == 0 && st.char_no == 0 && st.line == 1 && st.line_pos == 1 && st.disk_base == 0 &&
+                       st.on_disk == 4000 && st.bytes.size() == 4000 && !st.unsaved,
+                   "r2-l1: append state stays completely untouched after limit");
+  const std::size_t heap_b = mosa::heap_byte_budget(impl.heap.size());
+  const std::size_t fill_size = total > heap_b + 3500 ? total - heap_b - 3500 : 0;
+  impl.streams[4].bytes.assign(fill_size, ' ');
+  mosa_test::check(machine->query("write(df_a, 'abc').").kind == mosa::StopKind::Success,
+                   "r2-l1: deficit covered by self_drop succeeds");
+  mosa_test::check(impl.streams[3].disk_base == 4000 && impl.streams[3].bytes == "abc",
+                   "r2-l1: self reclaim trimmed flushed prefix before writing");
+  impl.streams[4].bytes.clear();
+  impl.streams[4].unsaved = false;
+  mosa_test::check(machine->query("close(df_fill), close(df_a).").kind == mosa::StopKind::Success, "r2-l1: close");
+  mosa_test::check(slurp_file(append_path) == std::string(4000, ' ') + "abc", "r2-l1: exact file contents kept");
+}
+
+// 二次レビュー L2: 外部追記後に回収した append は読戻し・切詰を system_error で拒否し、通常の追記は保つ。
+void check_append_external_disjoint_reclaim(const std::filesystem::path& ext_path) {
+  std::error_code ec;
+  std::filesystem::remove(ext_path, ec);
+  write_bytes(ext_path, "HEAD\n");
+  auto machine = mosa::Machine::create(16384);
+  const std::string ep = path_atom(ext_path);
+  const auto prep = machine->query("open(" + ep + ", append, _, [alias(ex_a), reposition(true)]).");
+  mosa_test::check(prep.kind == mosa::StopKind::Success, "r2-l2a: open append");
+  {
+    std::ofstream(ext_path, std::ios::binary | std::ios::app) << "EXT\n";
+  }
+  const auto rec = machine->query("tab(ex_a, 100000), flush_output(ex_a), tab(ex_a, 60000).");
+  const auto& st = mosa::engine_impl(*machine).streams[3];
+  mosa_test::check(rec.kind == mosa::StopKind::Success && st.append_disjoint && st.reclaimed_disjoint &&
+                       st.disk_base == 100005,
+                   "r2-l2a: external append + reclaim sets disjoint flags");
+  const auto bad_pos = machine->query(
+      "catch(set_stream_position(ex_a, stream_position(0, 1, 1)), error(E, _), true), E == system_error.");
+  mosa_test::check(bad_pos.kind == mosa::StopKind::Success, "r2-l2a: reposition refused with system_error");
+  const auto bad_open = machine->query("catch(open(" + ep + ", write, _), error(E, _), true), E == system_error.");
+  mosa_test::check(bad_open.kind == mosa::StopKind::Success, "r2-l2a: peer open(write) refused");
+  mosa_test::check(slurp_file(ext_path) == "HEAD\nEXT\n" + std::string(100000, ' '),
+                   "r2-l2a: file not truncated by refused open");
+  mosa_test::check(machine->query("write(ex_a, 'END'), close(ex_a).").kind == mosa::StopKind::Success,
+                   "r2-l2a: streaming append still succeeds");
+  mosa_test::check(slurp_file(ext_path) == "HEAD\nEXT\n" + std::string(160000, ' ') + "END",
+                   "r2-l2a: full contents including external append preserved");
+}
+
+// 二次レビュー L2（同僚 write）: 外部追記後に回収した append があるとき、既に開いている同僚 write の flush も拒否する。
+void check_append_disjoint_peer_flush(const std::filesystem::path& peer_path) {
+  std::error_code ec;
+  std::filesystem::remove(peer_path, ec);
+  write_bytes(peer_path, "");
+  auto machine = mosa::Machine::create(16384);
+  const std::string pp = path_atom(peer_path);
+  // write を先に開いてから append を開く（逆順だと open(write) の切詰で append が overwrite 化する）。
+  mosa_test::check(machine->query("open(" + pp + ", write, _, [alias(ex_w)]).").kind == mosa::StopKind::Success,
+                   "r2-l2b: open peer write");
+  {
+    std::ofstream(peer_path, std::ios::binary | std::ios::app) << "HEAD\n";
+  }
+  mosa_test::check(machine->query("open(" + pp + ", append, _, [alias(ex_b)]).").kind == mosa::StopKind::Success,
+                   "r2-l2b: open peer append");
+  {
+    std::ofstream(peer_path, std::ios::binary | std::ios::app) << "EXT\n";
+  }
+  const auto rec = machine->query("tab(ex_b, 100000), flush_output(ex_b), tab(ex_b, 60000).");
+  mosa_test::check(rec.kind == mosa::StopKind::Success && mosa::engine_impl(*machine).streams[4].reclaimed_disjoint,
+                   "r2-l2b: peer reclaimed_disjoint set");
+  const auto bad_flush =
+      machine->query("write(ex_w, 'BBBB'), catch(flush_output(ex_w), error(E, _), true), E == system_error.");
+  mosa_test::check(bad_flush.kind == mosa::StopKind::Success, "r2-l2b: peer write flush refused");
+  mosa_test::check(slurp_file(peer_path) == "HEAD\nEXT\n" + std::string(100000, ' '),
+                   "r2-l2b: file not overwritten by peer write");
+  mosa_test::check(machine->query("close(ex_w, [force(true)]), close(ex_b).").kind == mosa::StopKind::Success,
+                   "r2-l2b: cleanup close");
+  mosa_test::check(slurp_file(peer_path) == "HEAD\nEXT\n" + std::string(160000, ' '),
+                   "r2-l2b: peer append full bytes preserved");
+}
+
+// 二次レビュー L2 対照: 外部追記のない正常な append 回収では読戻しを許可する。
+void check_append_clean_reclaim(const std::filesystem::path& clean_path, const std::filesystem::path& tmp_peer) {
+  std::error_code ec;
+  std::filesystem::remove(clean_path, ec);
+  std::filesystem::remove(tmp_peer, ec);
+  write_bytes(clean_path, "HEAD\n");
+  auto machine = mosa::Machine::create(16384);
+  const auto prep = machine->query("open(" + path_atom(clean_path) + ", append, _, [alias(cl_a), reposition(true)]), "
+                                   "tab(cl_a, 40000), flush_output(cl_a), "
+                                   "open(" + path_atom(tmp_peer) + ", write, P), tab(P, 100000), close(P).");
+  const auto& st = mosa::engine_impl(*machine).streams[3];
+  mosa_test::check(prep.kind == mosa::StopKind::Success && !st.append_disjoint && !st.reclaimed_disjoint &&
+                       st.disk_base == 40005,
+                   "r2-l2c: clean append reclaim keeps disjoint flags false");
+  mosa_test::check(
+      machine->query("set_stream_position(cl_a, stream_position(0, 1, 1)), close(cl_a).").kind ==
+          mosa::StopKind::Success,
+      "r2-l2c: clean append readback succeeds");
+}
+
 }  // namespace
 
 int main() {
@@ -611,5 +763,10 @@ int main() {
   check_reclaim_external_truncate_and_unlink(dir / "m1-write.txt", dir / "m1-append.txt");
   check_bom_open_error_order(dir / "m2-flushed.txt", dir / "m2-fill.txt", dir / "m2-dir");
   check_output_limit_atomic_state(dir / "m3-append.txt", dir / "m3-write.txt");
+  check_recreate_skips_reclaimed_peer(dir / "r2-m1-recreate.txt");
+  check_append_budget_deficit_atomic(dir / "r2-l1-append.txt", dir / "r2-l1-fill.txt");
+  check_append_external_disjoint_reclaim(dir / "r2-l2-ext.txt");
+  check_append_disjoint_peer_flush(dir / "r2-l2-peer.txt");
+  check_append_clean_reclaim(dir / "r2-l2-clean.txt", dir / "r2-l2-tmp-peer.txt");
   return mosa_test::failures();
 }
