@@ -197,18 +197,23 @@ bool scalar_at(std::string_view text, std::size_t index, Scalar& out) {
   return true;
 }
 
-void place_one(Stream& stream, std::string_view chunk) {
+void place_one(Impl& machine, Stream& stream, std::string_view chunk) {
   if (!keeps_written(stream)) return;
   if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  note_edit(stream);
+  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
   if (stream.cursor == stream.bytes.size()) {
+    ensure_stream_budget(machine, chunk.size());
+    note_edit(stream);
     stream.bytes.append(chunk);
     return;
   }
   Scalar old;
   const std::size_t width = scalar_at(stream.bytes, stream.cursor, old) ? old.width : 1;
   const std::size_t room = stream.bytes.size() - stream.cursor;
-  stream.bytes.replace(stream.cursor, width > room ? room : width, chunk);
+  const std::size_t replace_len = width > room ? room : width;
+  if (chunk.size() > replace_len) ensure_stream_budget(machine, chunk.size() - replace_len);
+  note_edit(stream);
+  stream.bytes.replace(stream.cursor, replace_len, chunk);
 }
 
 void advance_out(Stream& stream, char32_t code, std::size_t width) {
@@ -236,11 +241,26 @@ bool well_formed(std::string_view text) {
 void emit_text(Impl& machine, std::size_t index, std::string_view raw) {
   const std::string fixed = well_formed(raw) ? std::string{} : spelling::same_code_text(raw);
   const std::string_view text = fixed.empty() ? raw : std::string_view{fixed};
+  if (text.empty()) return;
   Stream& stream = machine.streams[index];
+  if (keeps_written(stream) && (stream.mode == Stream::Mode::Append || stream.cursor >= stream.bytes.size())) {
+    if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+    if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+    ensure_stream_budget(machine, text.size());
+    note_edit(stream);
+    stream.bytes.append(text);
+    for (std::size_t at = 0; at < text.size();) {
+      Scalar scalar;
+      if (!scalar_at(text, at, scalar)) return;
+      advance_out(stream, scalar.code, scalar.width);
+      at += scalar.width;
+    }
+    return;
+  }
   for (std::size_t at = 0; at < text.size();) {
     Scalar scalar;
     if (!scalar_at(text, at, scalar)) return;
-    place_one(stream, text.substr(at, scalar.width));
+    if (keeps_written(stream)) place_one(machine, stream, text.substr(at, scalar.width));
     advance_out(stream, scalar.code, scalar.width);
     at += scalar.width;
   }

@@ -177,9 +177,41 @@ void check_length_big() {
   mosa_test::check(!after.limited && after.kind == mosa::StopKind::Success, "length_big: the machine runs again");
 }
 
+// BUG-11B。--heap-max 1（1 MiB）で double の指数範囲外の多倍長除算をシフトや除算をせず即座に打ち切り、
+// 範囲内（A / A など）でも shift 前に check_room で上限停止させる。
+void check_huge_divide() {
+  auto machine = mosa::Machine::create(std::size_t{1} << 17);
+  const auto warm = run(*machine, "X is 1 << 64, X > 0.");
+  mosa_test::check(!warm.limited && warm.kind == mosa::StopKind::Success, "huge_divide: warm up");
+  for (const std::string_view goal : {
+           "A is 1 << 4000000, X is 1 / A, X == 0.0.",
+           "A is 1 << 4000000, X is (-1) / A, with_output_to(atom(S), write(X)), S == '-0.0'.",
+           "A is 1 << 4000000, catch(_ is A / 1, error(E, _), true), E == evaluation_error(float_overflow).",
+           "catch(_ is (-(1 << 4000000)) / 1, error(E, _), true), E == evaluation_error(float_overflow).",
+           "X is (1 << 1025) / 3, X > 0.0, X < 1.79e308.",
+           "X is 3 / (1 << 1076), X == 5.0e-324.",
+           "X is 1 / (1 << 1076), X == 0.0.",
+           "X is 1 / (1 << 1077), X == 0.0.",
+           "catch(_ is (1 << 1026) / 1, error(E, _), true), E == evaluation_error(float_overflow).",
+       }) {
+    const auto started = std::chrono::steady_clock::now();
+    const Outcome outcome = run(*machine, goal);
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+    const std::string label = "huge_divide: " + std::string{goal};
+    mosa_test::check(!outcome.limited && outcome.kind == mosa::StopKind::Success, label + " succeeds");
+    mosa_test::check(took.count() < 1.0, label + " finishes within 1 s (" + std::to_string(took.count()) + " s)");
+  }
+  const auto started = std::chrono::steady_clock::now();
+  const Outcome same = run(*machine, "A is 1 << 4000000, X is A / A.");
+  const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+  mosa_test::check(same.limited, "huge_divide: A / A stops at the heap limit");
+  mosa_test::check(took.count() < 1.0, "huge_divide: A / A stops within 1 s (" + std::to_string(took.count()) + " s)");
+}
+
 }  // namespace
 
 int main() {
+  check_huge_divide();
   check_length_big();
   check_huge_shift();
   check_nested_hold();

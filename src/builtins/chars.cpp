@@ -35,6 +35,7 @@
 
 #include <array>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -126,9 +127,9 @@ Got classify(std::string_view bytes, std::size_t cursor) {
   return got;
 }
 
-PullStatus pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
+PullStatus pull_byte(Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
 
-Got next_scalar(const Impl& machine, Stream& stream) {
+Got next_scalar(Impl& machine, Stream& stream) {
   while (true) {
     Got got = classify(stream.bytes, stream.cursor);
     if (got.step != Step::Need) return got;
@@ -309,18 +310,23 @@ void emit_os(std::size_t index, std::string_view chunk) {
   out.flush();
 }
 
-void place_bytes(Stream& stream, std::string_view chunk) {
+void place_bytes(Impl& machine, Stream& stream, std::string_view chunk) {
   if (!keeps_written(stream)) return;
   if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  note_edit(stream);
+  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
   if (stream.cursor == stream.bytes.size()) {
+    ensure_stream_budget(machine, chunk.size());
+    note_edit(stream);
     stream.bytes.append(chunk);
     return;
   }
   const Got got = classify(stream.bytes, stream.cursor);
   const std::size_t room = stream.bytes.size() - stream.cursor;
   const std::size_t old = got.step == Step::Char && got.width <= room ? got.width : 1;
-  stream.bytes.replace(stream.cursor, old > room ? room : old, chunk);
+  const std::size_t replace_len = old > room ? room : old;
+  if (chunk.size() > replace_len) ensure_stream_budget(machine, chunk.size() - replace_len);
+  note_edit(stream);
+  stream.bytes.replace(stream.cursor, replace_len, chunk);
 }
 
 bool select_stream(Impl& machine, const Goal& goal, bool input, std::size_t& index) {
@@ -355,7 +361,7 @@ void write_char(Impl& machine, const Goal& goal, std::size_t index, char32_t cod
   append_utf8_code(chunk, code);
   Stream& stream = machine.streams[index];
   if (stream.kind == Stream::Kind::Standard) emit_os(index, chunk);
-  place_bytes(stream, chunk);
+  place_bytes(machine, stream, chunk);
   advance(stream, code, chunk.size());
   machine.ip = goal.cont;
 }
@@ -398,6 +404,37 @@ void run_nl(Impl& machine, const Goal& goal) {
   write_char(machine, goal, index, U'\n');
 }
 
+void emit_tab_spaces(Impl& machine, std::size_t index, Stream& stream, std::int64_t total) {
+  if (!keeps_written(stream)) {
+    constexpr std::int64_t kChunk = 256;
+    const std::string spaces(static_cast<std::size_t>(kChunk), ' ');
+    for (std::int64_t left = total; left > 0; left -= kChunk) {
+      const auto size = static_cast<std::size_t>(left >= kChunk ? kChunk : left);
+      if (stream.kind == Stream::Kind::Standard) emit_os(index, std::string_view{spaces.data(), size});
+      for (std::size_t at = 0; at < size; ++at) advance(stream, U' ', 1);
+    }
+    return;
+  }
+  if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
+  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+  std::int64_t left = total;
+  while (left > 0 && stream.cursor < stream.bytes.size()) {
+    place_bytes(machine, stream, " ");
+    advance(stream, U' ', 1);
+    --left;
+  }
+  if (left <= 0) return;
+  if (static_cast<std::uint64_t>(left) > std::numeric_limits<std::size_t>::max()) throw ResourceLimit("heap_limit");
+  const auto remaining = static_cast<std::size_t>(left);
+  ensure_stream_budget(machine, remaining);
+  note_edit(stream);
+  stream.bytes.append(remaining, ' ');
+  stream.cursor += remaining;
+  stream.char_no += remaining;
+  stream.line_pos += remaining;
+  stream.past_end = false;
+}
+
 void run_tab(Impl& machine, const Goal& goal) {
   std::size_t index = machine.current_out;
   if (goal.arity == 2 && resolve_stream(machine, goal, goal.arg(machine, 0), index)) return;
@@ -407,22 +444,13 @@ void run_tab(Impl& machine, const Goal& goal) {
   }
   const auto count = eval_int_expression(machine, goal, goal.arg(machine, goal.arity - 1));
   if (!count) return;
-  // 正の Big は数え終わらない数で、int64 の大きな数（tab(1 << 40) はメモリの流れをヒープの外で伸ばし続ける）と
-  // 同じく書き続ける。int64 の端へ丸めて数えると、別の数を書くことになる（設計の 8、黙った切り詰めの禁止）。
-  const bool endless = count->big_sign > 0;
-  // place_bytes は途中の位置では 1 字だけを置き換えるので、流れには 1 字ずつ置く。emit_os は呼ぶたびに
-  // 吐き出すので、標準の流れへは塊で渡す。
-  constexpr std::int64_t kChunk = 256;
-  const std::string spaces(static_cast<std::size_t>(kChunk), ' ');
-  Stream& stream = machine.streams[index];
-  for (std::int64_t left = count->value; endless || left > 0; left -= endless ? 0 : kChunk) {
-    const auto size = static_cast<std::size_t>(endless || left >= kChunk ? kChunk : left);
-    if (stream.kind == Stream::Kind::Standard) emit_os(index, std::string_view{spaces.data(), size});
-    for (std::size_t at = 0; at < size; ++at) {
-      place_bytes(stream, std::string_view{spaces.data(), 1});
-      advance(stream, U' ', 1);
-    }
+  // 正の Big はどの予算にも収まらないため即座に停止する（BUG-11A）。負の Big と 0 以下は何も書かない。
+  if (count->big_sign > 0) throw ResourceLimit("heap_limit");
+  if (count->big_sign < 0 || count->value <= 0) {
+    machine.ip = goal.cont;
+    return;
   }
+  emit_tab_spaces(machine, index, machine.streams[index], count->value);
   machine.ip = goal.cont;
 }
 

@@ -43,6 +43,11 @@ struct Stream {
   bool unsaved = false;
   // bytes の保存済みの長さ。外部の追記は数えないので、追記先のファイル位置とは限らない。
   std::size_t on_disk = 0;
+  // 予算逼迫時に RAM から解放した保存済み先頭バイト数と、bytes[0] の論理位置（BUG-11A）。
+  std::size_t disk_base = 0;
+  std::size_t base_char_no = 0;
+  std::size_t base_line = 1;
+  std::size_t base_line_pos = 1;
   // 位置を戻して保存済みの部分を書き換えたときと、同じ機械の別の流れが保存したときは末尾追記ではない。
   bool overwrite = false;
   // 読みのファイルは開いた OS ハンドルから必要な分だけ bytes へ足す（全体レビュー推奨2、P1-03）。

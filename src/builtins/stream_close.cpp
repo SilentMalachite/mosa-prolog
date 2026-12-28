@@ -78,19 +78,22 @@ bool write_bytes(const std::filesystem::path& path, std::string_view bytes, std:
   return static_cast<bool>(output);
 }
 
-// ファイルが on_disk より短ければ、外で切られたか消されたので全体を書く。続きを書いた後、縮んだ分の余りを切る。
-bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
+// ファイルが on_disk より短ければ、外で切られたか消されたので全体を書く。disk_base > 0 なら解放済み先頭を残して差分を書く。
+bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base, std::size_t on_disk) {
+  const std::size_t file_offset = disk_base + on_disk;
+  const std::size_t total_size = disk_base + bytes.size();
   std::error_code code;
   const auto size = std::filesystem::file_size(path, code);
-  if (code || size < on_disk) return write_bytes(path, bytes, std::ios::trunc);
+  if (disk_base == 0 && (code || size < on_disk)) return write_bytes(path, bytes, std::ios::trunc);
+  if (code) return false;
   std::fstream output(path, std::ios::binary | std::ios::in | std::ios::out);
   if (!output) return false;
-  output.seekp(static_cast<std::streamoff>(on_disk));
+  output.seekp(static_cast<std::streamoff>(file_offset));
   const std::string_view rest = bytes.substr(on_disk);
   if (!rest.empty()) output.write(rest.data(), static_cast<std::streamsize>(rest.size()));
   output.close();
   if (!output) return false;
-  if (size > bytes.size()) std::filesystem::resize_file(path, bytes.size(), code);
+  if (size > total_size) std::filesystem::resize_file(path, total_size, code);
   return !code;
 }
 
@@ -110,11 +113,11 @@ bool save_file(Stream& stream, bool& recreated) {
     return write_bytes(path, rest, std::ios::app);
   }
   if (stream.sink) {
-    if (stream.on_disk == 0) return stream.sink->write_all(path, stream.bytes);
-    return stream.sink->write_rest(path, stream.bytes, stream.on_disk);
+    if (stream.disk_base == 0 && stream.on_disk == 0) return stream.sink->write_all(path, stream.bytes);
+    return stream.sink->write_rest(path, stream.bytes, stream.disk_base, stream.on_disk);
   }
-  if (stream.on_disk == 0) return write_bytes(path, stream.bytes, std::ios::trunc);
-  return write_rest(path, stream.bytes, stream.on_disk);
+  if (stream.disk_base == 0 && stream.on_disk == 0) return write_bytes(path, stream.bytes, std::ios::trunc);
+  return write_rest(path, stream.bytes, stream.disk_base, stream.on_disk);
 }
 
 // 削除後に append ストリームがファイルを再作成したとき、同じ旧実体を開いていた他の append ストリームも
@@ -156,10 +159,11 @@ void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_app
     // 純粋な末尾追記（std::ios::app）は既存の先頭を切り詰めないため、他の純粋追記ストリームの追記基準位置と未保存分を保つ。
     if (pure_append && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
     // 戻す物の無い流れは、ファイルを比べずに飛ばす（same_file はファイルシステムに尋ねる）。
-    if (stream.mode == Stream::Mode::Read || (!stream.unsaved && stream.on_disk == 0 &&
+    if (stream.mode == Stream::Mode::Read || (!stream.unsaved && stream.on_disk == 0 && stream.disk_base == 0 &&
                                              stream.mode != Stream::Mode::Append)) continue;
     if (!same_file(saved, stream)) continue;
     if (drop) stream.unsaved = false;
+    stream.disk_base = 0;
     stream.on_disk = 0;
     stream.overwrite = true;
   }

@@ -21,17 +21,24 @@ namespace mosa::arith {
 
 namespace {
 
-BigInt magnitude(const BigInt& value) { return value.negative() ? -value : value; }
-
 // |a| / |b|（どちらも 0 でない）を最近接偶数で double にする。商を 2^54 以上 2^56 未満の整数で求め、余りが 0 でない
 // ことを sticky として持てば、丸めの位より下の情報はそれで足りる。非正規化数の範囲では精度を 2^-1074 の位まで縮める。
-// どちらの被演算子も double にしないので、double の範囲の外の Big どうしでも商が範囲の中なら値になる。
-double quotient_magnitude(const BigInt& a, const BigInt& b) {
+// IEEE 754 倍精度の表現可能範囲外（|a| / |b| が 2^1024 以上か 2^-1075 未満）はシフトも除算もせず即座に打ち切る（BUG-11B）。
+double quotient_magnitude(const Impl& machine, const BigInt& a, const BigInt& b) {
   const auto a_bits = static_cast<std::int64_t>(a.bit_length());
   const auto b_bits = static_cast<std::int64_t>(b.bit_length());
-  const std::int64_t shift = 55 - (a_bits - b_bits);
-  const BigQuotient q = shift >= 0 ? divide_truncate(shift_left(a, static_cast<std::uint64_t>(shift)), b)
-                                   : divide_truncate(a, shift_left(b, static_cast<std::uint64_t>(-shift)));
+  const std::int64_t diff = a_bits - b_bits;
+  if (diff > 1025) return std::numeric_limits<double>::infinity();
+  if (diff < -1076) return 0.0;
+  const std::int64_t shift = 55 - diff;
+  check_room(machine, shift >= 0 ? a.bit_length() + static_cast<std::uint64_t>(shift)
+                                 : b.bit_length() + static_cast<std::uint64_t>(-shift));
+  BigInt a_abs;
+  BigInt b_abs;
+  const BigInt& abs_a = a.negative() ? (a_abs = -a) : a;
+  const BigInt& abs_b = b.negative() ? (b_abs = -b) : b;
+  const BigQuotient q = shift >= 0 ? divide_truncate(shift_left(abs_a, static_cast<std::uint64_t>(shift)), abs_b)
+                                   : divide_truncate(abs_a, shift_left(abs_b, static_cast<std::uint64_t>(-shift)));
   // 両方が 0 でなければ、ずらした後の |a| / |b| は 2^54 以上 2^56 未満なので、商はいつも int64 に入る（0 の被演算子は
   // big_divide が先に除く。0 が来れば上のずらしと割り算が先に壊れる）。この確かめが捕まえるのは 2^56 の上限が
   // 破れたときだけで、そのときは 2^1024 以上と同じ無限大を返して、呼ぶ側の float_overflow の道に乗せる。
@@ -177,7 +184,7 @@ Ev big_divide(Impl& machine, const Goal& goal, Num left, Num right) {
   }
   const bool negative = a.negative() != b.negative();
   // 0 / 負の数は、int64 どうしの / と同じく -0.0 になる。
-  const double value = a.is_zero() ? 0.0 : quotient_magnitude(magnitude(a), magnitude(b));
+  const double value = a.is_zero() ? 0.0 : quotient_magnitude(machine, a, b);
   const double signed_value = negative ? -value : value;
   if (std::isinf(signed_value)) {
     if (machine.float_overflow_error) {

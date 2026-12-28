@@ -89,7 +89,8 @@ class WriteTargetHandle {
   [[nodiscard]] bool truncate_to_zero();
   // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。
   [[nodiscard]] bool write_all(const std::filesystem::path& path, std::string_view bytes);
-  [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk);
+  [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
+                                std::size_t on_disk);
   // append モードの末尾追記を同一実体へ行う。実体が削除済みかつパス非存在（m5_tail_gone）のときだけ再作成する。
   [[nodiscard]] bool append_bytes(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk,
                                   bool& recreated);

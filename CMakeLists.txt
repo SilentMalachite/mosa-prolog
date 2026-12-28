@@ -185,6 +185,7 @@ target_sources(mosa_lib PRIVATE
   src/builtins/solutions_answer.cpp
   src/builtins/solutions_goal.cpp
   src/builtins/streams.cpp
+  src/builtins/stream_budget.cpp
   src/builtins/stream_close.cpp
   src/builtins/stream_prop.cpp
   src/builtins/chars.cpp

@@ -129,7 +129,7 @@ bool reject_put_byte(Impl& machine, const Goal& goal, Cell cell, unsigned char& 
   return false;
 }
 
-PullStatus pull_byte(const Impl& machine, Stream& stream) {
+PullStatus pull_byte(Impl& machine, Stream& stream) {
   if (stream.cursor < stream.bytes.size()) return PullStatus::More;
   return pull_stream(machine, stream);
 }
@@ -181,15 +181,21 @@ void emit_os(std::size_t index, unsigned char byte) {
   out.flush();
 }
 
-void place_byte(Stream& stream, unsigned char byte) {
+void place_byte(Impl& machine, Stream& stream, unsigned char byte) {
   if (!keeps_written(stream)) {
     advance_byte(stream);
     return;
   }
   if (stream.cursor > stream.bytes.size()) stream.cursor = stream.bytes.size();
-  note_edit(stream);
-  if (stream.cursor == stream.bytes.size()) stream.bytes.push_back(static_cast<char>(byte));
-  else stream.bytes[stream.cursor] = static_cast<char>(byte);
+  if (stream.mode == Stream::Mode::Append && stream.cursor < stream.bytes.size()) seek_stream_end(stream);
+  if (stream.cursor == stream.bytes.size()) {
+    ensure_stream_budget(machine, 1);
+    note_edit(stream);
+    stream.bytes.push_back(static_cast<char>(byte));
+  } else {
+    note_edit(stream);
+    stream.bytes[stream.cursor] = static_cast<char>(byte);
+  }
   advance_byte(stream);
 }
 
@@ -237,7 +243,7 @@ void run_put_byte(Impl& machine, const Goal& goal) {
   if (reject_put_byte(machine, goal, slot, byte)) return;
   Stream& stream = machine.streams[index];
   if (stream.kind == Stream::Kind::Standard) emit_os(index, byte);
-  place_byte(stream, byte);
+  place_byte(machine, stream, byte);
   machine.ip = goal.cont;
 }
 

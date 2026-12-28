@@ -101,7 +101,7 @@ std::string_view mode_name(Stream::Mode mode) {
   return "append";
 }
 
-std::string_view end_name(const Impl& machine, Stream& stream, bool& io_error) {
+std::string_view end_name(Impl& machine, Stream& stream, bool& io_error) {
   io_error = false;
   if (stream.past_end) return "past";
   // 標準入力の長さは、まだ読んでいない先があるのでバッファでは決まらない。
@@ -370,11 +370,32 @@ PosKind read_position(Impl& machine, Cell cell, Triple& triple) {
   return PosKind::Ok;
 }
 
-bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor, bool& io_error) {
+void advance_spot(const Stream& stream, Triple& spot) {
+  if (stream.data == Stream::Data::Binary) {
+    spot.cursor += 1;
+    spot.char_no += 1;
+    return;
+  }
+  const std::size_t width = text_char_width(stream.bytes, spot.cursor);
+  const bool newline = width == 1 && stream.bytes[spot.cursor] == '\n';
+  spot.cursor += width;
+  spot.char_no += 1;
+  if (newline) {
+    spot.line += 1;
+    spot.line_pos = 1;
+  } else {
+    spot.line_pos += 1;
+  }
+}
+
+bool locate(Impl& machine, Stream& stream, const Triple& want, std::size_t& cursor, bool& io_error) {
   io_error = false;
   if (want.beyond) return false;
   Triple spot;
   spot.cursor = stream.bom_bytes;
+  spot.char_no = stream.base_char_no;
+  spot.line = stream.base_line;
+  spot.line_pos = stream.base_line_pos;
   // 2 進の流れは行を数えないので、行と行の位置は 1 のまま。ほかの行の位置は、読まずに領域の外にする（レビュー M-33）。
   if (stream.data == Stream::Data::Binary && (want.line != spot.line || want.line_pos != spot.line_pos)) return false;
   // 文字の数は前の行の字（改行を含めて 1 行に 1 字以上）と今の行の字の和なので、C >= (L - 1) + (P - 1) で、1 行目なら
@@ -412,21 +433,7 @@ bool locate(const Impl& machine, Stream& stream, const Triple& want, std::size_t
       }
       if (pulled == PullStatus::More) continue;
     }
-    if (stream.data == Stream::Data::Binary) {
-      spot.cursor += 1;
-      spot.char_no += 1;
-      continue;
-    }
-    const std::size_t width = text_char_width(stream.bytes, spot.cursor);
-    const bool newline = width == 1 && stream.bytes[spot.cursor] == '\n';
-    spot.cursor += width;
-    spot.char_no += 1;
-    if (newline) {
-      spot.line += 1;
-      spot.line_pos = 1;
-    } else {
-      spot.line_pos += 1;
-    }
+    advance_spot(stream, spot);
   }
 }
 

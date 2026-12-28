@@ -20,6 +20,7 @@
 
 #include <array>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -89,34 +90,18 @@ void ensure_one_more(std::vector<T>& vec) {
   vec.reserve(std::max(grown, vec.size() + 1));
 }
 
-// 今のヒープ（バイト換算）と開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
-std::size_t stream_bytes_used(const Impl& machine) {
-  std::size_t used = heap_byte_budget(machine.heap.size());
-  for (const Stream& stream : machine.streams) {
-    if (stream.closed) continue;
-    const std::size_t room = std::numeric_limits<std::size_t>::max() - used;
-    used += std::min(room, stream.bytes.size());
-  }
-  return used;
-}
-
-// ヒープ上限のバイト予算の残り。pull_stream と追記の全体読みが、呼ぶたびにこれで数える
-// （全体レビュー推奨2。開いた時点で流れに固定すると、開いた直後の空の流れが互いに引かれず、
-// 合わせて予算の何倍も保持できた。Claude のレビューの M1）。
-std::size_t stream_byte_budget(const Impl& machine) {
-  const std::size_t total = heap_byte_budget(machine.heap.limit());
-  const std::size_t used = stream_bytes_used(machine);
-  return used >= total ? 0 : total - used;
-}
-
 // append モードの既存通常ファイルを同一ハンドルからヒープ予算内で読み切る（P1-08〜P1-13）。
-bool read_all_handle(const Impl& machine, const WriteTargetHandle& handle, std::string& bytes) {
-  const std::size_t budget = stream_byte_budget(machine);
+bool read_all_handle(Impl& machine, const WriteTargetHandle& handle, std::string& bytes) {
+  std::size_t budget = stream_byte_budget(machine);
   std::size_t offset = 0;
   while (true) {
-    if (bytes.size() > budget) throw ResourceLimit("heap_limit");
-    const std::size_t remaining = budget - bytes.size();
+    if (bytes.size() > budget) {
+      if (reclaim_flushed_streams(machine) > 0) budget = stream_byte_budget(machine);
+      if (bytes.size() > budget) throw ResourceLimit("heap_limit");
+    }
     const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, bytes.size()), 8 * 1024 * 1024);
+    if (budget - bytes.size() < want && reclaim_flushed_streams(machine) > 0) budget = stream_byte_budget(machine);
+    const std::size_t remaining = budget - bytes.size();
     const std::size_t take = remaining >= want ? want : remaining + 1;
     std::string chunk(take, '\0');
     const ReadResult got = handle.read_at(offset, chunk);
@@ -322,17 +307,24 @@ struct StagedReader {
 
 // 既存ストリームの bytes へ直接書き込まず一時バッファへ完成形を先読みする。失敗で例外が飛んでも
 // 既存ストリームの bytes・capacity・読み取り口が一切変質せず、I/O 障害は false で切り詰めを中止する（P1-06・P2-02）。
-bool stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
+bool stage_reader(Impl& machine, const Stream& stream, std::size_t& staged_bytes, StagedReader& out) {
   out.full = stream.bytes;
   out.new_pulled = stream.pulled;
   while (true) {
     const std::size_t total = heap_byte_budget(machine.heap.limit());
-    const std::size_t base = stream_bytes_used(machine);
-    const std::size_t room = std::numeric_limits<std::size_t>::max() - base;
-    const std::size_t used = base + std::min(room, staged_bytes);
-    if (used > total) throw ResourceLimit("heap_limit");
-    const std::size_t remaining = total - used;
+    std::size_t base = stream_bytes_used(machine);
+    std::size_t room = std::numeric_limits<std::size_t>::max() - base;
+    std::size_t used = base + std::min(room, staged_bytes);
     const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, out.full.size()), 8 * 1024 * 1024);
+    if (used > total || total - used < want) {
+      if (reclaim_flushed_streams(machine) > 0) {
+        base = stream_bytes_used(machine);
+        room = std::numeric_limits<std::size_t>::max() - base;
+        used = base + std::min(room, staged_bytes);
+      }
+      if (used > total) throw ResourceLimit("heap_limit");
+    }
+    const std::size_t remaining = total - used;
     const std::size_t take = remaining >= want ? want : remaining + 1;
     std::string chunk(take, '\0');
     const ReadResult got = stream.source->read_at(out.new_pulled, chunk);
@@ -345,7 +337,7 @@ bool stage_reader(const Impl& machine, const Stream& stream, std::size_t& staged
   }
 }
 
-bool stage_open_readers(const Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
+bool stage_open_readers(Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
                         std::size_t& staged_bytes) {
   for (std::size_t index = 0; index < machine.streams.size(); ++index) {
     const Stream& stream = machine.streams[index];
@@ -367,13 +359,14 @@ void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noe
   }
 }
 
-// 0B 切り詰め直後に、同じ実体を開いている write（on_disk > 0）と append の既保存基準位置を 0 へ精算する（P1-14）。
+// 0B 切り詰め直後に、同じ実体を開いている write（on_disk > 0 または disk_base > 0）と append の既保存基準位置を 0 へ精算する（P1-14）。
 // unsaved は触らないため、未保存の書き込みや m5_idle 等の既存契約を崩さない。
 void mark_truncated_writers(Impl& machine, const FileIdentity& target) noexcept {
   for (Stream& stream : machine.streams) {
     if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
     if (!stream.file_id || *stream.file_id != target) continue;
-    if (stream.mode == Stream::Mode::Write && stream.on_disk == 0) continue;
+    if (stream.mode == Stream::Mode::Write && stream.on_disk == 0 && stream.disk_base == 0) continue;
+    stream.disk_base = 0;
     stream.on_disk = 0;
     stream.overwrite = true;
   }
@@ -419,8 +412,12 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
   }
-  const std::size_t budget = stream_byte_budget(machine);
-  if (want_bom && (staged_bytes > budget || budget - staged_bytes < 3)) throw ResourceLimit("heap_limit");
+  if (want_bom) {
+    const std::size_t need = staged_bytes > std::numeric_limits<std::size_t>::max() - 3
+                                 ? std::numeric_limits<std::size_t>::max()
+                                 : staged_bytes + 3;
+    ensure_stream_budget(machine, need);
+  }
   if (!target.truncate_to_zero()) {
     machine.heap.truncate(heap_mark);
     return refuse_file(machine, goal, source);
@@ -467,16 +464,23 @@ bool fill_append(Impl& machine, const Goal& goal, Cell source, const std::filesy
 
 // テキスト読みの BOM 判定は先頭 3 バイトだけを読む。pull_stream（最大 64 KiB）を使うと、開いただけの
 // テキスト流れが予算を消費し、パイプ等でも 64 KiB まで待ってしまう。I/O 障害は false を返す（P2-04）。
-bool pull_bom_bytes(const Impl& machine, Stream& made) {
+bool pull_bom_bytes(Impl& machine, Stream& made) {
   if (!made.source) return true;
   while (made.bytes.size() < 3) {
     const std::size_t total = heap_byte_budget(machine.heap.limit());
-    const std::size_t used = stream_bytes_used(machine);
-    const std::size_t room = std::numeric_limits<std::size_t>::max() - used;
-    const std::size_t spent = used + std::min(room, made.bytes.size());
-    if (spent > total) throw ResourceLimit("heap_limit");
-    const std::size_t remaining = total - spent;
+    std::size_t used = stream_bytes_used(machine);
+    std::size_t room = std::numeric_limits<std::size_t>::max() - used;
+    std::size_t spent = used + std::min(room, made.bytes.size());
     const std::size_t need = 3 - made.bytes.size();
+    if (spent > total || total - spent < need) {
+      if (reclaim_flushed_streams(machine) > 0) {
+        used = stream_bytes_used(machine);
+        room = std::numeric_limits<std::size_t>::max() - used;
+        spent = used + std::min(room, made.bytes.size());
+      }
+      if (spent > total) throw ResourceLimit("heap_limit");
+    }
+    const std::size_t remaining = total - spent;
     const std::size_t take = remaining >= need ? need : remaining + 1;
     std::array<char, 3> chunk{};
     const ReadResult got = made.source->read_at(made.pulled, std::span<char>{chunk.data(), take});
@@ -505,7 +509,7 @@ bool prepare_bom(Impl& machine, const OpenChoice& choice, Stream& made) {
     return true;
   }
   if (choice.mode != Stream::Mode::Write || !choice.bom.value_or(false)) return true;
-  if (stream_byte_budget(machine) < 3) throw ResourceLimit("heap_limit");
+  ensure_stream_budget(machine, 3);
   made.bom = true;
   made.bom_bytes = 3;
   made.bytes = "\xEF\xBB\xBF";
@@ -598,7 +602,9 @@ void run_open_string(Impl& machine, const Goal& goal) {
   if (output_bound(machine, goal, stream)) return;
   std::string bytes;
   if (source.tag() == Tag::Atom && atom_text(machine, source) != "[]") {
-    bytes = std::string{atom_text(machine, source)};
+    const std::string_view text = atom_text(machine, source);
+    ensure_stream_budget(machine, text.size());
+    bytes = std::string{text};
   } else {
     const WalkedList walked = walk_list(machine, source);
     if (walked.shape == ListShape::Partial || item_unbound(machine, walked)) {
@@ -611,6 +617,7 @@ void run_open_string(Impl& machine, const Goal& goal) {
       return;
     }
     if (codes_of(machine, goal, walked, bytes)) return;
+    ensure_stream_budget(machine, bytes.size());
   }
   Stream made;
   made.kind = Stream::Kind::Memory;
@@ -626,17 +633,17 @@ void run_open_string(Impl& machine, const Goal& goal) {
 
 }  // namespace
 
-// 追記の初期位置と、set_stream_position 後の追記書き込み時の末尾復帰。再計算のため行・文字番号を頭から数え直す。
+// 追記の初期位置と、set_stream_position 後の追記書き込み時の末尾復帰。解放済み先頭位置（base_*）から数え直す。
 void seek_stream_end(Stream& stream) {
   stream.cursor = stream.bytes.size();
   stream.past_end = false;
-  stream.line = 1;
-  stream.line_pos = 1;
+  stream.line = stream.base_line;
+  stream.line_pos = stream.base_line_pos;
   if (stream.data == Stream::Data::Binary) {
-    stream.char_no = stream.bytes.size();
+    stream.char_no = stream.base_char_no + stream.bytes.size();
     return;
   }
-  stream.char_no = 0;
+  stream.char_no = stream.base_char_no;
   std::size_t index = stream.bom_bytes;
   while (index < stream.bytes.size()) {
     const std::size_t width = text_char_width(stream.bytes, index);
@@ -650,40 +657,6 @@ void seek_stream_end(Stream& stream) {
       stream.line_pos += 1;
     }
   }
-}
-
-PullStatus pull_stream(const Impl& machine, Stream& stream) {
-  if (stream.mode != Stream::Mode::Read) return PullStatus::Eof;
-  // 予算は呼ぶたびに全体から数える（M1）。すでに超えているなら、読まずに止める。ちょうど上限のときは
-  // 1 バイトだけ試して終わりかどうかを見る。読んだ分は足してから超えたら投げるので、止まった後で
-  // 読み直しても中身は抜けない（Claude のレビューの L2）。
-  const std::size_t total = heap_byte_budget(machine.heap.limit());
-  const std::size_t used = stream_bytes_used(machine);
-  if (used > total) throw ResourceLimit("heap_limit");
-  const std::size_t remaining = total - used;
-  if (stream.kind == Stream::Kind::Standard) {
-    const bool returned = standard_input_has_returned();
-    const int byte = standard_input_get();
-    if (byte == std::char_traits<char>::eof()) return PullStatus::Eof;
-    stream.bytes.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
-    if (returned) stream.returned_end = stream.bytes.size();
-    if (remaining == 0) throw ResourceLimit("heap_limit");
-    return PullStatus::More;
-  }
-  if (stream.kind != Stream::Kind::File || !stream.source) return PullStatus::Eof;
-  // 塊は持っている分に合わせて倍に伸ばす。大きな項を読み直す read_term が、塊のたびに頭から読んでも
-  // 全体の仕事が長さの 2 倍ほどで済むため。短く読めたときは終わりと決めず、印を下ろして次で確かめる。
-  // 外で足された分もその次に見える。読み取り口は終わりでも残し、後で足された分も読めるようにする（L3）。
-  const std::size_t want = std::min<std::size_t>(std::max<std::size_t>(65536, stream.bytes.size()), 8 * 1024 * 1024);
-  const std::size_t take = remaining >= want ? want : remaining + 1;
-  std::string chunk(take, '\0');
-  const ReadResult got = stream.source->read_at(stream.pulled, chunk);
-  if (got.status == ReadStatus::Error) return PullStatus::Error;
-  if (got.status == ReadStatus::Eof || got.bytes == 0) return PullStatus::Eof;
-  stream.pulled += got.bytes;
-  stream.bytes.append(chunk.data(), got.bytes);
-  if (got.bytes > remaining) throw ResourceLimit("heap_limit");
-  return PullStatus::More;
 }
 
 std::optional<std::size_t> stream_number(const Impl& machine, Cell number) {

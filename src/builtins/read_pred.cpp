@@ -145,7 +145,7 @@ bool reject_input(Impl& machine, const Goal& goal, const Stream& stream, Cell cu
   return false;
 }
 
-PullStatus pull_byte(const Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
+PullStatus pull_byte(Impl& machine, Stream& stream) { return pull_stream(machine, stream); }
 
 std::string_view rest(const Stream& stream) {
   if (stream.cursor > stream.bytes.size()) return {};
@@ -474,7 +474,7 @@ ReadTerm eof_term(Impl& machine) {
 // 足した分の最後の 2 字だけを見ると、塊の切れ目がたまたま終止符の後ろに来るかファイルが終わるまで足し続け、最初の
 // read がファイル全体を読み込んだ（レビュー 2026-11-20 の H-23）。下見を挟まず塊ごとに読み直すと、塊の上限 8 MiB を
 // 越える項で頭から読む仕事が積もった（引用に . と空白の並ぶ 28 MB のリストで 2.0 秒から 4.0 秒）。
-bool pull_to_mark(const Impl& machine, Stream& stream, bool& ended, bool& io_error, Lexer::Scout& scout) {
+bool pull_to_mark(Impl& machine, Stream& stream, bool& ended, bool& io_error, Lexer::Scout& scout) {
   bool pulled = false;
   const CharConv* conv = &machine.char_conv;
   if (stream.kind != Stream::Kind::Standard) {

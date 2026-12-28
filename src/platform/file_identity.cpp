@@ -2,13 +2,13 @@
 #include "mosa/file_identity.hpp"
 
 #include <atomic>
+#include <limits>
 #include <system_error>
 #include <utility>
 
 #if defined(_WIN32)
 #include <bit>
 #include <cstring>
-#include <limits>
 #include <windows.h>
 #else
 #include <cerrno>
@@ -497,18 +497,23 @@ bool WriteTargetHandle::write_all(const std::filesystem::path& path, std::string
   return ok;
 }
 
-bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
+bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
+                                   std::size_t on_disk) {
   if (!identity_) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - on_disk) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - bytes.size()) return false;
+  const std::size_t file_offset = disk_base + on_disk;
+  const std::size_t total_size = disk_base + bytes.size();
   const HANDLE handle = open_matching_handle(path, *identity_, GENERIC_WRITE | FILE_READ_ATTRIBUTES);
   if (handle == INVALID_HANDLE_VALUE) return false;
   LARGE_INTEGER size_li{};
   bool ok = GetFileSizeEx(handle, &size_li) != 0;
   const auto size = size_li.QuadPart < 0 ? std::size_t{0} : static_cast<std::size_t>(size_li.QuadPart);
-  if (ok && size < on_disk) {
+  if (ok && disk_base == 0 && size < on_disk) {
     ok = write_at_handle(handle, 0, bytes) && resize_handle(handle, bytes.size());
   } else if (ok) {
-    ok = write_at_handle(handle, on_disk, bytes.substr(on_disk));
-    if (ok && size > bytes.size()) ok = resize_handle(handle, bytes.size());
+    ok = write_at_handle(handle, file_offset, bytes.substr(on_disk));
+    if (ok && size > total_size) ok = resize_handle(handle, total_size);
   }
   CloseHandle(handle);
   return ok;
@@ -662,16 +667,21 @@ bool WriteTargetHandle::write_all(const std::filesystem::path& path, std::string
   return pwrite_all_fd(fd, 0, bytes) && ftruncate_fd(fd, bytes.size());
 }
 
-bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t on_disk) {
+bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
+                                   std::size_t on_disk) {
   if (!open_ || !identity_) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - on_disk) return false;
+  if (disk_base > std::numeric_limits<std::size_t>::max() - bytes.size()) return false;
+  const std::size_t file_offset = disk_base + on_disk;
+  const std::size_t total_size = disk_base + bytes.size();
   const int fd = to_fd(raw_);
   if (fd_replaced_by_dir(fd, path)) return false;
   struct stat st{};
   if (::fstat(fd, &st) != 0) return false;
   const auto size = st.st_size < 0 ? std::size_t{0} : static_cast<std::size_t>(st.st_size);
-  if (size < on_disk) return pwrite_all_fd(fd, 0, bytes) && ftruncate_fd(fd, bytes.size());
-  if (!pwrite_all_fd(fd, on_disk, bytes.substr(on_disk))) return false;
-  if (size > bytes.size()) return ftruncate_fd(fd, bytes.size());
+  if (disk_base == 0 && size < on_disk) return pwrite_all_fd(fd, 0, bytes) && ftruncate_fd(fd, bytes.size());
+  if (!pwrite_all_fd(fd, file_offset, bytes.substr(on_disk))) return false;
+  if (size > total_size) return ftruncate_fd(fd, total_size);
   return true;
 }
 
