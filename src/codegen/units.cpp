@@ -108,6 +108,8 @@ void note_source_file(Project& project, const std::string& key) {
 // .pl: 翻訳のときに開いたファイルのうちプログラムの物を埋め込み、モジュールごとの単位を出す。ライブラリは同梱の一覧へ。
 void plan_pl(Machine& machine, const TranslationLog& log, std::size_t number, Project& project, Entry& entry,
              std::vector<Library>& libraries) {
+  // 分岐内のみで読まれたモジュールへの M:G を直接呼び出しへ平坦化せず :/2 経由に保つ（BUG-09D）。
+  engine_impl(machine).startup_modules = startup_module_names(engine_impl(machine), log);
   const std::vector<UnitPlan> units = plan_units(engine_impl(machine), log);
   const std::vector<PredKey> interpreted = opaque_preds(log);
   const std::vector<std::string> keys = embed_keys(log);

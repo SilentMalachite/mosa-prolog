@@ -9,6 +9,7 @@
 #include "codegen/build.hpp"
 #include "codegen/codegen.hpp"
 #include "machine/internal.hpp"
+#include "mosa/exe_path.hpp"
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
@@ -516,6 +517,69 @@ void check_dot_list_warnings() {
   check(defined.ok && defined.warnings.empty(), "defined dot/2 emits no warnings: " + defined.warnings);
 }
 
+// BUG-09C: 先頭文字制約（ASCII 英字または '_'）と CMake CMP0037 / 生成器予約名の網羅を確かめる。
+void check_target_names() {
+  using mosa::codegen::target_name;
+  for (const std::string_view bad : {"./-foo.pl", "-bar.pl", "0test.pl", "preinstall.pl", "depend.pl",
+                                     "list_install_components.pl", "PREINSTALL.pl", "all_build.pl",
+                                     "NightlyMemoryCheck.pl"}) {
+    check(target_name(bad) == "app", std::string{bad} + " -> app (got " + target_name(bad) + ")");
+  }
+  check(target_name("_ok_1.pl") == "_ok_1", "_ok_1 preserved");
+  check(target_name("hello-world.pl") == "hello-world", "hello-world preserved");
+  check(target_name("build.pl") == "build", "build preserved");
+}
+
+// BUG-09A: skipped_goal を持つファイルの公開未定義は警告へ降格し、構文エラー許容後の他モジュール修飾節で
+// 誤エラーや指紋不一致を起こさない。
+void check_skipped_goal_export_and_qualified_syntax() {
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_bug09a";
+  std::filesystem::create_directories(dir);
+  write_file(dir / "m.pl", ":- module(m, [p/1]).\n:- assertz(p(ok)).\n");
+  const auto m_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "m.pl"), {});
+  check(m_proj.ok && has(m_proj.warnings, "m:p/1"),
+        "skipped_goal export warns instead of failing: " + m_proj.diagnostic + m_proj.warnings);
+  write_file(dir / "ra.pl", ":- module(ra, []).\n:- reexport(m).\n");
+  write_file(dir / "rb.pl", ":- module(rb, []).\n:- reexport(m).\n");
+  write_file(dir / "rmain.pl", ":- use_module(ra).\n:- use_module(rb).\n");
+  const auto r_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "rmain.pl"), {});
+  check(r_proj.ok && has(r_proj.warnings, "rb.pl:1:1: ") && has(r_proj.warnings, "p/1"),
+        "second reexport of skipped_goal module warns: " + r_proj.diagnostic + r_proj.warnings);
+  write_file(dir / "a.pl", ":- module(a, [p/1, q/1]).\nq(1).\n");
+  write_file(dir / "qmain.pl", ":- use_module(a).\n:- true, op(200, fx, @).\na:p(@ x).\n");
+  const auto q_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "qmain.pl"), {});
+  check(q_proj.ok, "qualified clause after syntax-error skip ok: " + q_proj.diagnostic);
+  const auto* unit = find_file(q_proj, "u1.cpp");
+  check(unit != nullptr && !has(unit->text, "NativeEntry{"), "syntax_opaque module falls back to IR");
+}
+
+bool has_lib(const std::vector<std::string>& libs, std::string_view name) {
+  return std::find(libs.begin(), libs.end(), name) != libs.end();
+}
+
+// BUG-09B: 標準ライブラリの実体を素パスで先に開いても、同梱ライブラリが libraries から脱落しないこと。
+void check_plain_path_library_bundle() {
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_bug09b";
+  std::filesystem::create_directories(dir);
+  const auto rt_dir = mosa::default_runtime_dir();
+  mosa::codegen::ProjectOptions options;
+  options.runtime_dir = mosa::utf8_from_path(rt_dir);
+  const std::string lists_path = mosa::utf8_from_path(rt_dir / "lib" / "lists.pl");
+  write_file(dir / "plain_lists.pl", ":- use_module('" + lists_path + "').\nmain :- append([1], [2], _).\n");
+  const auto lp = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "plain_lists.pl"), options);
+  check(lp.ok && lp.warnings.empty(), "plain lists ok: " + lp.diagnostic + lp.warnings);
+  check(has_lib(lp.libraries, "lists"), "plain lists keeps lists in project.libraries");
+  const auto* main_file = find_file(lp, "main.cpp");
+  check(main_file != nullptr && has(main_file->text, "bundle_library(std::string_view{\"lists\""),
+        "plain lists bundles lists");
+  check(find_file(lp, "u1.cpp") != nullptr, "plain lists emits u1.cpp");
+  const std::string apply_path = mosa::utf8_from_path(rt_dir / "lib" / "apply.pl");
+  write_file(dir / "plain_apply.pl",
+             ":- use_module('" + apply_path + "').\n:- use_module(library(apply)).\nmain :- true.\n");
+  const auto ap = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "plain_apply.pl"), options);
+  check(ap.ok && has_lib(ap.libraries, "apply"), "plain apply then library(apply) bundles apply: " + ap.diagnostic);
+}
+
 int main() {
   project_modules();
   project_opaque();
@@ -533,5 +597,8 @@ int main() {
   nmake_paths();
   cmake_bracket_paths();
   check_dot_list_warnings();
+  check_target_names();
+  check_skipped_goal_export_and_qualified_syntax();
+  check_plain_path_library_bundle();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

@@ -35,22 +35,34 @@ bool mark_opaque(TranslationLog* log) {
   return true;
 }
 
+void mark_module_opaque(const Impl& machine, TranslationLog& log, std::uint32_t module_name) {
+  const Module* module = find_module(machine, module_name);
+  if (module == nullptr || module->file.empty()) return;
+  for (TranslationLog::File& file : log.files) {
+    if (file.key == module->file) file.opaque = true;
+  }
+}
+
 FileNote::FileNote(Impl& machine, std::string_view origin, std::string_view source) : log(machine.translation) {
   if (log == nullptr) return;
   outer = log->current;
   if (origin.empty()) return;
   const auto key = utf8_from_path(canonical_key(path_from_utf8(origin)));
-  for (std::size_t index = 0; index < log->files.size(); ++index) {
-    if (log->files[index].key == key) log->current = index;
-  }
-  if (log->current != outer) return;
   // library(Name) で開いた物はその探索の根、ライブラリから素のパスや include で開いた物は親と同じ根。
   std::string root;
   for (const TranslationLog::LibraryOpen& open : log->library_opens) {
     if (open.key == key) root = open.root;
   }
   if (root.empty() && outer < log->files.size()) root = log->files[outer].library_root;
-  TranslationLog::File file{key, std::string{source}, 0, 0, !root.empty()};
+  const bool is_library = !root.empty();
+  // 素パス版（library=false）とライブラリ版（library=true）を別エントリとして共存させ、素パス先行時の同梱脱落を防ぐ（BUG-09B）。
+  for (std::size_t index = 0; index < log->files.size(); ++index) {
+    if (log->files[index].key == key && log->files[index].library == is_library) {
+      log->current = index;
+      return;
+    }
+  }
+  TranslationLog::File file{key, std::string{source}, 0, 0, is_library};
   file.library_root = std::move(root);
   // 分岐の中で初めて開いたファイルは、起動時の読み込みが読むとは限らない（ADR 0027、計画の「設計との違い」4）。
   file.in_branch = log->open_conditions > 0;
@@ -75,7 +87,11 @@ FileNote::~FileNote() {
   log->current = outer;
 }
 
-bool FileNote::tolerate_syntax() const { return mark_opaque(log); }
+bool FileNote::tolerate_syntax() const {
+  if (!mark_opaque(log)) return false;
+  log->syntax_opaque = true;
+  return true;
+}
 void FileNote::first_term(const ReadTerm& read) const {
   if (log == nullptr || log->current >= log->files.size() || log->files[log->current].line != 0) return;
   log->files[log->current].line = read.line;

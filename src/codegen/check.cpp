@@ -188,12 +188,14 @@ const TranslationLog::File* module_file(const Impl& machine, const TranslationLo
 
 }  // namespace
 
-// ビルド時に取らなかった分岐を持つファイルのモジュールは、その分岐が定義するかもしれないので、呼び手が止めずに
-// 警告にする。untaken でその 2 つを分けて答える（ADR 0027）。reexport した述語は、定義したモジュールのファイルの
-// 取らなかった分岐でも警告の側に入れる。
+// ビルド時に取らなかった分岐または飛ばした一般指令を持つファイルのモジュールは、実行時に定義しうるので、
+// 呼び手が止めずに警告にする。untaken でその 2 つを分けて答える（ADR 0027、BUG-09A）。reexport した述語は、
+// 定義したモジュールのファイルの印でも警告の側に入れる。
 std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& log, const DisplayNames& names,
                                          bool untaken) {
   std::vector<std::string> lines;
+  // 構文エラーで読めなかった項は他モジュール修飾節（M:Head）であり得るため、未定義誤検出を止める（BUG-09A）。
+  if (log.syntax_opaque) return lines;
   for (const Module& module : machine.modules) {
     const auto file = log_file(log, module.file);
     // 読めなかったファイルのモジュールは、定義が翻訳器に見えないので確かめない。
@@ -207,7 +209,9 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
       const TranslationLog::File* from =
           key.module == module.name ? nullptr : module_file(machine, log, key.module);
       if (from != nullptr && from->opaque) continue;
-      if ((log.files[*file].untaken_branch || (from != nullptr && from->untaken_branch)) != untaken) continue;
+      const bool maybe_runtime = log.files[*file].untaken_branch || log.files[*file].skipped_goal ||
+                                 (from != nullptr && (from->untaken_branch || from->skipped_goal));
+      if (maybe_runtime != untaken) continue;
       // 組込を公開し直す export（library(lists) の length/2。SPEC 第5節の表）は定義がある物とみなす。
       if (find_pred(machine, key) != nullptr || declared_only(machine, key.module, key.name, key.arity) ||
           is_builtin_procedure(machine, key.name, key.arity)) {

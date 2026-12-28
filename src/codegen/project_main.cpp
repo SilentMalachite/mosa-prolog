@@ -11,6 +11,7 @@
 
 #include "mosa/path_text.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -59,7 +60,7 @@ std::string source_lines(const Impl& machine, const TranslationLog& log, const P
   }
   // 指令の embed_link とは別に、親ファイルの無いゴール形式からも実体を引けるようにする（CR-07）。
   for (const auto& open : log.library_opens) {
-    const auto file = log_file(log, open.key);
+    const auto file = log_library_file(log, open.key);
     if (!file) continue;
     const LibraryPlan* library = library_of(plan, *file);
     if (library == nullptr || open.name == library->name || open.name == library->name + ".pl") continue;
@@ -72,8 +73,13 @@ std::string source_lines(const Impl& machine, const TranslationLog& log, const P
 // この機械の埋め込みから引くため（一覧は library(Name) の形と、そこへ解決した素のパスが引く。鍵はどちらも library/<語幹>.pl）。
 std::string embed_lines(const TranslationLog& log, const ProjectPlan& plan) {
   std::string out;
+  std::vector<std::string_view> embedded;
   for (std::size_t index = 0; index < log.files.size(); ++index) {
-    out += "  mosa::rt::embed(*machine, " + string_literal(plan.keys[index]) + ", file" + std::to_string(index) + ");\n";
+    // 素パス版とライブラリ版が同じ埋め込み鍵を持つ場合でも embed は 1 回だけ行う（BUG-09B）。
+    if (std::find(embedded.begin(), embedded.end(), plan.keys[index]) == embedded.end()) {
+      embedded.push_back(plan.keys[index]);
+      out += "  mosa::rt::embed(*machine, " + string_literal(plan.keys[index]) + ", file" + std::to_string(index) + ");\n";
+    }
     // 記号リンクや絶対パスでも、起動先のディスクで引き直さず翻訳時と同じ同梱ファイルを開く（R04）。
     for (const SourceLink& link : log.files[index].links) {
       const auto target = log_file(log, link.key);

@@ -353,6 +353,69 @@ void check_write_agreement_status(const std::filesystem::path& root) {
   std::filesystem::permissions(pair_md, rw, std::filesystem::perm_options::replace, ec);
 }
 
+void dummy_native_proc(mosa::Machine::Impl& machine, mosa::rt::Regs& /*regs*/, std::uint64_t /*frame*/,
+                       std::uint32_t /*state*/) {
+  mosa::rt::fail(machine);
+}
+
+std::string& stored_root_unit_name() {
+  static std::string name;
+  return name;
+}
+
+std::string& stored_sub_unit_name() {
+  static std::string name;
+  return name;
+}
+
+mosa::rt::NativeUnit dummy_sub_unit(std::string_view source) {
+  static constinit mosa::rt::UnitTag tag{};
+  static constexpr std::array<mosa::rt::NativeEntry, 1> entries{
+      mosa::rt::NativeEntry{"sub", "sub_p", 1, 0, &dummy_native_proc}};
+  return mosa::rt::NativeUnit{stored_sub_unit_name(), source, &tag, entries, {}, {}};
+}
+
+mosa::rt::NativeUnit dummy_root_unit(std::string_view source) {
+  static constinit mosa::rt::UnitTag tag{};
+  return mosa::rt::NativeUnit{stored_root_unit_name(), source, &tag, {}, {}, {}};
+}
+
+// BUG-09D。diff_main は非ルート単位に install_loaded_unit を使い、実行時に未ロードのサブファイルを強制ロードしない。
+void check_diff_main_unloaded_subunit(const std::filesystem::path& root) {
+  const auto dir = root / "diff_main_unloaded";
+  const auto sub_dir = dir / "fixtures";
+  std::filesystem::create_directories(sub_dir);
+  const std::string sub_src = ":- module(sub, [sub_p/1]).\n:- initialization(assertz(user:sub_ran)).\nsub_p(1).\n";
+  const std::string root_src =
+      ":- dynamic(flag/0).\n:- dynamic(sub_ran/0).\n:- assertz(flag).\n"
+      ":- if(\\+ flag).\n:- use_module('fixtures/sub').\n:- endif.\n"
+      "test(not_ran, \\+ sub_ran, true).\n";
+  put(sub_dir / "sub.pl", sub_src);
+  put(dir / "root.pl", root_src);
+  const std::string root_key = mosa::utf8_from_path(dir / "root.pl");
+  const std::string sub_key = mosa::utf8_from_path(sub_dir / "sub.pl");
+  stored_root_unit_name() = root_key;
+  stored_sub_unit_name() = sub_key;
+  const mosa::DiffSource assembled = mosa::diff_source(dir / "root.pl");
+  const std::array<std::string_view, 1> root_parts{assembled.source};
+  const std::array<std::string_view, 1> sub_parts{sub_src};
+  const std::array<mosa::rt::DiffFile, 2> files{
+      mosa::rt::DiffFile{root_key, root_parts, &dummy_root_unit},
+      mosa::rt::DiffFile{sub_key, sub_parts, &dummy_sub_unit}};
+  const std::array<mosa::rt::DiffEntry, 1> entries{mosa::rt::DiffEntry{files, 1, 1}};
+  std::vector<std::string> args{"mosa_diff", mosa::utf8_from_path(dir)};
+  std::vector<char*> argv;
+  for (std::string& arg : args) argv.push_back(arg.data());
+  std::ostringstream captured;
+  std::ostringstream out_captured;
+  auto* old_err = std::cerr.rdbuf(captured.rdbuf());
+  auto* old_out = std::cout.rdbuf(out_captured.rdbuf());
+  const int code = mosa::rt::diff_main(static_cast<int>(argv.size()), argv.data(), {}, entries);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  mosa_test::check(code == 0, "diff_main skips unloaded subunit without diff_not_attached: " + out_captured.str());
+}
+
 }  // namespace
 
 int main() {
@@ -372,6 +435,7 @@ int main() {
   check_protect_unrelated_json(root);
   check_protect_symlinks(root);
   check_diff_main_guard(root);
+  check_diff_main_unloaded_subunit(root);
   check_empty_prefixes(root);
   check_write_agreement_status(root);
   std::filesystem::remove_all(root, error);

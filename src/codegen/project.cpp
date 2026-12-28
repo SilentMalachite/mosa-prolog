@@ -152,12 +152,15 @@ namespace {
 
 // 同じ鍵で 2 つのファイルは埋め込めない（実行ファイルの中で区別できない）。先に入れた方が黙って勝つのではなく、翻訳の段で
 // 両方のファイルを挙げて断る。鍵は正規化して比べる。同梱ライブラリの名前は鍵から作るので、名前の重なりも同じ比べ方で分かる。
-std::optional<std::string> duplicate_diagnostic(const Impl& machine, const ProjectPlan& plan, const DisplayNames& names) {
+std::optional<std::string> duplicate_diagnostic(const Impl& machine, const TranslationLog& log,
+                                                const ProjectPlan& plan, const DisplayNames& names) {
   std::vector<std::string> canonical;
   for (const std::string& key : plan.keys) canonical.push_back(utf8_from_path(embedded_key(path_from_utf8(key))));
   for (std::size_t first = 0; first < canonical.size(); ++first) {
     for (std::size_t second = first + 1; second < canonical.size(); ++second) {
       if (canonical[first] != canonical[second]) continue;
+      // 同一実体ファイルが素パス版（library=false）とライブラリ版（library=true）で並ぶ場合は重複ではない（BUG-09B）。
+      if (log.files[first].key == log.files[second].key) continue;
       return message_text(machine, "mosac_duplicate_key", {names[first], names[second], plan.keys[second]});
     }
   }
@@ -208,6 +211,8 @@ Project fail_with(std::string diagnostic) {
   return project;
 }
 
+}  // namespace
+
 // 実行ファイルが起動時に読むモジュール。条件の分岐の中で初めて開いたファイルのモジュール（プログラムのファイルも
 // ライブラリも）は、起動時に別の分岐を取れば読まれないので入れない（ADR 0027）。
 std::vector<std::uint32_t> startup_module_names(const Impl& machine, const TranslationLog& log) {
@@ -220,17 +225,23 @@ std::vector<std::uint32_t> startup_module_names(const Impl& machine, const Trans
   return names;
 }
 
+namespace {
+
 bool any_opaque(const TranslationLog& log) {
+  if (log.syntax_opaque) return true;
   return std::any_of(log.files.begin(), log.files.end(), [](const TranslationLog::File& file) { return file.opaque; });
 }
 
 }  // namespace
 
 // 読めなかったファイルに節がある述語。生成関数を出さず、起動時の読み込みが IR のまま動かす。
+// syntax_opaque が真のときは他モジュール修飾節が欠けうるため、非ライブラリ節も IR に落とす（BUG-09A）。
 std::vector<PredKey> opaque_preds(const TranslationLog& log) {
   std::vector<PredKey> keys;
   for (const TranslationLog::Site& site : log.sites) {
-    if (log.files[site.file].opaque) keys.push_back(site.pred);
+    if (log.files[site.file].opaque || (log.syntax_opaque && !log.files[site.file].library)) {
+      keys.push_back(site.pred);
+    }
   }
   return keys;
 }
@@ -263,7 +274,7 @@ Project build_project(Machine& machine, const TranslationLog& log, std::string_v
   const Impl& impl = engine_impl(machine);
   ProjectPlan plan{plan_units(impl, log), {}, embed_keys(log)};
   plan.libraries = plan_libraries(log, options, plan.keys);
-  if (const auto duplicate = duplicate_diagnostic(impl, plan, display_names(log, path))) return fail_with(*duplicate);
+  if (const auto duplicate = duplicate_diagnostic(impl, log, plan, display_names(log, path))) return fail_with(*duplicate);
   const std::vector<PredKey> interpreted = opaque_preds(log);
   Project project;
   project.ok = true;
@@ -314,17 +325,25 @@ bool load_catalogs(Machine& machine) {
 // CMake の名前に使える文字だけなら原文の名前、ほかは app にする。
 std::string target_name(std::string_view root) {
   const std::string stem = utf8_from_path(path_from_utf8(root).stem());
-  bool plain = !stem.empty();
+  const auto is_alpha = [](char unit) {
+    return (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z');
+  };
+  bool plain = !stem.empty() && (is_alpha(stem.front()) || stem.front() == '_');
+  std::string lower;
+  lower.reserve(stem.size());
   for (const char unit : stem) {
-    const bool alnum = (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9');
-    plain = plain && (alnum || unit == '_' || unit == '-');
+    const bool digit = unit >= '0' && unit <= '9';
+    plain = plain && (is_alpha(unit) || digit || unit == '_' || unit == '-');
+    lower.push_back(unit >= 'A' && unit <= 'Z' ? static_cast<char>(unit - 'A' + 'a') : unit);
   }
-  // CMake が予約する目標の名前は configure で通らない（生成器が作る目標と、CMake 自身の目標）。
-  constexpr std::array<std::string_view, 13> reserved{"all",          "clean",   "install",      "help",
-                                                      "test",         "package", "package_source", "edit_cache",
-                                                      "rebuild_cache", "ALL_BUILD", "ZERO_CHECK", "RUN_TESTS",
-                                                      "INSTALL"};
-  const bool taken = std::find(reserved.begin(), reserved.end(), stem) != reserved.end();
+  // CMake CMP0037 / Unix Makefiles / Ninja / Visual Studio / CTest / CPack の予約名は configure で衝突する（BUG-09C）。
+  constexpr std::array<std::string_view, 19> reserved{
+      "all",           "clean",      "install",       "help",
+      "test",          "package",    "package_source", "edit_cache",
+      "rebuild_cache", "depend",     "preinstall",    "list_install_components",
+      "all_build",     "zero_check", "run_tests",     "experimental",
+      "nightly",       "continuous", "nightlymemorycheck"};
+  const bool taken = std::find(reserved.begin(), reserved.end(), lower) != reserved.end();
   return plain && !taken ? stem : "app";
 }
 
@@ -332,6 +351,14 @@ std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view 
   if (key.empty()) return std::nullopt;
   for (std::size_t index = 0; index < log.files.size(); ++index) {
     if (log.files[index].key == key) return index;
+  }
+  return std::nullopt;
+}
+
+std::optional<std::size_t> log_library_file(const TranslationLog& log, std::string_view key) {
+  if (key.empty()) return std::nullopt;
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    if (log.files[index].library && log.files[index].key == key) return index;
   }
   return std::nullopt;
 }
@@ -351,7 +378,7 @@ struct TranslationScope {
 // ファイルのモジュール名のアトムはこの機械の表に写す（H-28、BUG-03）。
 void merge_library_log(Impl& program, TranslationLog& log, const Impl& source, TranslationLog& extra) {
   for (TranslationLog::File& file : extra.files) {
-    if (!file.library || log_file(log, file.key)) continue;
+    if (!file.library || log_library_file(log, file.key)) continue;
     if (file.module) file.module = program.atoms.intern(source.atoms.name(*file.module));
     log.files.push_back(std::move(file));
   }
@@ -368,7 +395,7 @@ void merge_library_log(Impl& program, TranslationLog& log, const Impl& source, T
 bool already_loaded_library(const Impl& program, const TranslationLog& log, std::string_view name) {
   for (const auto& open : log.library_opens) {
     if (open.name != name) continue;
-    const auto file = log_file(log, open.key);
+    const auto file = log_library_file(log, open.key);
     if (!file) continue;
     const TranslationLog::File& entry = log.files[*file];
     if (!entry.library || entry.in_branch || !entry.module) continue;

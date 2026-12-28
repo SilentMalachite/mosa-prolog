@@ -173,7 +173,8 @@ foreach(standalone_case uncaught_message use_lists use_dcg include plain_use sub
     cond_goal_mod cond_goal_lib cond_build_fail cond_else_build cond_consult_if cond_consult_elif cond_half_main
     cond_half_lib cond_clause_fail cond_clause_late cond_after_apart cond_after_late debugger_state
     takeover_lists takeover_apply reattach_tail catalog_goal_lib
-    goal_lib_clobber goal_lib_root goal_lib_multifile)
+    goal_lib_clobber goal_lib_root goal_lib_multifile
+    skipped_export qualified_syntax_op plain_lists_bundle)
   add_test(NAME standalone_${standalone_case} COMMAND ${CMAKE_COMMAND}
     -DMOSAC=$<TARGET_FILE:mosac> -DCASE=${standalone_case} -DSRC=${CMAKE_SOURCE_DIR}/tests/mosac
     -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/standalone_${standalone_case} "-DCXX=${mosac_build_cxx}"
@@ -336,7 +337,7 @@ add_test(NAME diff_codegen_smoke COMMAND ${CMAKE_COMMAND}
   -DMOSATEST=$<TARGET_FILE:mosatest> -DDIR=tests/mosac/diff_smoke
   -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/diff_codegen_smoke
   "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
-  "-DREQUIRE=smoke.pl" "-DATTACHED=smoke.pl" -DROOT=${CMAKE_SOURCE_DIR}
+  "-DREQUIRE=smoke.pl;cond_unit.pl" "-DATTACHED=smoke.pl;cond_unit.pl" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
 set_tests_properties(diff_codegen_smoke PROPERTIES ENVIRONMENT "${mosatest_bench_env}" TIMEOUT 600)
 

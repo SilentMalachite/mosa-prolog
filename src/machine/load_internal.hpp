@@ -216,6 +216,8 @@ void note_site(Impl& machine, PredKey key, std::size_t line);
 // 飛ばしたゴールの op/3 は後の項の読みを変えうるので、翻訳の読みで誤りになった項も起動時には読めるかもしれない
 // （計画 Task 5）。誤りにせず、このファイルの述語を IR のまま動かす印を付ける。飛ばしたゴールが無ければ誤りのまま。
 [[nodiscard]] bool mark_opaque(TranslationLog* log);
+// 限定した頭（M:Head）の節を起動時に任せるとき、M を宣言したファイルにも opaque 印を付ける（BUG-09A、I2）。
+void mark_module_opaque(const Impl& machine, TranslationLog& log, std::uint32_t module_name);
 
 // 翻訳のときに開いたファイルの原文を書き留め、読み終えるまで節の行き先にする。include を 2 回読んでも 1 つ。
 // library(_) で開いたファイルと、そこから開いたファイルはライブラリとして印を付ける（翻訳は Task 10）。

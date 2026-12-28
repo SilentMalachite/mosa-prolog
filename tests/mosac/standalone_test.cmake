@@ -7,7 +7,8 @@
 #           cond_goal_mod|cond_goal_lib|cond_build_fail|cond_else_build|cond_consult_if|cond_consult_elif|
 #           cond_half_main|cond_half_lib|cond_clause_fail|cond_clause_late|cond_after_apart|cond_after_late|debugger_state|
 #           takeover_lists|takeover_apply|reattach_tail|catalog_goal_lib|
-#           goal_lib_clobber|goal_lib_root|goal_lib_multifile>
+#           goal_lib_clobber|goal_lib_root|goal_lib_multifile|
+#           skipped_export|qualified_syntax_op|plain_lists_bundle>
 #   -DSRC=<tests/mosac>
 #   -DWORK=<一時ディレクトリ> -DCXX=<コンパイラ。空なら mosac の既定> -DEXE_SUFFIX=<.exe など> -P standalone_test.cmake
 # CTest は MOSA_LIB を外し（ENVIRONMENT_MODIFICATION）、LANG=ja_JP.UTF-8 を与える。
@@ -136,6 +137,24 @@ elseif(CASE STREQUAL "goal_lib_multifile")
   set(program goal_multifile)
   file(COPY "${SRC}/mflib" DESTINATION "${WORK}/src")
   set(library_env "MOSA_LIB=${WORK}/src/mflib")
+elseif(CASE STREQUAL "skipped_export")
+  set(sources skipped_export.pl skipped_export_m.pl)
+  set(program skipped_export)
+elseif(CASE STREQUAL "qualified_syntax_op")
+  set(sources qualified_syntax_op.pl qualified_op_a.pl)
+  set(program qualified_syntax_op)
+elseif(CASE STREQUAL "plain_lists_bundle")
+  # BUG-09B: mosac の隣の lib/lists.pl を素パスで先に開いても、翻訳済み lists が同梱・リンクされる。
+  get_filename_component(mosac_dir "${MOSAC}" DIRECTORY)
+  set(lists_abs "${mosac_dir}/lib/lists.pl")
+  file(TO_CMAKE_PATH "${lists_abs}" lists_cmake)
+  string(REPLACE "'" "''" lists_escaped "${lists_cmake}")
+  file(WRITE "${WORK}/src/plain_lists_bundle.pl"
+    ":- use_module('${lists_escaped}').\n"
+    ":- initialization(main, main).\n"
+    "main :- append([1], [2], R), write(R), nl, atom_length(_, _).\n")
+  set(sources)
+  set(program plain_lists_bundle)
 else()
   message(FATAL_ERROR "unknown case ${CASE}")
 endif()
@@ -173,12 +192,20 @@ if(CASE STREQUAL "goal_use_late")
   if(NOT warning_count EQUAL 1 OR NOT warnings MATCHES "lists:append/3" OR warnings MATCHES "maplist")
     fail("only the call to lists:append/3 must be warned about")
   endif()
-elseif(NOT CASE STREQUAL "cond_export" AND err MATCHES "\\.pl:[0-9]+: (Warning|警告): ")
+elseif(NOT CASE STREQUAL "cond_export" AND NOT CASE STREQUAL "skipped_export" AND err MATCHES "\\.pl:[0-9]+: (Warning|警告): ")
   fail("unexpected undefined-call warning")
 endif()
 if(CASE STREQUAL "cond_export" AND NOT err MATCHES "answer/1 を export したが定義が無い" AND
    NOT err MATCHES "exported procedure answer/1 is not defined")
   fail("an undefined export in a file with a branch not taken must be a warning")
+endif()
+if(CASE STREQUAL "skipped_export" AND NOT err MATCHES "p/1 を export したが定義が無い" AND
+   NOT err MATCHES "exported procedure p/1 is not defined")
+  fail("an undefined export in a file with a skipped goal must be a warning")
+endif()
+# BUG-09B: 素パスで lib/lists.pl を開いても、翻訳済み library(lists) の書庫がリンク対象から落ちない。
+if(CASE STREQUAL "plain_lists_bundle" AND NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_lists")
+  fail("plain-path lib/lists.pl must still link mosa_pl_lists")
 endif()
 
 # library(lists) は mosac の隣の lib/lists.pl と同じ原文なので、翻訳済みの単位 pl/ の書庫を結ぶ。
@@ -455,6 +482,19 @@ elseif(CASE STREQUAL "goal_lib_multifile")
   list(GET trace_lines 1 second_trace)
   if(NOT first_trace MATCHES "^main :- " OR NOT second_trace STREQUAL "mf_hook(base).")
     fail("mf_hook(base). must be traced exactly once before goal_mf detaches it")
+  endif()
+elseif(CASE STREQUAL "skipped_export")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "ok\n" OR NOT err STREQUAL "")
+    fail("skipped_goal export defined at runtime")
+  endif()
+elseif(CASE STREQUAL "qualified_syntax_op")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "x\n" OR NOT err STREQUAL "")
+    fail("qualified clause after syntax-error skip")
+  endif()
+elseif(CASE STREQUAL "plain_lists_bundle")
+  if(NOT code EQUAL 2 OR NOT out STREQUAL "[1,2]\n" OR
+     NOT err MATCHES "^警告: ゴールは例外を送出しました: error\\(instantiation_error,")
+    fail("plain-path lib/lists.pl standalone exception formatting")
   endif()
 elseif(CASE STREQUAL "cond_half_main" OR CASE STREQUAL "cond_half_lib")
   # 分岐の中の use_module が途中で失敗したモジュールのファイルは、その前に別のモジュール（cond_half_q と

@@ -101,16 +101,26 @@ std::size_t attached_count(Machine& machine) {
   return count;
 }
 
-// 根の単位が include や use_module で読んだモジュールのファイルは、その単位の install_unit が付けるだけになる。
+// 根の単位が include や use_module で読んだモジュールのファイルは、その単位の install_loaded_unit が付けるだけになる。
 // 単位の無い根（どの機械でも読めない原文）はインタプリタ側と同じ読み方で、同じ失敗の字面を出す。
-// attached には付け終えた直後の数を入れる（ADR 0009 の 3。出した生成関数が指紋の不一致で付かなければ呼び手が違いにする）。
-bool load_translated(Machine& machine, const Sides& sides, std::size_t& attached) {
+// attached には付け終えた直後の数、skipped には未ロードのため見送ったサブ単位の述語数を入れる（ADR 0009 の 3、BUG-09D）。
+bool load_translated(Machine& machine, const Sides& sides, std::size_t& attached, std::size_t& skipped) {
+  attached = 0;
+  skipped = 0;
   if (sides.entry.files.front().unit == nullptr) return load_interpreter(machine, sides);
   prepare(machine, sides);
   try {
     for (std::size_t index = 0; index < sides.entry.files.size(); ++index) {
       const DiffFile& file = sides.entry.files[index];
-      if (file.unit != nullptr && !install_unit(machine, file.unit(sides.texts[index]))) return false;
+      if (file.unit == nullptr) continue;
+      const NativeUnit unit = file.unit(sides.texts[index]);
+      if (index == 0) {
+        if (!install_unit(machine, unit)) return false;
+      } else {
+        const std::size_t before = engine_impl(machine).native_units.size();
+        if (!install_loaded_unit(machine, unit)) return false;
+        if (engine_impl(machine).native_units.size() == before) skipped += unit.entries.size();
+      }
     }
     attached = attached_count(machine);
     return true;
@@ -170,25 +180,28 @@ struct FileCount {
   Outcome outcome;
   std::size_t goals = 0;
   std::size_t attached = 0;
+  std::size_t skipped = 0;
 };
 
 // 付いた述語が出した生成関数より少なければ違いとして数える（ADR 0009 の 3。指紋の不一致を黙って IR に回さない）。
+// 未ロードでスキップしたサブ単位の述語数は分母から除く（BUG-09D）。
 void note_file(DiffStats& stats, const DiffEntry& entry, const FileCount& count, const std::string& shown) {
+  const std::size_t expected = entry.translated > count.skipped ? entry.translated - count.skipped : 0;
   ++stats.files;
   stats.compared += count.outcome.compared;
   stats.agreed += count.outcome.agreed;
   stats.differences += count.outcome.compared - count.outcome.agreed;
   stats.predicates += entry.predicates;
-  stats.translated_predicates += entry.translated;
+  stats.translated_predicates += expected;
   stats.attached_predicates += count.attached;
-  if (count.attached < entry.translated) {
-    std::cout << message("diff_not_attached", {shown, std::to_string(count.attached), std::to_string(entry.translated)})
+  if (count.attached < expected) {
+    std::cout << message("diff_not_attached", {shown, std::to_string(count.attached), std::to_string(expected)})
               << '\n';
     ++stats.differences;
   }
   std::cout << message("diff_file", {shown, std::to_string(count.outcome.compared), std::to_string(count.outcome.agreed),
                                      std::to_string(count.goals), std::to_string(count.attached),
-                                     std::to_string(entry.translated)})
+                                     std::to_string(expected)})
             << '\n';
 }
 
@@ -210,7 +223,7 @@ void run_file(const std::filesystem::path& file, const std::filesystem::path& di
     return load_interpreter(machine, sides);
   });
   const auto translated = run_diff_file(file, dir, source, [&](Machine& machine, const std::filesystem::path&) {
-    return load_translated(machine, sides, count.attached);
+    return load_translated(machine, sides, count.attached, count.skipped);
   });
   count.outcome = compare(shown, interpreter, translated);
   if (loaded(interpreter)) count.goals = count_goals(stats, source);

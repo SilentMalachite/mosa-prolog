@@ -172,7 +172,10 @@ bool take_term(Impl& machine, const ReadTerm& read, std::string_view directory,
   // SPEC 第5節。組込と制御構造は system モジュールにあるので、どのモジュールへ足す節でも断る。
   // 翻訳の読みで断った節は、構文エラーと同じく足さずに読み進め、起動時の読み込みに判定を任せる（M10 の Codex レビュー）。
   if (const auto formal = refused_clause(machine, term, clause)) {
-    if (mark_opaque(machine.translation)) return true;
+    if (mark_opaque(machine.translation)) {
+      mark_module_opaque(machine, *machine.translation, module);
+      return true;
+    }
     return fail_formal(machine, *formal) > 0;
   }
   // 分岐が残した物で足せない節は、起動時には足せるかもしれない（I2 の直し 4 回目）。
@@ -260,8 +263,10 @@ bool read_terms(Impl& machine, std::string_view source, std::string_view directo
     const ReadOutcome outcome = reader.next();
     // 読み飛ばし中の構文の誤りは、診断を出さずに下の読み飛ばしの道へ進む（問い 3 の A）。tolerate_syntax より先に
     // 見て、翻訳の印（opaque）も付けない。起動時には取らないかもしれない分岐の中なら、節の誤りと同じく任せる（I2）。
-    if (outcome.failure && !cond.skipping() && !note.tolerate_syntax() && !cond.tolerate(cond.tolerable())) {
-      return note_syntax(machine, origin, role.nested, *outcome.failure);
+    if (outcome.failure && !cond.skipping()) {
+      const bool tolerated = note.tolerate_syntax() || cond.tolerate(cond.tolerable());
+      if (!tolerated) return note_syntax(machine, origin, role.nested, *outcome.failure);
+      if (machine.translation != nullptr) machine.translation->syntax_opaque = true;
     }
     // 読み飛ばしが進まなければ、そこで終わりにする。同じ誤りを読み続けない。
     if (outcome.failure && reader.consumed() > before) continue;

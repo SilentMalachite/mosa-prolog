@@ -48,7 +48,8 @@ struct GoalDefined {
 };
 
 [[nodiscard]] std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view key);
-// untaken_branch が untaken のファイルのモジュールだけを見る。偽の結果は翻訳を止め、真の結果は警告にする（ADR 0027）。
+[[nodiscard]] std::optional<std::size_t> log_library_file(const TranslationLog& log, std::string_view key);
+// untaken_branch または skipped_goal が真のファイルのモジュールを警告側、偽のファイルをエラー側として返す（ADR 0027、BUG-09A）。
 [[nodiscard]] std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& log,
                                                        const DisplayNames& names, bool untaken);
 [[nodiscard]] std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,
@@ -59,6 +60,7 @@ struct GoalDefined {
 [[nodiscard]] std::vector<UnitPlan> plan_units(const Impl& machine, const TranslationLog& log);
 [[nodiscard]] std::vector<std::string> embed_keys(const TranslationLog& log);
 [[nodiscard]] std::string library_name(std::string_view key);
+[[nodiscard]] std::vector<std::uint32_t> startup_module_names(const Impl& machine, const TranslationLog& log);
 [[nodiscard]] std::vector<PredKey> opaque_preds(const TranslationLog& log);
 [[nodiscard]] bool load_catalogs(Machine& machine);
 
