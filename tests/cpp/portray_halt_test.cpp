@@ -183,8 +183,13 @@ void check_exception_port_unwind() {
                      "exc_port_boom: unbound arg in Exception port, [" + script.text + "]");
     mosa_test::check(script.text.find(" Exception: (1) print(box(mutated))") == std::string::npos,
                      "exc_port_boom: mutated binding leaked, [" + script.text + "]");
-    mosa_test::check(text.find("E = boom") != std::string::npos && text.find("X = mutated") == std::string::npos,
+    mosa_test::check(text.find("E = boom") != std::string::npos && text.find("X = X") != std::string::npos,
                      "exc_port_boom: E is boom and X stays unbound, got [" + text + "]");
+    bool x_unbound = false;
+    for (const auto& binding : impl.bindings) {
+      if (binding.name == "X") x_unbound = impl.heap.unbound(impl.heap.deref(binding.variable));
+    }
+    mosa_test::check(x_unbound, "exc_port_boom: binding X is unbound");
   }
   {
     auto machine = mosa::Machine::create();
@@ -200,9 +205,13 @@ void check_exception_port_unwind() {
     mosa_test::check(stop.kind == mosa::StopKind::Success, "exc_port_gc: caught, got [" + text + "]");
     mosa_test::check(script.text.find(" Exception: (1) print(box(_G1)) err(mutated) ? ") != std::string::npos,
                      "exc_port_gc: unbound arg with bound ball, [" + script.text + "]");
-    mosa_test::check(text.find("E = err(mutated)") != std::string::npos &&
-                         text.find("X = mutated") == std::string::npos,
+    mosa_test::check(text.find("E = err(mutated)") != std::string::npos && text.find("X = X") != std::string::npos,
                      "exc_port_gc: E is err(mutated) and X stays unbound, got [" + text + "]");
+    bool x_unbound = false;
+    for (const auto& binding : impl.bindings) {
+      if (binding.name == "X") x_unbound = impl.heap.unbound(impl.heap.deref(binding.variable));
+    }
+    mosa_test::check(x_unbound, "exc_port_gc: binding X is unbound");
   }
 }
 
@@ -258,6 +267,37 @@ void check_uncaught_and_halt_unwind() {
   }
 }
 
+std::string quoted_path(const std::string& path) {
+  std::string out = "'";
+  for (const char ch : path) {
+    if (ch == '\'') out += "''";
+    else if (ch == '\\') out += "\\\\";
+    else out.push_back(ch);
+  }
+  out.push_back('\'');
+  return out;
+}
+
+// BUG-07 レビュー修正。portray 内の consult 先指令で halt した際もダングリング ip を残さない。
+void check_consult_halt_clears_ip() {
+  const std::string file = tmp_path("bug07_consult_halt.pl");
+  put_file(file, ":- halt(0).\n");
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  const std::string program = "portray(box(X)) :- X = mutated, consult(" + quoted_path(file) + ").\n";
+  mosa_test::check(machine->load_program(program).ok, "consult_halt_ip: load");
+  const mosa::Stop stop = machine->query("print(box(X)).");
+  mosa_test::check(stop.kind == mosa::StopKind::Halt, "consult_halt_ip: stops with halt");
+  mosa_test::check(impl.ip == mosa::kNoFrame, "consult_halt_ip: ip reset to kNoFrame");
+  mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                   "consult_halt_ip: X stays unbound");
+  mosa_test::check(impl.trail.slots.empty(), "consult_halt_ip: trail empty");
+  mosa_test::check(
+      machine->load_program(":- L = [1,2,3,4,5,6,7,8,9,10], garbage_collect, length(L, 10).\n").ok,
+      "consult_halt_ip: subsequent directive and gc ok");
+  fresh(file);
+}
+
 }  // namespace
 
 int main() {
@@ -269,5 +309,6 @@ int main() {
   check_embedded();
   check_exception_port_unwind();
   check_uncaught_and_halt_unwind();
+  check_consult_halt_clears_ip();
   return mosa_test::failures();
 }

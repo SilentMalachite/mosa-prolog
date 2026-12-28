@@ -154,7 +154,7 @@ class GoalStackGuard {
   ~GoalStackGuard() {
     if (!active_) return;
     clear_native_call(machine_);
-    if (machine_.ip == rt::kRegFrame) machine_.ip = kNoFrame;
+    machine_.ip = kNoFrame;
     restore_goal_stack(machine_, saved_);
     restore_state(machine_, saved_.heap_mark, saved_.trail_mark, saved_.extras_mark);
     machine_.failed = saved_.failed;
@@ -185,11 +185,13 @@ void visit_snap(GcVisitor& visitor, Snap& saved) {
 }
 
 // 入れ子の run_loop から戻った後の束縛巻き戻しと状態復元。成功・失敗・例外・halt・abort のどの経路でも
-// saved の水位まで restore_state し、@term 引数の束縛汚染を防ぐ（BUG-07）。
+// saved の水位まで restore_state し、切り詰めた領域を指すダングリング ip も必ず落とす（BUG-07）。
 Ran settle_goal_stop(Impl& machine, const Snap& saved, StopKind kind) {
   if (kind == StopKind::Exception) {
     // 例外項は巻き戻し前にヒープ外へ退避する（portray 内の束縛を参照する例外項の具体値を保つため）。
     const ExportedTerm ball = export_term(machine, machine.ball);
+    clear_native_call(machine);
+    machine.ip = kNoFrame;
     restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
     machine.failed = saved.failed;
     machine.exception = false;
@@ -198,35 +200,27 @@ Ran settle_goal_stop(Impl& machine, const Snap& saved, StopKind kind) {
     propagate_throw(machine, import_term(machine, ball));
     return Ran::Threw;
   }
+  clear_native_call(machine);
+  machine.ip = kNoFrame;
   restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
+  machine.failed = false;
+  machine.exception = false;
+  machine.eval_abort = saved.eval_abort;
+  machine.ball = saved.ball;
   if (kind == StopKind::Halt) {
-    machine.failed = false;
-    machine.exception = false;
-    machine.eval_abort = saved.eval_abort;
-    machine.ball = saved.ball;
     machine.halt_now = true;
     return Ran::Halted;
   }
   // デバッガの a（Abort）は halt と分けて途中出力を破棄する。abort_now は立ったまま外の run_loop に届く。
   if (kind == StopKind::Abort) {
-    machine.failed = false;
-    machine.exception = false;
-    machine.eval_abort = saved.eval_abort;
-    machine.ball = saved.ball;
     machine.abort_now = true;
     return Ran::Aborted;
   }
   if (kind != StopKind::Success) {
     machine.failed = true;
     machine.exception = saved.exception;
-    machine.eval_abort = saved.eval_abort;
-    machine.ball = saved.ball;
     return Ran::Fail;
   }
-  machine.failed = false;
-  machine.exception = false;
-  machine.eval_abort = saved.eval_abort;
-  machine.ball = saved.ball;
   return Ran::Ok;
 }
 

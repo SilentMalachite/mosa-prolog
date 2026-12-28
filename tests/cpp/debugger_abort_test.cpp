@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <streambuf>
 #include <string>
@@ -351,8 +352,9 @@ class CoutCapture {
   std::streambuf* saved_;
 };
 
-std::string slurp_file(const std::filesystem::path& path) {
+std::optional<std::string> slurp_file(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
+  if (!input) return std::nullopt;
   std::ostringstream buffer;
   buffer << input.rdbuf();
   return buffer.str();
@@ -384,7 +386,7 @@ void check_abort_portray_discards_output() {
            "trace, print(f(outer_m)).", " Call: (5) t ? ");
 
   const std::filesystem::path file =
-      std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "debugger-abort-print-file.txt";
+      mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "debugger-abort-print-file.txt";
   std::error_code error;
   std::filesystem::create_directories(file.parent_path(), error);
   std::filesystem::remove(file, error);
@@ -403,8 +405,9 @@ void check_abort_portray_discards_output() {
     mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_file: Abort");
     mosa_test::check(machine->query("nodebug, close(abort_out).").kind == mosa::StopKind::Success,
                      "abort_portray_file: close");
-    const std::string bytes = slurp_file(file);
-    mosa_test::check(bytes.empty(), "abort_portray_file: empty file, got [" + bytes + "]");
+    const std::optional<std::string> bytes = slurp_file(file);
+    mosa_test::check(bytes.has_value() && bytes->empty(),
+                     "abort_portray_file: empty file, got [" + (bytes ? *bytes : "(missing)") + "]");
   }
   std::filesystem::remove(file, error);
 }
@@ -474,6 +477,42 @@ void check_abort_portray_unwinds_bindings() {
   }
 }
 
+// BUG-07 レビュー修正。portray 内の consult 先指令で Abort した際も途中出力を破棄しダングリング ip を残さない。
+void check_abort_portray_consult_clears_ip() {
+  const std::filesystem::path file =
+      mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "debugger-abort-consult.pl";
+  std::error_code error;
+  std::filesystem::create_directories(file.parent_path(), error);
+  {
+    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    output << "dbg_consult_t.\n:- dbg_consult_t.\n";
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    const std::string program =
+        "portray(box(X)) :- X = mutated, write(half_out), consult(" + prolog_path(file) + ").\n";
+    mosa_test::check(machine->load_program(program).ok, "abort_portray_consult: load");
+    Scripted script{" Call: (1) dbg_consult_t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    const CoutCapture capture;
+    const mosa::Stop stop = machine->query("trace, print(pair(first, box(X))).");
+    std::cout.flush();
+    mosa_test::check(script.used, "abort_portray_consult: a was given, ports [" + script.text + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_consult: Abort");
+    mosa_test::check(capture.text().empty(), "abort_portray_consult: no output, got [" + capture.text() + "]");
+    mosa_test::check(impl.ip == mosa::kNoFrame, "abort_portray_consult: ip reset to kNoFrame");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "abort_portray_consult: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "abort_portray_consult: trail empty");
+    mosa_test::check(
+        machine->load_program(":- nodebug, L = [1,2,3,4,5,6,7,8,9,10], garbage_collect, length(L, 10).\n").ok,
+        "abort_portray_consult: subsequent directive and gc ok");
+  }
+  std::filesystem::remove(file, error);
+}
+
 }  // namespace
 
 int main() {
@@ -493,5 +532,6 @@ int main() {
   check_abort_portray_discards_output();
   check_abort_portray_outer_cleanup();
   check_abort_portray_unwinds_bindings();
+  check_abort_portray_consult_clears_ip();
   return mosa_test::failures() == 0 ? 0 : 1;
 }
