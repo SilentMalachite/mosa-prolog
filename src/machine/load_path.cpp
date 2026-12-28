@@ -71,16 +71,27 @@ std::string source_key(const Impl& machine, const std::filesystem::path& file) {
   return utf8_from_path(canonical_key(file));
 }
 
+bool link_matches(const SourceLink& link, rt::SourceKind kind, std::string_view name) {
+  if (link.kind != kind) return false;
+  if (kind == rt::SourceKind::Library) return same_library_name(link.name, name);
+  return link.name == name;
+}
+
 // 兄弟のファイルに同じ use_module(alias) があっても、開いた先はファイルごとに違いうる。
+// 親リンクが無いときは（親ファイルの無い実行時ゴールを含む）マシン単位のリンクへ戻る。
 std::optional<std::filesystem::path> linked_source(const Impl& machine, std::span<const std::string> opening,
                                                   rt::SourceKind kind, std::string_view name) {
-  if (opening.empty()) return std::nullopt;
-  for (const auto& source : machine.embedded) {
-    if (source.key != opening.back()) continue;
-    for (const SourceLink& link : source.links) {
-      if (link.kind == kind && link.name == name) return path_from_utf8(link.key);
+  if (!opening.empty()) {
+    for (const auto& source : machine.embedded) {
+      if (source.key != opening.back()) continue;
+      for (const SourceLink& link : source.links) {
+        if (link_matches(link, kind, name)) return path_from_utf8(link.key);
+      }
+      break;
     }
-    break;
+  }
+  for (const SourceLink& link : machine.embedded_links) {
+    if (link_matches(link, kind, name)) return path_from_utf8(link.key);
   }
   return std::nullopt;
 }

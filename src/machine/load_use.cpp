@@ -128,6 +128,8 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
     if (const auto linked = linked_source(machine, opening, rt::SourceKind::Library, text)) {
       file = *linked;
       bundled = locate_bundled_plain(machine, file);
+      // 素パス側が分岐で未ロードのままゴール use_module(library(N)) で初ロードされた場合も同梱単位を付ける。
+      if (!bundled && has_bundled_library(text)) bundled = std::string{text};
       return std::nullopt;
     }
     if (const auto embedded = locate_bundled_library(machine, text)) {

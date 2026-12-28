@@ -286,6 +286,8 @@ struct Machine::Impl {
   // ファイルのゴールも 1 回だけ、前の節がそろった所で動く。origin は読んでいるファイルで、include の先は別の値。
   std::function<bool(const ReadTerm& read, std::string_view origin)> term_hook;
   std::vector<EmbeddedSource> embedded;
+  // 親ファイルの無いゴール（use_module(library(N)) 等）や親リンク未一致時に引くマシン単位のリンク。
+  std::vector<SourceLink> embedded_links;
   // 実行ファイルの起動の読み込みがヒープの上限で止まった。rt::finish は mosa の consult と同じ 2 で終わる。
   bool load_heap_limit = false;
   // ADR 0010 の GC。gc_capacity は柔らかい容量 C、gc_threshold は安全点で GC を始める heap.size()。

@@ -174,7 +174,8 @@ foreach(standalone_case uncaught_message use_lists use_dcg include plain_use sub
     cond_half_lib cond_clause_fail cond_clause_late cond_after_apart cond_after_late debugger_state
     takeover_lists takeover_apply reattach_tail catalog_goal_lib
     goal_lib_clobber goal_lib_root goal_lib_multifile
-    skipped_export qualified_syntax_op plain_lists_bundle)
+    skipped_export qualified_syntax_op plain_lists_bundle
+    plain_lists_goal_use plain_mylib_goal_use plain_lists_cond_goal)
   add_test(NAME standalone_${standalone_case} COMMAND ${CMAKE_COMMAND}
     -DMOSAC=$<TARGET_FILE:mosac> -DCASE=${standalone_case} -DSRC=${CMAKE_SOURCE_DIR}/tests/mosac
     -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/standalone_${standalone_case} "-DCXX=${mosac_build_cxx}"

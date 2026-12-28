@@ -52,6 +52,10 @@ void embed(Machine& machine, std::string_view path, std::string_view source) {
 
 void embed_link(Machine& machine, std::string_view parent, SourceKind kind, std::string_view name,
                 std::string_view target) {
+  if (parent.empty()) {
+    engine_impl(machine).embedded_links.push_back(SourceLink{kind, std::string{name}, std::string{target}});
+    return;
+  }
   const auto key = utf8_from_path(embedded_key(path_from_utf8(parent)));
   for (EmbeddedSource& source : engine_impl(machine).embedded) {
     if (source.key != key) continue;

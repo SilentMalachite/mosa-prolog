@@ -101,6 +101,9 @@ void detach_native(Impl& machine, Predicate& predicate);
 void attach_native_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit);
 // 定義は native_library.cpp。同梱ライブラリの擬似パス library/<Name>.pl。mosac（project.cpp）も同じ関数で鍵を作る。
 [[nodiscard]] std::filesystem::path bundled_library_path(std::string_view name);
+// ライブラリ名の正規化比較（.pl の有無とパス区切りを吸収する）。
+[[nodiscard]] bool same_library_name(std::string_view left, std::string_view right);
+[[nodiscard]] bool has_bundled_library(std::string_view name);
 // use_module(library(Name)) が SPEC 第5節の探索より先に引く。同梱にあれば原文を擬似パスで埋め込み、そのパスを返す。
 [[nodiscard]] std::optional<std::filesystem::path> locate_bundled_library(Impl& machine, std::string_view name);
 // 同梱ライブラリの原文を読み終えた後に、その翻訳済みの単位を付ける（原文だけの同梱なら何もしない）。

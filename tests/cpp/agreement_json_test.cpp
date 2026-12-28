@@ -380,7 +380,24 @@ mosa::rt::NativeUnit dummy_root_unit(std::string_view source) {
   return mosa::rt::NativeUnit{stored_root_unit_name(), source, &tag, {}, {}, {}};
 }
 
-// BUG-09D。diff_main は非ルート単位に install_loaded_unit を使い、実行時に未ロードのサブファイルを強制ロードしない。
+int run_diff_with_entries(const std::filesystem::path& dir, std::span<const mosa::rt::DiffEntry> entries,
+                          std::string& out_text) {
+  std::vector<std::string> args{"mosa_diff", mosa::utf8_from_path(dir)};
+  std::vector<char*> argv;
+  for (std::string& arg : args) argv.push_back(arg.data());
+  std::ostringstream captured;
+  std::ostringstream out_captured;
+  auto* old_err = std::cerr.rdbuf(captured.rdbuf());
+  auto* old_out = std::cout.rdbuf(out_captured.rdbuf());
+  const int code = mosa::rt::diff_main(static_cast<int>(argv.size()), argv.data(), {}, entries);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  out_text = out_captured.str();
+  return code;
+}
+
+// BUG-09D。未ロードのサブ単位をスキップしたとき、分母からサブ単位の述語数と翻訳数を正確に引く。
+// ルートのみ 1/0（entry 合計 3/2、サブ 2/2 をスキップ）なら 0/1 として終了コード 0 になる。
 void check_diff_main_unloaded_subunit(const std::filesystem::path& root) {
   const auto dir = root / "diff_main_unloaded";
   const auto sub_dir = dir / "fixtures";
@@ -400,20 +417,63 @@ void check_diff_main_unloaded_subunit(const std::filesystem::path& root) {
   const std::array<std::string_view, 1> root_parts{assembled.source};
   const std::array<std::string_view, 1> sub_parts{sub_src};
   const std::array<mosa::rt::DiffFile, 2> files{
-      mosa::rt::DiffFile{root_key, root_parts, &dummy_root_unit},
-      mosa::rt::DiffFile{sub_key, sub_parts, &dummy_sub_unit}};
-  const std::array<mosa::rt::DiffEntry, 1> entries{mosa::rt::DiffEntry{files, 1, 1}};
-  std::vector<std::string> args{"mosa_diff", mosa::utf8_from_path(dir)};
-  std::vector<char*> argv;
-  for (std::string& arg : args) argv.push_back(arg.data());
-  std::ostringstream captured;
-  std::ostringstream out_captured;
-  auto* old_err = std::cerr.rdbuf(captured.rdbuf());
-  auto* old_out = std::cout.rdbuf(out_captured.rdbuf());
-  const int code = mosa::rt::diff_main(static_cast<int>(argv.size()), argv.data(), {}, entries);
-  std::cout.rdbuf(old_out);
-  std::cerr.rdbuf(old_err);
-  mosa_test::check(code == 0, "diff_main skips unloaded subunit without diff_not_attached: " + out_captured.str());
+      mosa::rt::DiffFile{root_key, root_parts, &dummy_root_unit, 1, 0},
+      mosa::rt::DiffFile{sub_key, sub_parts, &dummy_sub_unit, 2, 2}};
+  const std::array<mosa::rt::DiffEntry, 1> entries{mosa::rt::DiffEntry{files, 3, 2}};
+  std::string out_text;
+  const int code = run_diff_with_entries(dir, entries, out_text);
+  mosa_test::check(code == 0, "diff_main skips unloaded subunit without diff_not_attached: " + out_text);
+  mosa_test::check(out_text.find("0/1") != std::string::npos,
+                   "diff_main excludes unloaded subunit predicates from denominator: " + out_text);
+}
+
+// BUG-09D レビュー修正。oversized で translated=0 の未ロードサブ単位が entry.translated を過大減算しないことと、
+// 実際にロードされたサブ単位の指紋不一致はスキップされず code=1 で検出されることを確かめる。
+void check_diff_main_subunit_counts(const std::filesystem::path& root) {
+  const auto over_dir = root / "diff_main_oversized";
+  const auto over_sub = over_dir / "fixtures";
+  std::filesystem::create_directories(over_sub);
+  const std::string sub_src = ":- module(sub, [sub_p/1]).\nsub_p(1).\n";
+  const std::string over_root =
+      ":- dynamic(flag/0).\n:- assertz(flag).\n:- if(\\+ flag).\n:- use_module('fixtures/sub').\n:- endif.\n"
+      "test(ok, true, true).\n";
+  put(over_sub / "sub.pl", sub_src);
+  put(over_dir / "root.pl", over_root);
+  const std::string over_root_key = mosa::utf8_from_path(over_dir / "root.pl");
+  const std::string over_sub_key = mosa::utf8_from_path(over_sub / "sub.pl");
+  stored_root_unit_name() = over_root_key;
+  stored_sub_unit_name() = over_sub_key;
+  const mosa::DiffSource over_assembled = mosa::diff_source(over_dir / "root.pl");
+  const std::array<std::string_view, 1> over_root_parts{over_assembled.source};
+  const std::array<std::string_view, 1> sub_parts{sub_src};
+  const std::array<mosa::rt::DiffFile, 2> over_files{
+      mosa::rt::DiffFile{over_root_key, over_root_parts, &dummy_root_unit, 1, 1},
+      mosa::rt::DiffFile{over_sub_key, sub_parts, &dummy_sub_unit, 1, 0}};
+  const std::array<mosa::rt::DiffEntry, 1> over_entries{mosa::rt::DiffEntry{over_files, 2, 1}};
+  std::string out_text;
+  const int over_code = run_diff_with_entries(over_dir, over_entries, out_text);
+  mosa_test::check(over_code == 1 && out_text.find("0/1") != std::string::npos,
+                   "oversized unloaded subunit must not mask root diff_not_attached: " + out_text);
+
+  const auto loaded_dir = root / "diff_main_loaded";
+  const auto loaded_sub = loaded_dir / "fixtures";
+  std::filesystem::create_directories(loaded_sub);
+  const std::string loaded_root = ":- if(true).\n:- use_module('fixtures/sub').\n:- endif.\ntest(ok, true, true).\n";
+  put(loaded_sub / "sub.pl", sub_src);
+  put(loaded_dir / "root.pl", loaded_root);
+  const std::string loaded_root_key = mosa::utf8_from_path(loaded_dir / "root.pl");
+  const std::string loaded_sub_key = mosa::utf8_from_path(loaded_sub / "sub.pl");
+  stored_root_unit_name() = loaded_root_key;
+  stored_sub_unit_name() = loaded_sub_key;
+  const mosa::DiffSource loaded_assembled = mosa::diff_source(loaded_dir / "root.pl");
+  const std::array<std::string_view, 1> loaded_root_parts{loaded_assembled.source};
+  const std::array<mosa::rt::DiffFile, 2> loaded_files{
+      mosa::rt::DiffFile{loaded_root_key, loaded_root_parts, &dummy_root_unit, 0, 0},
+      mosa::rt::DiffFile{loaded_sub_key, sub_parts, &dummy_sub_unit, 1, 1}};
+  const std::array<mosa::rt::DiffEntry, 1> loaded_entries{mosa::rt::DiffEntry{loaded_files, 1, 1}};
+  const int loaded_code = run_diff_with_entries(loaded_dir, loaded_entries, out_text);
+  mosa_test::check(loaded_code == 1 && out_text.find("0/1") != std::string::npos,
+                   "loaded subunit fingerprint mismatch must fail diff_main: " + out_text);
 }
 
 }  // namespace
@@ -436,6 +496,7 @@ int main() {
   check_protect_symlinks(root);
   check_diff_main_guard(root);
   check_diff_main_unloaded_subunit(root);
+  check_diff_main_subunit_counts(root);
   check_empty_prefixes(root);
   check_write_agreement_status(root);
   std::filesystem::remove_all(root, error);

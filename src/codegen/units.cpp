@@ -35,11 +35,17 @@ struct Library {
   std::string text;
 };
 
-// 1 つの試験のファイルから実行ファイルに入れる物。keys、texts、spaces は同じ添字で、[0] が試験のファイル。
+// 1 つの試験のファイルから実行ファイルに入れる物。files[0] が試験のファイル。
+struct UnitFile {
+  std::string key;
+  std::string text;
+  std::string space;  // 単位の名前空間（mosa_gen:: の後）。単位の無いファイルは空
+  std::size_t predicates = 0;
+  std::size_t translated = 0;
+};
+
 struct Entry {
-  std::vector<std::string> keys;
-  std::vector<std::string> texts;
-  std::vector<std::string> spaces;  // 単位の名前空間（mosa_gen:: の後）。単位の無いファイルは空
+  std::vector<UnitFile> files;
   std::size_t predicates = 0;
   std::size_t translated = 0;
 };
@@ -86,18 +92,19 @@ bool read_for_translation(Machine& machine, const std::filesystem::path& file, c
 void emit_unit(Machine& machine, std::uint32_t module, std::span<const PredKey> interpreted, std::size_t number,
                Project& project, Entry& entry, std::size_t index) {
   const std::string space = "u" + std::to_string(number) + "_" + std::to_string(index);
-  const EmitResult emitted = emit_module(machine, module, entry.keys[index], interpreted, false, space);
+  const EmitResult emitted = emit_module(machine, module, entry.files[index].key, interpreted, false, space);
   project.files.push_back(ProjectFile{space + ".cpp", emitted.source});
   project.files.push_back(ProjectFile{space + ".hpp", emitted.header});
-  entry.spaces[index] = space;
+  UnitFile& file = entry.files[index];
+  file.space = space;
+  file.predicates += emitted.predicates;
+  file.translated += emitted.translated;
   entry.predicates += emitted.predicates;
   entry.translated += emitted.translated;
 }
 
 void add_file(Entry& entry, std::string key, std::string text) {
-  entry.keys.push_back(std::move(key));
-  entry.texts.push_back(std::move(text));
-  entry.spaces.emplace_back();
+  entry.files.push_back(UnitFile{std::move(key), std::move(text), {}, 0, 0});
 }
 
 void note_source_file(Project& project, const std::string& key) {
@@ -195,8 +202,8 @@ std::string array_text(std::string_view type, std::string_view name, std::size_t
 std::string units_main(const std::vector<Entry>& entries, const std::vector<Library>& libraries) {
   std::string out = "// mosac が出した mosatest --diff の実行ファイルの入口（計画 Task 11）。手で直さない。\n\n";
   for (const Entry& entry : entries) {
-    for (const std::string& space : entry.spaces) {
-      if (!space.empty()) out += "#include \"" + space + ".hpp\"\n";
+    for (const UnitFile& file : entry.files) {
+      if (!file.space.empty()) out += "#include \"" + file.space + ".hpp\"\n";
     }
   }
   out += "\n#include \"mosa/runtime.hpp\"\n\nnamespace {\n\n";
@@ -207,13 +214,15 @@ std::string units_main(const std::vector<Entry>& entries, const std::vector<Libr
   for (std::size_t number = 0; number < entries.size(); ++number) {
     const Entry& entry = entries[number];
     std::string items;
-    for (std::size_t index = 0; index < entry.keys.size(); ++index, ++arrays) {
-      out += source_array(arrays, entry.texts[index]);
-      const std::string unit = entry.spaces[index].empty() ? "nullptr" : "&mosa_gen::" + entry.spaces[index] + "::unit";
-      items += "    {" + string_literal(entry.keys[index]) + ", kFile" + std::to_string(arrays) + ", " + unit + "},\n";
+    for (const UnitFile& file : entry.files) {
+      out += source_array(arrays, file.text);
+      const std::string unit = file.space.empty() ? "nullptr" : "&mosa_gen::" + file.space + "::unit";
+      items += "    {" + string_literal(file.key) + ", kFile" + std::to_string(arrays) + ", " + unit + ", " +
+               std::to_string(file.predicates) + ", " + std::to_string(file.translated) + "},\n";
+      ++arrays;
     }
     const std::string name = "kFiles" + std::to_string(number);
-    tables += array_text("mosa::rt::DiffFile", name, entry.keys.size(), items);
+    tables += array_text("mosa::rt::DiffFile", name, entry.files.size(), items);
     entry_items += "    {" + name + ", " + std::to_string(entry.predicates) + ", " + std::to_string(entry.translated) + "},\n";
   }
   std::string library_items;
@@ -253,8 +262,8 @@ Project translate_units(std::string_view dir, const ProjectOptions& options) {
   }
   std::string sources = "main.cpp";
   for (const Entry& entry : entries) {
-    for (const std::string& space : entry.spaces) {
-      if (!space.empty()) sources += " " + space + ".cpp";
+    for (const UnitFile& file : entry.files) {
+      if (!file.space.empty()) sources += " " + file.space + ".cpp";
     }
   }
   project.files.push_back(ProjectFile{"main.cpp", units_main(entries, unique_libraries(std::move(libraries)))});

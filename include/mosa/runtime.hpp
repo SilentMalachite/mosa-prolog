@@ -331,6 +331,7 @@ enum class Compare : std::uint8_t { Eq, Ne, Lt, Le, Gt, Ge };
 void start(Machine& machine, int argc, char** argv);  // コンソールを UTF-8 にし、argv[1] 以降を旗 argv にする
 void embed(Machine& machine, std::string_view path, std::string_view source);  // include/1 などがファイルより先に引く
 // 同じ綴りでも library(N)、.pl を補う指令、補わない consult(N) は別の原文を選びうる（R04）。
+// parent が空なら、親ファイルの無いゴールや親リンク未一致時にも引くマシン単位の対応として登録する。
 enum class SourceKind { File, Library, Consult };
 void embed_link(Machine& machine, std::string_view parent, SourceKind kind, std::string_view name,
                 std::string_view target);
@@ -352,7 +353,13 @@ void trace_clause(std::string_view text);  // text と改行を標準エラー�
 // mosatest --diff の実行ファイル（計画 Task 11）。mosac emit --units が main.cpp にこの表を出し、diff_main が同じ原文を
 // インタプリタ（IR）と翻訳（install_unit）で読んで、試験のゴールごとの出力を比べる。原文は MSVC の字面の上限のために
 // 切った断片で、diff_main がつなぐ。files[0] が試験のファイルで、unit が空なら翻訳の単位は無い（組み立てられなかった）。
-struct DiffFile { std::string_view key; std::span<const std::string_view> source; NativeUnit (*unit)(std::string_view); };
+struct DiffFile {
+  std::string_view key;
+  std::span<const std::string_view> source;
+  NativeUnit (*unit)(std::string_view);
+  std::size_t predicates = 0;
+  std::size_t translated = 0;
+};
 struct DiffEntry { std::span<const DiffFile> files; std::size_t predicates; std::size_t translated; };
 struct DiffLibrary { std::string_view name; std::span<const std::string_view> source; };  // 原文だけを同梱する
 [[nodiscard]] int diff_main(int argc, char** argv, std::span<const DiffLibrary> libraries,

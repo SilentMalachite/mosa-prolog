@@ -101,12 +101,17 @@ std::size_t attached_count(Machine& machine) {
   return count;
 }
 
+struct SkippedCount {
+  std::size_t predicates = 0;
+  std::size_t translated = 0;
+};
+
 // 根の単位が include や use_module で読んだモジュールのファイルは、その単位の install_loaded_unit が付けるだけになる。
 // 単位の無い根（どの機械でも読めない原文）はインタプリタ側と同じ読み方で、同じ失敗の字面を出す。
-// attached には付け終えた直後の数、skipped には未ロードのため見送ったサブ単位の述語数を入れる（ADR 0009 の 3、BUG-09D）。
-bool load_translated(Machine& machine, const Sides& sides, std::size_t& attached, std::size_t& skipped) {
+// attached には付け終えた直後の数、skipped には未ロードのため見送ったサブ単位の述語数・翻訳数を入れる（ADR 0009 の 3、BUG-09D）。
+bool load_translated(Machine& machine, const Sides& sides, std::size_t& attached, SkippedCount& skipped) {
   attached = 0;
-  skipped = 0;
+  skipped = SkippedCount{};
   if (sides.entry.files.front().unit == nullptr) return load_interpreter(machine, sides);
   prepare(machine, sides);
   try {
@@ -119,7 +124,10 @@ bool load_translated(Machine& machine, const Sides& sides, std::size_t& attached
       } else {
         const std::size_t before = engine_impl(machine).native_units.size();
         if (!install_loaded_unit(machine, unit)) return false;
-        if (engine_impl(machine).native_units.size() == before) skipped += unit.entries.size();
+        if (engine_impl(machine).native_units.size() == before) {
+          skipped.predicates += file.predicates;
+          skipped.translated += file.translated;
+        }
       }
     }
     attached = attached_count(machine);
@@ -180,18 +188,21 @@ struct FileCount {
   Outcome outcome;
   std::size_t goals = 0;
   std::size_t attached = 0;
-  std::size_t skipped = 0;
+  SkippedCount skipped;
 };
 
 // 付いた述語が出した生成関数より少なければ違いとして数える（ADR 0009 の 3。指紋の不一致を黙って IR に回さない）。
-// 未ロードでスキップしたサブ単位の述語数は分母から除く（BUG-09D）。
+// 未ロードでスキップしたサブ単位の述語数と翻訳数は両方とも分母から除く（BUG-09D）。
 void note_file(DiffStats& stats, const DiffEntry& entry, const FileCount& count, const std::string& shown) {
-  const std::size_t expected = entry.translated > count.skipped ? entry.translated - count.skipped : 0;
+  const std::size_t predicates =
+      entry.predicates > count.skipped.predicates ? entry.predicates - count.skipped.predicates : 0;
+  const std::size_t expected =
+      entry.translated > count.skipped.translated ? entry.translated - count.skipped.translated : 0;
   ++stats.files;
   stats.compared += count.outcome.compared;
   stats.agreed += count.outcome.agreed;
   stats.differences += count.outcome.compared - count.outcome.agreed;
-  stats.predicates += entry.predicates;
+  stats.predicates += predicates;
   stats.translated_predicates += expected;
   stats.attached_predicates += count.attached;
   if (count.attached < expected) {

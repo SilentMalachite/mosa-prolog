@@ -84,16 +84,11 @@ std::string library_stem(std::string_view name) {
   return std::string{name};
 }
 
-// 名前はパスとして比べる。library('sub/util') と鍵から作った名前 sub/util が同じ物を指し、Windows の \ も同じになる。
-bool same_name(std::string_view left, std::string_view right) {
-  return path_from_utf8(library_stem(left)).lexically_normal() == path_from_utf8(library_stem(right)).lexically_normal();
-}
-
 BundledLibrary* find_bundled(std::string_view name) {
   for (BundledLibrary& library : bundled_libraries()) {
-    if (same_name(library.name, name)) return &library;
+    if (same_library_name(library.name, name)) return &library;
     for (const std::string& alias : library.aliases) {
-      if (same_name(alias, name)) return &library;
+      if (same_library_name(alias, name)) return &library;
     }
   }
   return nullptr;
@@ -109,6 +104,13 @@ void add_bundled(std::string_view name, std::string_view source, std::optional<r
 }
 
 }  // namespace
+
+// 名前はパスとして比べる。library('sub/util') と鍵から作った名前 sub/util が同じ物を指し、Windows の \ も同じになる。
+bool same_library_name(std::string_view left, std::string_view right) {
+  return path_from_utf8(library_stem(left)).lexically_normal() == path_from_utf8(library_stem(right)).lexically_normal();
+}
+
+bool has_bundled_library(std::string_view name) { return find_bundled(name) != nullptr; }
 
 std::filesystem::path bundled_library_path(std::string_view name) {
   return path_from_utf8("library") / path_from_utf8(library_stem(name) + ".pl");

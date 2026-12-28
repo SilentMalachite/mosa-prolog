@@ -8,6 +8,7 @@
 
 #include "codegen/build.hpp"
 #include "codegen/codegen.hpp"
+#include "codegen/project.hpp"
 #include "machine/internal.hpp"
 #include "mosa/exe_path.hpp"
 #include "mosa/path_text.hpp"
@@ -557,7 +558,18 @@ bool has_lib(const std::vector<std::string>& libs, std::string_view name) {
   return std::find(libs.begin(), libs.end(), name) != libs.end();
 }
 
-// BUG-09B: 標準ライブラリの実体を素パスで先に開いても、同梱ライブラリが libraries から脱落しないこと。
+std::size_t count_all(const std::string& text, std::string_view part) {
+  std::size_t count = 0;
+  std::size_t pos = 0;
+  while ((pos = text.find(part, pos)) != std::string::npos) {
+    ++count;
+    pos += part.size();
+  }
+  return count;
+}
+
+// BUG-09B レビュー修正: 素パス版とライブラリ版が別鍵を持つときマシン単位 embed_link が出ること、
+// 同一原文の kFile/file 変数が共有され重複配列が出ないことを確かめる。
 void check_plain_path_library_bundle() {
   const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_bug09b";
   std::filesystem::create_directories(dir);
@@ -572,12 +584,57 @@ void check_plain_path_library_bundle() {
   const auto* main_file = find_file(lp, "main.cpp");
   check(main_file != nullptr && has(main_file->text, "bundle_library(std::string_view{\"lists\""),
         "plain lists bundles lists");
+  check(main_file != nullptr &&
+            has(main_file->text,
+                "embed_link(*machine, \"\", mosa::rt::SourceKind::Library, std::string_view{\"lists\""),
+        "plain lists emits machine-wide embed_link for lists");
+  check(main_file != nullptr &&
+            count_all(main_file->text, "joined(kFile") == count_all(main_file->text, "constexpr std::array<std::string_view"),
+        "plain lists emits no unused joined(kFile)");
   check(find_file(lp, "u1.cpp") != nullptr, "plain lists emits u1.cpp");
   const std::string apply_path = mosa::utf8_from_path(rt_dir / "lib" / "apply.pl");
   write_file(dir / "plain_apply.pl",
              ":- use_module('" + apply_path + "').\n:- use_module(library(apply)).\nmain :- true.\n");
   const auto ap = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "plain_apply.pl"), options);
   check(ap.ok && has_lib(ap.libraries, "apply"), "plain apply then library(apply) bundles apply: " + ap.diagnostic);
+  const auto* apply_main = find_file(ap, "main.cpp");
+  check(apply_main != nullptr &&
+            has(apply_main->text,
+                "embed_link(*machine, \"\", mosa::rt::SourceKind::Library, std::string_view{\"apply\""),
+        "plain apply emits machine-wide embed_link for apply");
+  check(apply_main != nullptr &&
+            count_all(apply_main->text, "bundle_library(std::string_view{\"apply\"") == 1,
+        "plain apply bundles apply once");
+  write_file(dir / "plain_lists_cond.pl",
+             ":- dynamic(skip/0).\n:- assertz(skip).\n"
+             ":- if(\\+ skip).\n:- use_module('" + lists_path + "').\n:- endif.\n"
+             "main :- use_module(library(lists)), append([1], [2], _).\n");
+  const auto cp = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "plain_lists_cond.pl"), options);
+  check(cp.ok, "plain lists cond ok: " + cp.diagnostic);
+  const auto* cond_main = find_file(cp, "main.cpp");
+  check(cond_main != nullptr &&
+            has(cond_main->text,
+                "embed_link(*machine, \"\", mosa::rt::SourceKind::Library, std::string_view{\"lists\""),
+        "cond plain lists emits machine-wide embed_link for lists");
+}
+
+// BUG-09B 指摘 3: 素パスと library/ 鍵が一致し embed が重複抑止されても、未使用の file<N> と kFile<N> を出さない。
+void check_plain_path_source_dedup() {
+  auto machine = Machine::create();
+  const auto& impl = mosa::engine_impl(*machine);
+  mosa::TranslationLog log;
+  log.files.push_back(mosa::TranslationLog::File{"/tmp/main.pl", "main.\n", 1, 1, false});
+  log.files.push_back(mosa::TranslationLog::File{"/tmp/library/part.pl", "part.\n", 1, 1, false});
+  log.files.push_back(mosa::TranslationLog::File{"/tmp/library/part.pl", "part.\n", 1, 1, true});
+  mosa::codegen::ProjectPlan plan;
+  plan.units.push_back(mosa::codegen::UnitPlan{impl.user_module, 0});
+  plan.keys = {"main.pl", "library/part.pl", "library/part.pl"};
+  const std::string text = mosa::codegen::main_text(impl, log, plan, false);
+  check(count_all(text, "constexpr std::array<std::string_view") == 2, "dedup emits two kFile arrays:\n" + text);
+  check(count_all(text, "joined(kFile") == 2, "dedup emits two joined(kFile):\n" + text);
+  check(count_all(text, "mosa::rt::embed(*machine,") == 2, "dedup emits two embed calls:\n" + text);
+  check(!has(text, "file2"), "dedup omits unused file2:\n" + text);
+  check(!has(text, "kFile2"), "dedup omits unused kFile2:\n" + text);
 }
 
 int main() {
@@ -600,5 +657,6 @@ int main() {
   check_target_names();
   check_skipped_goal_export_and_qualified_syntax();
   check_plain_path_library_bundle();
+  check_plain_path_source_dedup();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

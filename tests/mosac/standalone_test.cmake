@@ -8,7 +8,8 @@
 #           cond_half_main|cond_half_lib|cond_clause_fail|cond_clause_late|cond_after_apart|cond_after_late|debugger_state|
 #           takeover_lists|takeover_apply|reattach_tail|catalog_goal_lib|
 #           goal_lib_clobber|goal_lib_root|goal_lib_multifile|
-#           skipped_export|qualified_syntax_op|plain_lists_bundle>
+#           skipped_export|qualified_syntax_op|plain_lists_bundle|
+#           plain_lists_goal_use|plain_mylib_goal_use|plain_lists_cond_goal>
 #   -DSRC=<tests/mosac>
 #   -DWORK=<一時ディレクトリ> -DCXX=<コンパイラ。空なら mosac の既定> -DEXE_SUFFIX=<.exe など> -P standalone_test.cmake
 # CTest は MOSA_LIB を外し（ENVIRONMENT_MODIFICATION）、LANG=ja_JP.UTF-8 を与える。
@@ -155,6 +156,50 @@ elseif(CASE STREQUAL "plain_lists_bundle")
     "main :- append([1], [2], R), write(R), nl, atom_length(_, _).\n")
   set(sources)
   set(program plain_lists_bundle)
+elseif(CASE STREQUAL "plain_lists_goal_use")
+  # BUG-09B レビュー修正: 素パス先行ロード後に選択点生存中のゴール use_module(library(lists)) を呼んでも二重ロードしない。
+  get_filename_component(mosac_dir "${MOSAC}" DIRECTORY)
+  set(lists_abs "${mosac_dir}/lib/lists.pl")
+  file(TO_CMAKE_PATH "${lists_abs}" lists_cmake)
+  string(REPLACE "'" "''" lists_escaped "${lists_cmake}")
+  file(WRITE "${WORK}/src/plain_lists_goal_use.pl"
+    ":- use_module('${lists_escaped}').\n"
+    ":- initialization(main, main).\n"
+    "main :- (member(X, [1, 2]), use_module(library(lists)), use_module(library('lists.pl')), write(X), nl, fail ; true).\n")
+  set(sources)
+  set(program plain_lists_goal_use)
+elseif(CASE STREQUAL "plain_mylib_goal_use")
+  # BUG-09B レビュー修正: initialization と multifile を持つ利用者ライブラリを素パス先行ロード後、ゴールで二重初期化しない。
+  file(MAKE_DIRECTORY "${WORK}/src/mylib_init")
+  file(WRITE "${WORK}/src/mylib_init/m.pl"
+    ":- module(m, [m_ok/1]).\n"
+    ":- multifile(user:hook/1).\n"
+    "user:hook(once).\n"
+    ":- initialization(write('INIT\\n')).\n"
+    "m_ok(ok).\n")
+  file(WRITE "${WORK}/src/plain_mylib_goal_use.pl"
+    ":- use_module('mylib_init/m.pl').\n"
+    ":- initialization(main, main).\n"
+    "main :- use_module(library(m)), m_ok(V), findall(X, user:hook(X), L), write(V-L), nl.\n")
+  set(sources)
+  set(program plain_mylib_goal_use)
+  set(library_env "MOSA_LIB=${WORK}/src/mylib_init")
+elseif(CASE STREQUAL "plain_lists_cond_goal")
+  # BUG-09B レビュー修正: 分岐内で素パスを未ロードのままゴール use_module(library(lists)) で初ロードしても動く。
+  get_filename_component(mosac_dir "${MOSAC}" DIRECTORY)
+  set(lists_abs "${mosac_dir}/lib/lists.pl")
+  file(TO_CMAKE_PATH "${lists_abs}" lists_cmake)
+  string(REPLACE "'" "''" lists_escaped "${lists_cmake}")
+  file(WRITE "${WORK}/src/plain_lists_cond_goal.pl"
+    ":- dynamic(skip/0).\n"
+    ":- assertz(skip).\n"
+    ":- if(\\+ skip).\n"
+    ":- use_module('${lists_escaped}').\n"
+    ":- endif.\n"
+    ":- initialization(main, main).\n"
+    "main :- use_module(library(lists)), append([1], [2], R), write(R), nl.\n")
+  set(sources)
+  set(program plain_lists_cond_goal)
 else()
   message(FATAL_ERROR "unknown case ${CASE}")
 endif()
@@ -204,7 +249,8 @@ if(CASE STREQUAL "skipped_export" AND NOT err MATCHES "p/1 を export したが�
   fail("an undefined export in a file with a skipped goal must be a warning")
 endif()
 # BUG-09B: 素パスで lib/lists.pl を開いても、翻訳済み library(lists) の書庫がリンク対象から落ちない。
-if(CASE STREQUAL "plain_lists_bundle" AND NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_lists")
+if((CASE STREQUAL "plain_lists_bundle" OR CASE STREQUAL "plain_lists_goal_use" OR CASE STREQUAL "plain_lists_cond_goal") AND
+   NOT err MATCHES "mosac: 結ぶ翻訳済みライブラリ: [^\n]*mosa_pl_lists")
   fail("plain-path lib/lists.pl must still link mosa_pl_lists")
 endif()
 
@@ -495,6 +541,18 @@ elseif(CASE STREQUAL "plain_lists_bundle")
   if(NOT code EQUAL 2 OR NOT out STREQUAL "[1,2]\n" OR
      NOT err MATCHES "^警告: ゴールは例外を送出しました: error\\(instantiation_error,")
     fail("plain-path lib/lists.pl standalone exception formatting")
+  endif()
+elseif(CASE STREQUAL "plain_lists_goal_use")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "1\n2\n" OR NOT err STREQUAL "")
+    fail("plain-path lists followed by goal use_module(library(lists)) must not reload")
+  endif()
+elseif(CASE STREQUAL "plain_mylib_goal_use")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "INIT\nok-[once]\n" OR NOT err STREQUAL "")
+    fail("plain-path mylib followed by goal use_module(library(m)) must not double-init")
+  endif()
+elseif(CASE STREQUAL "plain_lists_cond_goal")
+  if(NOT code EQUAL 0 OR NOT out STREQUAL "[1,2]\n" OR NOT err STREQUAL "")
+    fail("conditional plain-path lists loaded via goal use_module(library(lists))")
   endif()
 elseif(CASE STREQUAL "cond_half_main" OR CASE STREQUAL "cond_half_lib")
   # 分岐の中の use_module が途中で失敗したモジュールのファイルは、その前に別のモジュール（cond_half_q と

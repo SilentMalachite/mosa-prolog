@@ -13,6 +13,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,14 +47,92 @@ const LibraryPlan* library_of(const ProjectPlan& plan, std::size_t file) {
   return nullptr;
 }
 
+std::string normalized_embed_key(std::string_view key) {
+  return utf8_from_path(embedded_key(path_from_utf8(key)));
+}
+
+std::optional<std::size_t> plain_file_index(const TranslationLog& log, std::string_view key) {
+  if (key.empty()) return std::nullopt;
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    if (!log.files[index].library && log.files[index].key == key) return index;
+  }
+  return std::nullopt;
+}
+
+// 同一実体ファイルが素パス版とライブラリ版で同じ原文を持つときは、最初の添字の kFile/file 変数を共有する。
+std::vector<std::size_t> source_owners(const TranslationLog& log) {
+  std::vector<std::size_t> owners(log.files.size());
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    owners[index] = index;
+    for (std::size_t prev = 0; prev < index; ++prev) {
+      if (log.files[prev].key == log.files[index].key && log.files[prev].text == log.files[index].text) {
+        owners[index] = prev;
+        break;
+      }
+    }
+  }
+  return owners;
+}
+
+// embed・bundle_library・unit() のいずれからも参照されない重複原文の配列と文字列生成を抑止する。
+std::vector<std::uint8_t> used_sources(const TranslationLog& log, const ProjectPlan& plan,
+                                       std::span<const std::size_t> owners) {
+  std::vector<std::uint8_t> used(log.files.size(), 0);
+  std::vector<std::string> embedded;
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    const std::string key = normalized_embed_key(plan.keys[index]);
+    if (std::find(embedded.begin(), embedded.end(), key) == embedded.end()) {
+      embedded.push_back(key);
+      used[owners[index]] = 1;
+    }
+    if (library_of(plan, index) != nullptr) used[owners[index]] = 1;
+  }
+  for (const UnitPlan& unit : plan.units) used[owners[unit.file]] = 1;
+  return used;
+}
+
+// 同一実体ファイルが素パス版とライブラリ版で別の埋め込み鍵を持つ場合、親ファイルの無い実行時ゴール
+// use_module(library(N)) 等が二重ロードや predicate_running に陥らないようマシン単位リンクを張る。
+std::string library_redirect_lines(const TranslationLog& log, const ProjectPlan& plan) {
+  std::string out;
+  std::vector<std::string_view> added;
+  const auto emit_redirect = [&](std::string_view name, std::string_view target_key) {
+    const bool seen = std::any_of(added.begin(), added.end(),
+                                  [name](std::string_view item) { return same_library_name(item, name); });
+    if (seen) return;
+    added.push_back(name);
+    out += "  mosa::rt::embed_link(*machine, \"\", mosa::rt::SourceKind::Library, " + string_literal(name) + ", " +
+           string_literal(target_key) + ");\n";
+  };
+  for (const LibraryPlan& library : plan.libraries) {
+    const auto plain = plain_file_index(log, log.files[library.file].key);
+    if (!plain) continue;
+    if (normalized_embed_key(plan.keys[*plain]) != normalized_embed_key(plan.keys[library.file])) {
+      emit_redirect(library.name, plan.keys[*plain]);
+    }
+  }
+  for (const auto& open : log.library_opens) {
+    const auto plain = plain_file_index(log, open.key);
+    if (!plain) continue;
+    const auto lib = log_library_file(log, open.key);
+    if (!lib || normalized_embed_key(plan.keys[*plain]) != normalized_embed_key(plan.keys[*lib])) {
+      emit_redirect(open.name, plan.keys[*plain]);
+    }
+  }
+  return out;
+}
+
 // ファイルごとに原文の std::string を作り、ライブラリは bundle_library に渡す。bundle_library の一覧はプロセスで 1 つで
 // マシンを要らないので、create_machine より先に置く。上限を予約できずに止まるときの文面も、この一覧のカタログから出す
 // （実行ファイルは外のファイルを要らない。SPEC 第6節）。
-std::string source_lines(const Impl& machine, const TranslationLog& log, const ProjectPlan& plan) {
+std::string source_lines(const Impl& machine, const TranslationLog& log, const ProjectPlan& plan,
+                         std::span<const std::size_t> owners, std::span<const std::uint8_t> used) {
   std::string out;
   for (std::size_t index = 0; index < log.files.size(); ++index) {
-    const std::string name = "file" + std::to_string(index);
-    out += "  const std::string " + name + " = joined(kFile" + std::to_string(index) + ");\n";
+    const std::string name = "file" + std::to_string(owners[index]);
+    if (owners[index] == index && used[index] != 0) {
+      out += "  const std::string " + name + " = joined(kFile" + std::to_string(index) + ");\n";
+    }
     if (const LibraryPlan* library = library_of(plan, index)) {
       const std::string unit =
           library->prebuilt ? "mosa_gen::" + library_unit(machine, library->module) + "::unit(" + name + ")" : name;
@@ -71,14 +152,16 @@ std::string source_lines(const Impl& machine, const TranslationLog& log, const P
 
 // 原文を embed する。ライブラリも embed するのは、ライブラリの中の素のパスの use_module(util) が library/util.pl を
 // この機械の埋め込みから引くため（一覧は library(Name) の形と、そこへ解決した素のパスが引く。鍵はどちらも library/<語幹>.pl）。
-std::string embed_lines(const TranslationLog& log, const ProjectPlan& plan) {
+std::string embed_lines(const TranslationLog& log, const ProjectPlan& plan, std::span<const std::size_t> owners) {
   std::string out;
-  std::vector<std::string_view> embedded;
+  std::vector<std::string> embedded;
   for (std::size_t index = 0; index < log.files.size(); ++index) {
     // 素パス版とライブラリ版が同じ埋め込み鍵を持つ場合でも embed は 1 回だけ行う（BUG-09B）。
-    if (std::find(embedded.begin(), embedded.end(), plan.keys[index]) == embedded.end()) {
-      embedded.push_back(plan.keys[index]);
-      out += "  mosa::rt::embed(*machine, " + string_literal(plan.keys[index]) + ", file" + std::to_string(index) + ");\n";
+    const std::string key = normalized_embed_key(plan.keys[index]);
+    if (std::find(embedded.begin(), embedded.end(), key) == embedded.end()) {
+      embedded.push_back(key);
+      out += "  mosa::rt::embed(*machine, " + string_literal(plan.keys[index]) + ", file" +
+             std::to_string(owners[index]) + ");\n";
     }
     // 記号リンクや絶対パスでも、起動先のディスクで引き直さず翻訳時と同じ同梱ファイルを開く（R04）。
     for (const SourceLink& link : log.files[index].links) {
@@ -90,19 +173,20 @@ std::string embed_lines(const TranslationLog& log, const ProjectPlan& plan) {
              kind + ", " + string_literal(link.name) + ", " + string_literal(plan.keys[*target]) + ");\n";
     }
   }
-  return out;
+  return out + library_redirect_lines(log, plan);
 }
 
-std::string main_body(const Impl& machine, const TranslationLog& log, const ProjectPlan& plan, bool interactive) {
-  std::string out = "int main(int argc, char** argv) {\n" + source_lines(machine, log, plan);
+std::string main_body(const Impl& machine, const TranslationLog& log, const ProjectPlan& plan, bool interactive,
+                      std::span<const std::size_t> owners, std::span<const std::uint8_t> used) {
+  std::string out = "int main(int argc, char** argv) {\n" + source_lines(machine, log, plan, owners, used);
   out += "  auto machine = mosa::rt::create_machine();\n  mosa::rt::start(*machine, argc, argv);\n";
-  out += embed_lines(log, plan) + "  bool loaded = true;\n";
+  out += embed_lines(log, plan, owners) + "  bool loaded = true;\n";
   // 根の単位だけが読む。残りの単位は、根の読み込みが読んだファイルの物だけを付ける（ADR 0027）。条件の分岐が
   // ビルド時と違って読まれなかったモジュールのファイルを、ここで単独に読まない。
   for (std::size_t index = 0; index < plan.units.size(); ++index) {
     const UnitPlan& unit = plan.units[index];
     out += std::string{"  loaded = loaded && mosa::rt::"} + (index == 0 ? "install_unit" : "install_loaded_unit") +
-           "(*machine, mosa_gen::" + program_unit(index) + "::unit(file" + std::to_string(unit.file) +
+           "(*machine, mosa_gen::" + program_unit(index) + "::unit(file" + std::to_string(owners[unit.file]) +
            "));\n";
   }
   // --interactive は読み込みのあと REPL に入る（計画 Task 14）。initialization(main, main) の main は動かさない。
@@ -210,10 +294,14 @@ std::string main_text(const Impl& machine, const TranslationLog& log, const Proj
   }
   out += "\n#include \"mosa/runtime.hpp\"\n\n" + library_declarations(machine, plan);
   out += "namespace {\n\n// 読み込んだファイルの原文。鍵は根のファイルからの相対か、同梱ライブラリの library/<名前>.pl である。\n";
-  for (std::size_t index = 0; index < log.files.size(); ++index) out += source_array(index, log.files[index].text);
+  const std::vector<std::size_t> owners = source_owners(log);
+  const std::vector<std::uint8_t> used = used_sources(log, plan, owners);
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    if (owners[index] == index && used[index] != 0) out += source_array(index, log.files[index].text);
+  }
   out += "\nstd::string joined(std::span<const std::string_view> parts) {\n  std::string text;\n";
   out += "  for (const std::string_view part : parts) text += part;\n  return text;\n}\n\n}  // namespace\n\n";
-  return out + main_body(machine, log, plan, interactive);
+  return out + main_body(machine, log, plan, interactive, owners, used);
 }
 
 std::string cmake_text(const ProjectPlan& plan, std::string_view target, std::string_view runtime_dir) {
