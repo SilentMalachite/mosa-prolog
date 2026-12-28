@@ -142,7 +142,7 @@ HANDLE inheritable(const std::filesystem::path& path, DWORD access) {
   inherit.nLength = static_cast<DWORD>(sizeof(inherit));
   inherit.bInheritHandle = TRUE;
   if (access == GENERIC_READ) {
-    // NUL デバイスを継承可能で開くには FILE_SHARE_WRITE も併用する（BUG-10D）。
+    // 書き込みや共有で開かれている入力ファイルも読めるよう FILE_SHARE_WRITE を併用する。
     return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
   }
@@ -159,6 +159,27 @@ HANDLE inheritable(const std::filesystem::path& path, DWORD access) {
   return log;
 }
 
+// NUL デバイスを継承可能で開く。GetFileInformationByHandle や SetEndOfFile は使えないため通常ファイルと分ける。
+HANDLE inheritable_nul(DWORD access) {
+  SECURITY_ATTRIBUTES inherit{};
+  inherit.nLength = static_cast<DWORD>(sizeof(inherit));
+  inherit.bInheritHandle = TRUE;
+  return CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+// 親の標準出力・標準エラーが非継承属性や無効ハンドルでも子へ安全に渡せるよう、継承可能な複製を作る。
+HANDLE inherit_std_output(DWORD std_id) {
+  const HANDLE raw = GetStdHandle(std_id);
+  if (raw != nullptr && raw != INVALID_HANDLE_VALUE) {
+    HANDLE dup = INVALID_HANDLE_VALUE;
+    if (DuplicateHandle(GetCurrentProcess(), raw, GetCurrentProcess(), &dup, 0, TRUE, DUPLICATE_SAME_ACCESS) != 0) {
+      return dup;
+    }
+  }
+  return inheritable_nul(GENERIC_WRITE);
+}
+
 // 子に渡したファイルの取っ手。親の側はどの道で戻っても閉じる。
 struct Handles {
   Handles() = default;
@@ -166,9 +187,11 @@ struct Handles {
   Handles& operator=(const Handles&) = delete;
   ~Handles() {
     if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
+    if (error != INVALID_HANDLE_VALUE) CloseHandle(error);
     if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
   }
   HANDLE output = INVALID_HANDLE_VALUE;
+  HANDLE error = INVALID_HANDLE_VALUE;
   HANDLE input = INVALID_HANDLE_VALUE;
 };
 
@@ -178,15 +201,18 @@ bool attach(STARTUPINFOW& info, Handles& handles, const std::filesystem::path& l
   if (!log.empty()) {
     handles.output = inheritable(log, GENERIC_WRITE);
     if (handles.output == INVALID_HANDLE_VALUE) return false;
+  } else {
+    handles.output = inherit_std_output(STD_OUTPUT_HANDLE);
+    handles.error = inherit_std_output(STD_ERROR_HANDLE);
+    if (handles.output == INVALID_HANDLE_VALUE || handles.error == INVALID_HANDLE_VALUE) return false;
   }
   // 親の標準入力が非継承属性だと無効ハンドルが子へ渡るため、input が空なら継承可能な NUL を開く（BUG-10D）。
-  const std::filesystem::path input_path = input.empty() ? std::filesystem::path{L"NUL"} : input;
-  handles.input = inheritable(input_path, GENERIC_READ);
+  handles.input = input.empty() ? inheritable_nul(GENERIC_READ) : inheritable(input, GENERIC_READ);
   if (handles.input == INVALID_HANDLE_VALUE) return false;
   info.dwFlags = STARTF_USESTDHANDLES;
   info.hStdInput = handles.input;
-  info.hStdOutput = log.empty() ? GetStdHandle(STD_OUTPUT_HANDLE) : handles.output;
-  info.hStdError = log.empty() ? GetStdHandle(STD_ERROR_HANDLE) : handles.output;
+  info.hStdOutput = handles.output;
+  info.hStdError = log.empty() ? handles.error : handles.output;
   return true;
 }
 

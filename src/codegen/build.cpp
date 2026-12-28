@@ -56,6 +56,8 @@ Args compile_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, boo
   const bool msvc = uses_msvc_cli(toolchain.cxx);
   Args flags = msvc ? Args{"/nologo", "/std:c++20", "/EHsc", "/utf-8", "/permissive-", "/Zc:__cplusplus", "/W4", "/MT"}
                     : Args{"-std=c++20", "-Wall", "-Wextra", "-Wpedantic"};
+  // Windows の GNU CLI clang++ で MSVC ABI の静的 CRT 版 mosa.lib と結ぶとき、/MT 相当を揃えて LNK2038 を防ぐ。
+  if (!msvc && runtime.library.extension() == ".lib") flags.emplace_back("-fms-runtime-lib=static");
   if (warnings_as_errors()) flags.emplace_back(msvc ? "/WX" : "-Werror");
   append(flags, words(debug ? debug_flags(msvc) : release_flags(msvc)));
   flags.push_back((msvc ? "/I" : "-I") + include);
@@ -74,6 +76,7 @@ Args unit_archives(const Toolchain& toolchain, const RuntimeLayout& runtime, std
 Args link_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, std::span<const std::string> libraries) {
   const bool msvc = uses_msvc_cli(toolchain.cxx);
   Args flags = msvc ? Args{"/nologo"} : Args{};
+  if (!msvc && runtime.library.extension() == ".lib") flags.emplace_back("-fms-runtime-lib=static");
   append(flags, unit_archives(toolchain, runtime, libraries));
   flags.push_back(utf8_from_path(runtime.library));
   if (!msvc && host_os() == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
@@ -162,6 +165,7 @@ struct Job {
   std::filesystem::path dir;  // このビルドの作業用のディレクトリ .mosac-cache/<hash>/w-*/（stage が作り、動かさない）
   std::string hash;
   std::filesystem::path exe_name;
+  std::vector<std::pair<std::string, std::string>> env;
 };
 
 // 生成コードがコンパイルできないのは mosac の誤り（SPEC 第6節）。ただし空きが無いせいなら環境の問題として出す。
@@ -183,7 +187,7 @@ enum class Stage { generated, configure };
 bool run_step(const Job& job, const Args& argv, std::string_view log_name, Stage stage = Stage::generated) {
   if (job.request.verbose) std::cerr << mosac_message("mosac_verbose_run", {command_text(argv)}) << '\n';
   const std::filesystem::path log = job.dir / "logs" / path_from_utf8(std::string{log_name} + ".log");
-  const std::optional<int> code = run_process(argv, log, job.toolchain.env);
+  const std::optional<int> code = run_process(argv, log, job.env);
   if (!code) {
     std::cerr << mosac_message("mosac_cannot_start", {argv.front()}) << '\n';
     return false;
@@ -359,7 +363,7 @@ Built build_translated(const BuildRequest& request, const Project& project, cons
   }
   const auto work = stage(entry, *key, project.files);
   if (!work) return {};
-  const Job job{request, toolchain, runtime, project.libraries, *work, key->hash, exe_name};
+  const Job job{request, toolchain, runtime, project.libraries, *work, key->hash, exe_name, build_process_env(toolchain)};
   const auto built = cmake ? build_cmake(job) : build_direct(job, project.files);
   const auto placed = built && publish(job, *built) ? settle(job, entry, *key) : std::nullopt;
   if (!placed) {

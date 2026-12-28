@@ -310,8 +310,10 @@ std::optional<std::vector<std::string>> runtime_cmake_generator(
   if (is_msvc(cxx)) {
     return std::vector<std::string>{"-G", "NMake Makefiles", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"};
   }
-  std::vector<std::filesystem::path> search_dirs(dirs.begin(), dirs.end());
+  // PATH 上の別系統ツールより、指定されたコンパイラと同居するビルドツールを優先する。
+  std::vector<std::filesystem::path> search_dirs;
   if (cxx.has_parent_path()) search_dirs.push_back(cxx.parent_path());
+  search_dirs.insert(search_dirs.end(), dirs.begin(), dirs.end());
   const bool clang_cl = is_clang_cl(cxx);
   const auto with_mt = [&](std::vector<std::string> args) {
     if (clang_cl) args.emplace_back("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded");
@@ -332,6 +334,68 @@ std::optional<std::vector<std::string>> runtime_cmake_generator(
     }
   }
   return std::nullopt;
+}
+
+namespace {
+
+bool same_env_key(std::string_view left, std::string_view right, HostOs os) {
+  return os == HostOs::windows ? same_name(left, right) : left == right;
+}
+
+std::string env_path_entry(const std::filesystem::path& dir, HostOs os) {
+  std::string text = utf8_from_path(dir);
+  if (os == HostOs::windows) std::replace(text.begin(), text.end(), '/', '\\');
+  return text;
+}
+
+std::string normalized_dir_key(const std::filesystem::path& dir, HostOs os) {
+  std::string text = utf8_from_path(dir);
+  if (os == HostOs::windows) {
+    std::replace(text.begin(), text.end(), '\\', '/');
+    for (char& ch : text) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  while (text.size() > 1 && text.back() == '/' && !(os == HostOs::windows && text.size() == 3 && text[1] == ':')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+bool path_contains_dir(std::string_view path_value, const std::filesystem::path& dir, HostOs os) {
+  const std::string wanted = normalized_dir_key(dir, os);
+  for (const std::filesystem::path& entry : split_path_list(path_value, os)) {
+    if (normalized_dir_key(entry, os) == wanted) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+std::vector<std::pair<std::string, std::string>> prepend_path_in_env(
+    std::span<const std::pair<std::string, std::string>> env, const std::filesystem::path& dir, HostOs os) {
+  Environment out(env.begin(), env.end());
+  if (dir.empty()) return out;
+  const std::string added = env_path_entry(dir, os);
+  const char sep = os == HostOs::windows ? ';' : ':';
+  for (auto& [key, value] : out) {
+    if (!same_env_key(key, "PATH", os)) continue;
+    if (!path_contains_dir(value, dir, os)) value = value.empty() ? added : added + sep + value;
+    return out;
+  }
+  out.emplace_back("PATH", added);
+  return out;
+}
+
+std::vector<std::pair<std::string, std::string>> build_process_env(const Toolchain& toolchain) {
+  if (host_os() != HostOs::windows || !toolchain.cxx.has_parent_path()) return toolchain.env;
+  const std::filesystem::path dir = toolchain.cxx.parent_path();
+  if (toolchain.env.empty()) {
+    const auto path = environment_path("PATH");
+    if (path && path_contains_dir(utf8_from_path(*path), dir, HostOs::windows)) return {};
+    return prepend_path_in_env(environment_with({}, {}), dir, HostOs::windows);
+  }
+  return prepend_path_in_env(toolchain.env, dir, HostOs::windows);
 }
 
 // 名指しの cl は vcvarsall を通さない（持ち主の決定 A、2026-10-30）。INCLUDE が無ければ標準ヘッダが見つからず、

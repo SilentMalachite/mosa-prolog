@@ -84,6 +84,11 @@ struct NamedCompiler {
 // --runtime-source の CMake 生成器引数。Windows で対応するビルドツールが無ければ nullopt。
 [[nodiscard]] std::optional<std::vector<std::string>> runtime_cmake_generator(
     const std::filesystem::path& cxx, HostOs os, std::span<const std::filesystem::path> dirs);
+// env の PATH 先頭に dir が無ければ足した環境を返す（区切りと大小比較は os に合わせる）。
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> prepend_path_in_env(
+    std::span<const std::pair<std::string, std::string>> env, const std::filesystem::path& dir, HostOs os);
+// ビルド子プロセス用の環境。Windows で PATH 外の --cxx を使うとき、コンパイラ隣の DLL を引けるよう PATH 先頭に足す。
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> build_process_env(const Toolchain& toolchain);
 // cl を vcvarsall の環境無しで（名指しの cl は vcvarsall を通さない）、INCLUDE も無いまま動かそうとしているか。
 // そのとき mosac build はコンパイルの前に開発者用のプロンプトを案内して止まる。
 [[nodiscard]] bool needs_developer_prompt(const std::filesystem::path& cxx, bool has_vcvars_env, bool include_set);

@@ -6,6 +6,8 @@
 #include "codegen/build.hpp"
 #include "codegen/codegen.hpp"
 #include "codegen/project.hpp"
+#include "mosa/heap_option.hpp"
+#include "mosa/mosa.hpp"
 #include "mosa/path_text.hpp"
 
 #include <array>
@@ -128,6 +130,84 @@ void check_build_cached_oom() {
   });
 }
 
+void check_call_warnings_heap_behavior() {
+  const std::filesystem::path source = kTmp / "warn_heap.pl";
+  std::string body = ":- module(warn_heap, [entry/0]).\nentry :-\n";
+  for (int i = 1; i <= 20; ++i) {
+    body += "  missing_pred_" + std::to_string(i) + "(1)" + (i == 20 ? ".\n" : ",\n");
+  }
+  write_file(source, body);
+  constexpr std::size_t kLimit = 4096;
+  mosa::TranslationLog log;
+  auto machine = mosa::Machine::create(kLimit);
+  mosa::Impl& impl = mosa::engine_impl(*machine);
+  {
+    mosa::codegen::TranslationScope scope(impl, log);
+    mosa_test::check(machine->consult(mosa::utf8_from_path(source)), "warn_heap consult succeeds");
+  }
+  const mosa::codegen::DisplayNames names{mosa::utf8_from_path(source)};
+  // 残りちょうど 3 語（structure("/", 2) 1 回分）で 20 個の未定義警告が truncate により OOM せず通ることを確かめる。
+  const std::size_t mark = impl.heap.size();
+  const std::size_t avail = impl.heap.limit() - mark - impl.heap.held();
+  mosa_test::check(avail >= 3, "warn_heap has at least 3 words available");
+  if (avail < 3) return;
+  impl.heap.hold(avail - 3);
+  expect_no_throw("call_warnings truncates temporary cells across 20 warnings", [&]() {
+    const auto lines = mosa::codegen::call_warnings(impl, log, names);
+    mosa_test::check(lines.size() == 20, "call_warnings returns all 20 warnings with 3 words left");
+    mosa_test::check(impl.heap.size() == mark, "call_warnings restores heap size after dynamic_indicator");
+  });
+  // 残り 2 語まで詰めると dynamic_indicator が ResourceLimit を確実に送出することを確かめる。
+  impl.heap.hold(1);
+  bool caught_heap = false;
+  try {
+    static_cast<void>(mosa::codegen::call_warnings(impl, log, names));
+  } catch (...) {
+    caught_heap = mosa::is_heap_exhaustion();
+  }
+  mosa_test::check(caught_heap, "call_warnings throws heap exhaustion with 2 words left");
+}
+
+void check_emit_module_oom() {
+  const std::filesystem::path source = kTmp / "emit_oom.pl";
+  // ゴール位置の変数は ClauseText の ir_to_term が call(X) へ展開するため、consult より emit_module の方が多くヒープを要する。
+  write_file(source,
+             ":- module(emit_oom, [p/1]).\n"
+             "p(X) :- X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X,\n"
+             "        X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X.\n");
+  const std::string path = mosa::utf8_from_path(source);
+  auto consult_ok = [&](std::size_t limit) {
+    try {
+      auto machine = mosa::Machine::create(limit);
+      return machine->consult(path);
+    } catch (...) {
+      return false;
+    }
+  };
+  auto translate = [&](std::size_t limit) {
+    mosa::codegen::ProjectOptions options;
+    options.library = true;
+    options.check_calls = false;
+    options.heap_limit = limit;
+    return mosa::codegen::translate_program(path, options);
+  };
+  mosa_test::check(translate(4096).ok, "emit_oom succeeds with ample limit");
+  std::size_t lo = 1;
+  std::size_t hi = 4096;
+  while (lo < hi) {
+    const std::size_t mid = lo + (hi - lo) / 2;
+    if (consult_ok(mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  mosa_test::check(consult_ok(lo), "emit_oom consult succeeds at boundary limit=" + std::to_string(lo));
+  expect_no_throw("emit_module OOM", [&]() {
+    const auto emitted = translate(lo);
+    mosa_test::check(!emitted.ok && emitted.heap_exhausted,
+                     "emit_module OOM caught at limit=" + std::to_string(lo) + ": " + emitted.diagnostic);
+    mosa_test::check(has(emitted.diagnostic, "MiB"), "emit_module OOM reports MiB: " + emitted.diagnostic);
+  });
+}
+
 void check_cmake_clang_cl_options() {
   const std::filesystem::path source = kTmp / "cmake_check.pl";
   write_file(source, "main :- true.\n");
@@ -150,6 +230,8 @@ int main() {
   check_translate_program_oom();
   check_translate_units_oom();
   check_build_cached_oom();
+  check_call_warnings_heap_behavior();
+  check_emit_module_oom();
   check_cmake_clang_cl_options();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

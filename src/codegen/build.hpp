@@ -63,6 +63,13 @@ struct RuntimeLayout {
 [[nodiscard]] std::string runtime_abi(const Toolchain& toolchain);
 // 見つからなければ診断を出して nullopt（環境の問題。SPEC 第6節のエラーの扱い）。
 [[nodiscard]] std::optional<RuntimeLayout> runtime_layout(const BuildRequest& request, const Toolchain& toolchain);
+// 指定 root の実行時ライブラリ配置を検査する。allow_clang_msvc_lib が真なら Windows の GNU clang++ 向けに mosa.lib も許す。
+[[nodiscard]] std::optional<RuntimeLayout> runtime_layout_at(const std::filesystem::path& root,
+                                                             const Toolchain& toolchain, HostOs os,
+                                                             bool allow_clang_msvc_lib = false);
+// toolchain.env から PATH 一覧を引く。env が空なら fallback を使う。
+[[nodiscard]] std::vector<std::filesystem::path> toolchain_search_path(
+    const Toolchain& toolchain, std::span<const std::filesystem::path> fallback, HostOs os);
 // 翻訳済みのライブラリ name の静的ライブラリ pl/libmosa_pl_<name>.a（MSVC は mosa_pl_<name>.lib）。
 [[nodiscard]] std::filesystem::path unit_archive(const Toolchain& toolchain, const RuntimeLayout& layout,
                                                  std::string_view name);
