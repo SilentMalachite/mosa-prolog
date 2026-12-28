@@ -189,7 +189,7 @@ target_compile_definitions(stream_open_safety_test PRIVATE MOSA_SOURCE_DIR="${CM
 target_link_libraries(stream_open_safety_test PRIVATE mosa_lib)
 add_test(NAME stream_open_safety COMMAND $<TARGET_FILE:stream_open_safety_test>)
 add_executable(portray_halt_test tests/cpp/portray_halt_test.cpp)
-target_include_directories(portray_halt_test PRIVATE tests/cpp)
+target_include_directories(portray_halt_test PRIVATE tests/cpp src)
 target_compile_definitions(portray_halt_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(portray_halt_test PRIVATE mosa_lib)
 add_test(NAME portray_halt COMMAND $<TARGET_FILE:portray_halt_test>)

@@ -84,3 +84,19 @@ test(m31_close_scratch, (
   catch(with_output_to(atom(A), print(f(m31y))), error(E, _), true),
   retractall(portray(_)),
   var(A), E = existence_error(stream, '$stream'(_))), true).
+% BUG-07。portray/1 が例外で抜けても @term 引数の束縛を巻き戻し、例外項の具体値は保つ。
+test(bug07_throw_unwind, (
+  assertz((portray(bug07_box(X)) :- X = mutated, throw(bug07_err(X)))),
+  catch(print(bug07_box(X)), E, true),
+  retractall(portray(_)),
+  var(X), E == bug07_err(mutated)), true).
+test(bug07_throw_gc_unwind, (
+  assertz((portray(bug07_gc(X)) :- X = f(1, 2), garbage_collect, throw(bug07_err(X)))),
+  catch(print(bug07_gc(X)), E, true),
+  retractall(portray(_)),
+  var(X), E == bug07_err(f(1, 2))), true).
+test(bug07_cleanup_throw_unwind, (
+  assertz((portray(bug07_cln(X)) :- setup_call_cleanup(true, (X = mutated ; true), throw(bug07_err(X))))),
+  catch(print(bug07_cln(X)), E, true),
+  retractall(portray(_)),
+  var(X), E == bug07_err(mutated)), true).

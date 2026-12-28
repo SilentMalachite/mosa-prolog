@@ -10,6 +10,10 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -334,6 +338,142 @@ void check_abort_portray_closed() {
   std::filesystem::remove(file, error);
 }
 
+class CoutCapture {
+ public:
+  CoutCapture() : saved_(std::cout.rdbuf(sink_.rdbuf())) {}
+  CoutCapture(const CoutCapture&) = delete;
+  CoutCapture& operator=(const CoutCapture&) = delete;
+  ~CoutCapture() { std::cout.rdbuf(saved_); }
+  std::string text() const { return sink_.str(); }
+
+ private:
+  std::ostringstream sink_;
+  std::streambuf* saved_;
+};
+
+std::string slurp_file(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+// BUG-07。portray/1 の中で a を打ったときは、書きかけの出力を一切残さない。
+void check_abort_portray_discards_output() {
+  const auto run_cout = [](std::string_view label, std::string_view program, std::string_view goal,
+                           std::string_view target) {
+    auto machine = mosa::Machine::create();
+    mosa::engine_impl(*machine).message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(machine->load_program(program).ok, std::string{label} + ": load");
+    Scripted script{std::string{target}, "a", {}, {}, false};
+    give_script(*machine, script);
+    const CoutCapture capture;
+    const mosa::Stop stop = machine->query(goal);
+    std::cout.flush();
+    mosa_test::check(script.used, std::string{label} + ": a was given, ports [" + script.text + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Abort,
+                     std::string{label} + ": Abort, got [" + stop_text(*machine, stop) + "]");
+    mosa_test::check(capture.text().empty(),
+                     std::string{label} + ": no partial output, got [" + capture.text() + "]");
+  };
+  constexpr std::string_view k_prog = "t.\nportray(stop_me) :- write(half_out), t.\n";
+  run_cout("abort_portray_write", k_prog, "trace, print(pair(first, stop_me)).", " Call: (3) write(half_out) ? ");
+  run_cout("abort_portray_after_write", k_prog, "trace, print(pair(first, stop_me)).", " Call: (3) t ? ");
+  run_cout("abort_portray_nested",
+           "t.\nportray(outer_m) :- write(pre), print(g(stop_me)).\nportray(stop_me) :- write(half_out), t.\n",
+           "trace, print(f(outer_m)).", " Call: (5) t ? ");
+
+  const std::filesystem::path file =
+      std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "debugger-abort-print-file.txt";
+  std::error_code error;
+  std::filesystem::create_directories(file.parent_path(), error);
+  std::filesystem::remove(file, error);
+  {
+    auto machine = mosa::Machine::create();
+    mosa::engine_impl(*machine).message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(machine->load_program(k_prog).ok, "abort_portray_file: load");
+    mosa_test::check(
+        machine->query("open(" + prolog_path(file) + ", write, _, [alias(abort_out)]).").kind ==
+            mosa::StopKind::Success,
+        "abort_portray_file: open");
+    Scripted script{" Call: (3) t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    const mosa::Stop stop = machine->query("trace, print(abort_out, pair(first, stop_me)).");
+    mosa_test::check(script.used, "abort_portray_file: a was given, ports [" + script.text + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_file: Abort");
+    mosa_test::check(machine->query("nodebug, close(abort_out).").kind == mosa::StopKind::Success,
+                     "abort_portray_file: close");
+    const std::string bytes = slurp_file(file);
+    mosa_test::check(bytes.empty(), "abort_portray_file: empty file, got [" + bytes + "]");
+  }
+  std::filesystem::remove(file, error);
+}
+
+// BUG-07。portray/1 の中の a でも @term の変数束縛を巻き戻し、途中出力を残さない。
+void check_abort_portray_outer_cleanup() {
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  constexpr std::string_view k_prog =
+      ":- dynamic(log/1).\nt.\nportray(box(X)) :- X = mutated, write(half_out), t.\n"
+      "p(X) :- setup_call_cleanup(Y = kept(X), print(pair(first, box(X))), assertz(log(Y))).\n";
+  mosa_test::check(machine->load_program(k_prog).ok, "abort_portray_outer_cleanup: load");
+  Scripted script{" Call: (5) t ? ", "a", {}, {}, false};
+  give_script(*machine, script);
+  const CoutCapture capture;
+  const mosa::Stop stop = machine->query("trace, p(X).");
+  std::cout.flush();
+  mosa_test::check(script.used, "abort_portray_outer_cleanup: a was given, ports [" + script.text + "]");
+  mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_outer_cleanup: Abort");
+  mosa_test::check(capture.text().empty(), "abort_portray_outer_cleanup: no output, got [" + capture.text() + "]");
+  const std::string text = stop_text(
+      *machine, machine->query("nodebug, findall(V, (log(kept(A)), (var(A) -> V = unbound ; V = A)), L)."));
+  mosa_test::check(text.find("L = [unbound]") != std::string::npos,
+                   "abort_portray_outer_cleanup: Setup kept Y, portray undone X, got [" + text + "]");
+}
+
+void check_abort_portray_unwinds_bindings() {
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(
+        machine->load_program("t.\nportray(box(X)) :- X = f(1, 2), garbage_collect, write(half_out), t.\n").ok,
+        "abort_portray_gc: load");
+    Scripted script{" Call: (3) t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    const CoutCapture capture;
+    const mosa::Stop stop = machine->query("trace, print(pair(first, box(X))).");
+    std::cout.flush();
+    mosa_test::check(script.used, "abort_portray_gc: a was given, ports [" + script.text + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_gc: Abort");
+    mosa_test::check(capture.text().empty(), "abort_portray_gc: no output, got [" + capture.text() + "]");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "abort_portray_gc: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "abort_portray_gc: trail empty");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(
+        machine->load_program("t.\nportray(box(X)) :- write(half_out), setup_call_cleanup(true, (X = mutated ; X = second), t).\n")
+            .ok,
+        "abort_portray_inner_cleanup: load");
+    Scripted script{" Call: (2) t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    const CoutCapture capture;
+    const mosa::Stop stop = machine->query("trace, print(pair(first, box(X))).");
+    std::cout.flush();
+    mosa_test::check(script.used, "abort_portray_inner_cleanup: a was given, ports [" + script.text + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Abort, "abort_portray_inner_cleanup: Abort");
+    mosa_test::check(capture.text().empty(), "abort_portray_inner_cleanup: no output, got [" + capture.text() + "]");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "abort_portray_inner_cleanup: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "abort_portray_inner_cleanup: trail empty");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -350,5 +490,8 @@ int main() {
   check_abort_pending_cleanup();
   check_abort_init();
   check_abort_portray_closed();
+  check_abort_portray_discards_output();
+  check_abort_portray_outer_cleanup();
+  check_abort_portray_unwinds_bindings();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

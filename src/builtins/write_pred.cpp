@@ -2,7 +2,7 @@
 // print/1,2 は portray/1 に節があり成功するときその書き出しを使う。無い、または失敗なら write と同じ。
 // 複合項の引数は再び print する。portray/1 は組込にしない。write は portray を見ない。
 // portray/1 の中の halt では、それまでの字面（portray が現在出力へ書いた分を含む）を書いてから止まる（レビュー L14）。
-// 例外では、その print の分を何も書かない。
+// 例外とデバッガの a（abort）では、その print の分を何も書かない。
 // with_output_to/2 は write_capture.cpp にある。portray/1 の道と
 // run_goal の本体は write_portray.cpp（800 行の上限で分けた）。
 // write_term(+stream_or_alias, @term, +write_options_list)
@@ -457,8 +457,8 @@ bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term,
     }
     if (hook.stop && !hook.halted) return false;
     // portray が行き先の流れを閉じたら、書かずに誤りにする。前は閉じた流れへ黙って書き、何も残らなかった（M-31）。
-    // halt と a で止まったときは誤りにせず、書かずに止まる。投げると外の setup_call_cleanup/3 の枠が外れ、a の後始末が
-    // 動かなかった（レビュー R-M06、ADR 0028 の決定 A）。halt_now と abort_now が残りを止める。
+    // 例外とデバッガの a は直前で書かずに戻るので、投げずに外の setup_call_cleanup/3 の後始末へ届く（R-M06、
+    // ADR 0028 の決定 A）。halt でも誤りにせず書かずに止まり、halt_now が残りを止める。
     if (machine.streams[index].closed) {
       if (!hook.halted) raise_exists(machine, goal, stream_handle(machine, index));
       return false;

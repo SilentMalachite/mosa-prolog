@@ -12,7 +12,7 @@
 
 namespace mosa::write_internal {
 
-enum class Ran { Ok, Fail, Threw, Halted };
+enum class Ran { Ok, Fail, Threw, Halted, Aborted };
 
 struct Sink {
   SinkKind kind = SinkKind::Stream;

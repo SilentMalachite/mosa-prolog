@@ -5,7 +5,7 @@
 // write_pred.cpp から分けた（800 行の上限のため）。run_goal は Barrier より下の枠を保持し、disarm した Catch の
 // armed とログのみ戻す（レビュー AB3-I01）。
 // テスト: tests/pl/print.pl, tests/pl/print_module.pl, tests/cpp/portray_halt_test.cpp, tests/pl/write.pl,
-//   tests/pl/native.pl, tests/cpp/choice_exit_test.cpp
+//   tests/pl/native.pl, tests/cpp/choice_exit_test.cpp, tests/cpp/debugger_abort_test.cpp
 
 #include "write_internal.hpp"
 
@@ -129,6 +129,9 @@ void trim_extras(Impl& machine, std::size_t mark) { shrink_extras(machine, mark)
 // Barrier より下の枠（hold_native_scans や abolish による in-place 更新、GC リロケート結果）を古い写しで
 // 上書きせず、Barrier 以上だけを切り詰めて disarm した Catch の armed とログを復元する（レビュー AB3-I01）。
 void restore_goal_stack(Impl& machine, const Snap& saved) {
+  if (machine.pending_cleanups.size() > saved.pending_floor) {
+    machine.pending_cleanups.resize(saved.pending_floor);
+  }
   assert(machine.stack.size() >= saved.stack_floor);
   if (machine.stack.size() > saved.stack_floor) {
     machine.stack.resize(saved.stack_floor);
@@ -150,9 +153,6 @@ class GoalStackGuard {
   GoalStackGuard& operator=(const GoalStackGuard&) = delete;
   ~GoalStackGuard() {
     if (!active_) return;
-    if (machine_.pending_cleanups.size() > saved_.pending_floor) {
-      machine_.pending_cleanups.resize(saved_.pending_floor);
-    }
     clear_native_call(machine_);
     if (machine_.ip == rt::kRegFrame) machine_.ip = kNoFrame;
     restore_goal_stack(machine_, saved_);
@@ -182,6 +182,52 @@ void visit_snap(GcVisitor& visitor, Snap& saved) {
   visitor.heap_mark(saved.heap_mark);
   visitor.trail_mark(saved.trail_mark);
   visitor.extras_mark(saved.extras_mark);
+}
+
+// 入れ子の run_loop から戻った後の束縛巻き戻しと状態復元。成功・失敗・例外・halt・abort のどの経路でも
+// saved の水位まで restore_state し、@term 引数の束縛汚染を防ぐ（BUG-07）。
+Ran settle_goal_stop(Impl& machine, const Snap& saved, StopKind kind) {
+  if (kind == StopKind::Exception) {
+    // 例外項は巻き戻し前にヒープ外へ退避する（portray 内の束縛を参照する例外項の具体値を保つため）。
+    const ExportedTerm ball = export_term(machine, machine.ball);
+    restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
+    machine.failed = saved.failed;
+    machine.exception = false;
+    machine.eval_abort = saved.eval_abort;
+    machine.ball = Cell{};
+    propagate_throw(machine, import_term(machine, ball));
+    return Ran::Threw;
+  }
+  restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
+  if (kind == StopKind::Halt) {
+    machine.failed = false;
+    machine.exception = false;
+    machine.eval_abort = saved.eval_abort;
+    machine.ball = saved.ball;
+    machine.halt_now = true;
+    return Ran::Halted;
+  }
+  // デバッガの a（Abort）は halt と分けて途中出力を破棄する。abort_now は立ったまま外の run_loop に届く。
+  if (kind == StopKind::Abort) {
+    machine.failed = false;
+    machine.exception = false;
+    machine.eval_abort = saved.eval_abort;
+    machine.ball = saved.ball;
+    machine.abort_now = true;
+    return Ran::Aborted;
+  }
+  if (kind != StopKind::Success) {
+    machine.failed = true;
+    machine.exception = saved.exception;
+    machine.eval_abort = saved.eval_abort;
+    machine.ball = saved.ball;
+    return Ran::Fail;
+  }
+  machine.failed = false;
+  machine.exception = false;
+  machine.eval_abort = saved.eval_abort;
+  machine.ball = saved.ball;
+  return Ran::Ok;
 }
 
 }  // namespace
@@ -234,8 +280,8 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
   }
   // portray の push_back が vector を伸ばすと、呼ぶ前の参照は無効になる。
   Stream& stream = machine.streams[hook->scratch];
-  // halt は write/1 の後の halt と同じく、それまでに書いた分を行き先に残す（レビュー L14）。例外は catch で続きが
-  // 書かれうるので、書きかけを残さない。
+  // halt は write/1 の後の halt と同じく、それまでに書いた分を行き先に残す（レビュー L14）。例外とデバッガの a は
+  // 書きかけを残さない（BUG-07）。
   if (ran == Ran::Ok || ran == Ran::Halted) out = stream.bytes.substr(spot.bytes);
   // ゴール全体が失敗した書き出しを残すと、続く write の字面と重なる。
   rewind_spot(stream, spot);
@@ -277,34 +323,7 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::size_t 
     }
   }
   stack_guard.finish();
-  if (stop.kind == StopKind::Exception) {
-    const ExportedTerm ball = export_term(machine, machine.ball);
-    machine.failed = saved.failed;
-    machine.exception = false;
-    machine.eval_abort = saved.eval_abort;
-    propagate_throw(machine, import_term(machine, ball));
-    return Ran::Threw;
-  }
-  // portray/1 の中のデバッガの a も、halt と同じく書くのを止める。abort_now は立ったまま外の run_loop に届く。
-  if (stop.kind == StopKind::Halt || stop.kind == StopKind::Abort) {
-    machine.failed = false;
-    machine.exception = false;
-    if (stop.kind == StopKind::Halt) machine.halt_now = true;
-    return Ran::Halted;
-  }
-  if (stop.kind != StopKind::Success) {
-    machine.failed = true;
-    machine.exception = saved.exception;
-    machine.eval_abort = saved.eval_abort;
-    machine.ball = saved.ball;
-    return Ran::Fail;
-  }
-  // 床まで失敗で戻ったときと同じ戻し方をする。印は入れ子の GC が saved ごと直してある（visit_snap）。
-  restore_state(machine, saved.heap_mark, saved.trail_mark, saved.extras_mark);
-  machine.failed = false;
-  machine.exception = false;
-  machine.eval_abort = false;
-  return Ran::Ok;
+  return settle_goal_stop(machine, saved, stop.kind);
 }
 
 std::size_t push_memory(Impl& machine) {

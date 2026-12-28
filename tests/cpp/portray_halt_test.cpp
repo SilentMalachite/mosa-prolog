@@ -2,7 +2,9 @@
 // 書いたもの）は、write/1 の後の halt と同じく行き先の流れに届く。行き先は user_output、set_output/1 のファイル、
 // print/2 の別名、入れ子の print/1 の portray。例外で抜けたときは今までどおり何も書かない（catch で続きが書かれる）。
 
+#include "debugger_support.hpp"
 #include "harness.hpp"
+#include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/repl.hpp"
@@ -164,6 +166,98 @@ void check_embedded() {
   mosa_test::check(capture.text() == "again", "embedded: next write is visible, got [" + capture.text() + "]");
 }
 
+// BUG-07。throw 時の例外ポートに portray 内の束縛が漏れず、例外項自体は具体値を保つ。
+void check_exception_port_unwind() {
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(machine->load_program("portray(box(X)) :- X = mutated, throw(boom).\n").ok,
+                     "exc_port_boom: load");
+    debugger_support::Scripted script{"__never_match__", "", {}, {}, false};
+    debugger_support::give_script(*machine, script);
+    const mosa::Stop stop = machine->query("trace, catch(print(box(X)), E, true).");
+    const std::string text = debugger_support::stop_text(*machine, stop);
+    mosa_test::check(stop.kind == mosa::StopKind::Success, "exc_port_boom: caught, got [" + text + "]");
+    mosa_test::check(script.text.find(" Exception: (1) print(box(_G1)) boom ? ") != std::string::npos,
+                     "exc_port_boom: unbound arg in Exception port, [" + script.text + "]");
+    mosa_test::check(script.text.find(" Exception: (1) print(box(mutated))") == std::string::npos,
+                     "exc_port_boom: mutated binding leaked, [" + script.text + "]");
+    mosa_test::check(text.find("E = boom") != std::string::npos && text.find("X = mutated") == std::string::npos,
+                     "exc_port_boom: E is boom and X stays unbound, got [" + text + "]");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(
+        machine->load_program("portray(box(X)) :- X = mutated, garbage_collect, throw(err(X)).\n").ok,
+        "exc_port_gc: load");
+    debugger_support::Scripted script{"__never_match__", "", {}, {}, false};
+    debugger_support::give_script(*machine, script);
+    const mosa::Stop stop = machine->query("trace, catch(print(box(X)), E, true).");
+    const std::string text = debugger_support::stop_text(*machine, stop);
+    mosa_test::check(stop.kind == mosa::StopKind::Success, "exc_port_gc: caught, got [" + text + "]");
+    mosa_test::check(script.text.find(" Exception: (1) print(box(_G1)) err(mutated) ? ") != std::string::npos,
+                     "exc_port_gc: unbound arg with bound ball, [" + script.text + "]");
+    mosa_test::check(text.find("E = err(mutated)") != std::string::npos &&
+                         text.find("X = mutated") == std::string::npos,
+                     "exc_port_gc: E is err(mutated) and X stays unbound, got [" + text + "]");
+  }
+}
+
+// BUG-07。未捕捉例外・halt・close_cleanups 内例外でも X の束縛とトレイルが巻き戻る。
+void check_uncaught_and_halt_unwind() {
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(
+        machine->load_program("portray(box(X)) :- X = f(1, 2), garbage_collect, throw(err(X)).\n").ok,
+        "uncaught_unwind: load");
+    const mosa::Stop stop = machine->query("print(box(X)).");
+    mosa_test::check(stop.kind == mosa::StopKind::Exception, "uncaught_unwind: throws");
+    const std::string ball =
+        mosa::write_term(machine->heap(), mosa::OperatorView{machine->operators()}, stop.exception, {}, {});
+    mosa_test::check(ball == "err(f(1,2))", "uncaught_unwind: ball kept, got [" + ball + "]");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "uncaught_unwind: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "uncaught_unwind: trail empty");
+    mosa_test::check(machine->load_program(":- garbage_collect.\n").ok, "uncaught_unwind: gc directive ok");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(
+        machine->load_program("portray(box(X)) :- X = mutated, garbage_collect, write(X), halt(0).\n").ok,
+        "halt_unwind: load");
+    const CoutCapture capture;
+    const mosa::Stop stop = machine->query("print(f(box(X))).");
+    std::cout.flush();
+    mosa_test::check(capture.text() == "f(mutated", "halt_unwind: L14 writes f(mutated, got [" + capture.text() + "]");
+    mosa_test::check(stop.kind == mosa::StopKind::Halt, "halt_unwind: stops with halt");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "halt_unwind: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "halt_unwind: trail empty");
+    mosa_test::check(machine->load_program(":- garbage_collect.\n").ok, "halt_unwind: gc directive ok");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(
+        machine->load_program("portray(box(X)) :- setup_call_cleanup(true, (X = mutated ; X = second), throw(err(X))).\n")
+            .ok,
+        "cleanup_throw_unwind: load");
+    const mosa::Stop stop = machine->query("print(box(X)).");
+    mosa_test::check(stop.kind == mosa::StopKind::Exception, "cleanup_throw_unwind: throws");
+    const std::string ball =
+        mosa::write_term(machine->heap(), mosa::OperatorView{machine->operators()}, stop.exception, {}, {});
+    mosa_test::check(ball == "err(mutated)", "cleanup_throw_unwind: ball is err(mutated), got [" + ball + "]");
+    mosa_test::check(impl.bindings.size() == 1 && impl.heap.unbound(impl.heap.deref(impl.bindings[0].variable)),
+                     "cleanup_throw_unwind: X stays unbound");
+    mosa_test::check(impl.trail.slots.empty(), "cleanup_throw_unwind: trail empty");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -173,5 +267,7 @@ int main() {
   check_nested();
   check_throw_unchanged();
   check_embedded();
+  check_exception_port_unwind();
+  check_uncaught_and_halt_unwind();
   return mosa_test::failures();
 }
