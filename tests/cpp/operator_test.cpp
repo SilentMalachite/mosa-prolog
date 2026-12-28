@@ -527,6 +527,32 @@ void check_batch_fate_linear_scale() {
                    "linear analyze_op_batch marks entire open span cleared on matching op(0)");
 }
 
+// BUG-08 R9 Low 1: apply_batch_step は cleared=true でも priority <= 0 を define() へ渡して完全一致削除・拒否を保つ。
+void check_apply_batch_step_zero_cleared() {
+  auto ops = mosa::OperatorTable::iso_core();
+  const auto before = ops.entries();
+  const auto has_zero = [](const std::vector<mosa::OpDef>& list) {
+    for (const auto& op : list) {
+      if (op.priority == 0) return true;
+    }
+    return false;
+  };
+  const mosa::OpDef zero_xfx{0, mosa::Specifier::Xfx, "+"};
+  mosa_test::check(ops.apply_batch_step(zero_xfx, true) == mosa::OpResult::Ok && same_ops(ops.entries(), before) &&
+                       !has_zero(ops.lookup("+")) && !has_zero(ops.entries()),
+                   "apply_batch_step(0 xfx +, cleared=true) keeps 500 yfx + and 200 fy + without priority-0 entry");
+  const mosa::OpDef zero_yfx{0, mosa::Specifier::Yfx, "+"};
+  mosa_test::check(ops.apply_batch_step(zero_yfx, true) == mosa::OpResult::Ok &&
+                       ops.lookup("+").size() == 1 && ops.lookup("+")[0].specifier == mosa::Specifier::Fy &&
+                       !has_zero(ops.lookup("+")) && !has_zero(ops.entries()),
+                   "apply_batch_step(0 yfx +, cleared=true) deletes only yfx + and leaves fy + without priority-0 entry");
+  const auto after_del = ops.entries();
+  const mosa::OpDef zero_comma{0, mosa::Specifier::Xfy, ","};
+  mosa_test::check(ops.apply_batch_step(zero_comma, true) == mosa::OpResult::ModifyComma &&
+                       same_ops(ops.entries(), after_del),
+                   "apply_batch_step(0 xfy ,, cleared=true) rejects ModifyComma without mutating table");
+}
+
 }  // namespace
 
 int main() {
@@ -543,5 +569,6 @@ int main() {
   check_apply_batch_step_rejections();
   check_batch_fate_cutoff();
   check_batch_fate_linear_scale();
+  check_apply_batch_step_zero_cleared();
   return mosa_test::failures();
 }

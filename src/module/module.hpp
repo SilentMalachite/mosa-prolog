@@ -231,6 +231,8 @@ struct UserOpFailure {
                                         std::size_t* failed_index = nullptr);
 // 検査済みの公開演算子列を export_ops へ統合し、意味・culprit 順・visible 順を保ったまま有界に圧縮する。
 void merge_export_ops(std::vector<ExportOp>& export_ops, std::span<const ExportOp> batch);
+// export_ops.cpp から呼ばれる有界不動点圧縮（export_compact.cpp）。
+void compact_export_ops(std::vector<ExportOp>& seq);
 // exported_operators(L) 向けに、後続の上書き・削除で消された一時正定義を除いた実効公開列を返す。
 [[nodiscard]] std::vector<OpDef> visible_export_ops(std::span<const ExportOp> export_ops);
 // 演算子の許可エラー Formal 項を作る（ModifyComma は modify、ほかは create）。

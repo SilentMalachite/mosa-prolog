@@ -1,6 +1,7 @@
 // モジュール演算子（BUG-08 / M-09）の公開・再公開・取り込み・一括適用・巻き戻しテスト（module_load_test から分割）。
 #include "harness.hpp"
 #include "../../src/machine/internal.hpp"
+#include "../../src/module/module.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/writer.hpp"
@@ -8,8 +9,10 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -625,6 +628,94 @@ void check_r8_export_visible_and_culprit_order() {
                    "R8 L2: user import reports leftmost culprit r8_a4");
 }
 
+// BUG-08 R9 Medium 1 & Low 2: グループ化多段 reexport の途中閉鎖昇格・反対分類保護と自己エイリアシング保護。
+void check_r9_grouped_reexport_and_self_alias() {
+  const auto check_group = [](std::string_view tag, std::string_view m1_body, std::string_view m2_body,
+                              std::string_view m4_body, std::string_view exp_ops) {
+    const std::string pfx = "moz_r9_" + std::string{tag};
+    const auto f1 = temp_file(pfx + "_1.pl", ":- module(" + pfx + "_1, [" + std::string{m1_body} + "]).\n");
+    const auto f2 = temp_file(pfx + "_2.pl", ":- module(" + pfx + "_2, [" + std::string{m2_body} + "]).\n");
+    const auto f4 = temp_file(pfx + "_4.pl", ":- module(" + pfx + "_4, [" + std::string{m4_body} + "]).\n");
+    const auto f24 = temp_file(pfx + "_24.pl", ":- module(" + pfx + "_24, []).\n:- reexport('" + f2 + "').\n:- reexport('" + f4 + "').\n");
+    const auto fq = temp_file(pfx + "_q.pl", ":- module(" + pfx + "_q, []).\n:- reexport('" + f1 + "').\n:- reexport('" + f24 + "').\n");
+    auto m = mosa::Machine::create();
+    const bool ok_dia = m->load_program(use_text(pfx + "_dc", "", f2, "") + ":- use_module('" + fq + "').\n").ok;
+    const bool ok_cli = m->load_program(":- module(" + pfx + "_cq, []).\n:- op(200, xf, " + pfx + ").\n:- use_module('" + fq + "').\n").ok;
+    mosa_test::check(ok_dia && ok_cli && succeeds(*m, std::string{exp_ops}), "R9 M1 grouped reexport " + std::string{tag});
+  };
+  check_group("yfx", "op(400, xfx, moz_r9_yfx)", "op(0, xfx, moz_r9_yfx), op(300, xf, moz_r9_yfx)",
+              "op(0, xf, moz_r9_yfx), op(450, yfx, moz_r9_yfx)",
+              "moz_r9_yfx_cq:current_op(450, yfx, moz_r9_yfx), "
+              "module_property(moz_r9_yfx_24, exported_operators([op(0, xfx, moz_r9_yfx), op(0, xf, moz_r9_yfx), op(450, yfx, moz_r9_yfx)])).");
+  check_group("same", "op(400, xfx, moz_r9_same)", "op(0, xfx, moz_r9_same), op(300, xf, moz_r9_same)",
+              "op(0, xf, moz_r9_same), op(450, xfx, moz_r9_same)",
+              "moz_r9_same_cq:current_op(450, xfx, moz_r9_same), "
+              "module_property(moz_r9_same_24, exported_operators([op(0, xf, moz_r9_same), op(450, xfx, moz_r9_same)])).");
+  check_group("pl", "op(400, xfx, moz_r9_pl)", "op(0, xfx, moz_r9_pl)",
+              "op(0, xf, moz_r9_pl), op(450, xfx, moz_r9_pl)",
+              "moz_r9_pl_cq:current_op(450, xfx, moz_r9_pl), "
+              "module_property(moz_r9_pl_24, exported_operators([op(0, xf, moz_r9_pl), op(450, xfx, moz_r9_pl)])).");
+  check_group("ovr", "op(400, xfx, moz_r9_ovr)", "op(420, yfx, moz_r9_ovr), op(0, yfx, moz_r9_ovr), op(300, xf, moz_r9_ovr)",
+              "op(0, xf, moz_r9_ovr), op(450, yfx, moz_r9_ovr)",
+              "moz_r9_ovr_cq:current_op(450, yfx, moz_r9_ovr), "
+              "module_property(moz_r9_ovr_24, exported_operators([op(0, xf, moz_r9_ovr), op(450, yfx, moz_r9_ovr)])).");
+  auto same_vec = [](const std::vector<mosa::ExportOp>& a, const std::vector<mosa::ExportOp>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (a[i].cleared != b[i].cleared || a[i].def.priority != b[i].def.priority ||
+          a[i].def.specifier != b[i].def.specifier || a[i].def.name != b[i].def.name) return false;
+    }
+    return true;
+  };
+  const std::array<mosa::OpDef, 3> seed{
+      mosa::OpDef{400, mosa::Specifier::Xfx, "self_a"}, mosa::OpDef{0, mosa::Specifier::Xfx, "self_a"},
+      mosa::OpDef{300, mosa::Specifier::Xfx, "self_a"}};
+  std::vector<mosa::ExportOp> v_self = mosa::make_export_ops(seed);
+  v_self.shrink_to_fit();
+  std::vector<mosa::ExportOp> v_ref = v_self;
+  const std::vector<mosa::ExportOp> v_copy = v_ref;
+  mosa::merge_export_ops(v_self, v_self);
+  mosa::merge_export_ops(v_ref, v_copy);
+  mosa_test::check(same_vec(v_self, v_ref), "R9 L2: merge_export_ops(v, v) matches copied merge");
+  std::vector<mosa::ExportOp> sub_self = mosa::make_export_ops(seed);
+  sub_self.shrink_to_fit();
+  std::vector<mosa::ExportOp> sub_ref = sub_self;
+  const std::vector<mosa::ExportOp> sub_copy(sub_ref.begin() + 1, sub_ref.end());
+  mosa::merge_export_ops(sub_self, std::span<const mosa::ExportOp>(sub_self).subspan(1));
+  mosa::merge_export_ops(sub_ref, sub_copy);
+  mosa_test::check(same_vec(sub_self, sub_ref), "R9 L2: merge_export_ops overlapping subspan matches copied merge");
+}
+
+// BUG-08 R9 Medium 2: 大規模 module/2 公開演算子列でも compact_export_ops と visible_export_ops が O(N) で完了する。
+void check_r9_export_ops_linear_scale() {
+  std::vector<mosa::OpDef> rep(5000, mosa::OpDef{500, mosa::Specifier::Xfx, "rep_a"});
+  std::vector<mosa::ExportOp> rep_ops;
+  mosa::merge_export_ops(rep_ops, mosa::make_export_ops(rep));
+  mosa_test::check(rep_ops.size() == 1 && mosa::visible_export_ops(rep_ops).size() == 1,
+                   "R9 M2: 5000 repeated entries compact to 1");
+  std::vector<mosa::OpDef> mixed;
+  mixed.reserve(2500);
+  std::string exports_text;
+  for (int i = 0; i < 2000; ++i) {
+    const std::string name = "moz_r9_d" + std::to_string(i);
+    mixed.push_back(mosa::OpDef{500, mosa::Specifier::Xfx, name});
+    if (i > 0) exports_text += ", ";
+    exports_text += "op(500, xfx, " + name + ")";
+  }
+  for (int i = 0; i < 500; ++i) {
+    mixed.push_back(mosa::OpDef{500, mosa::Specifier::Xfx, "rep_a"});
+    exports_text += ", op(500, xfx, rep_a)";
+  }
+  std::vector<mosa::ExportOp> mixed_ops;
+  mosa::merge_export_ops(mixed_ops, mosa::make_export_ops(mixed));
+  mosa_test::check(mixed_ops.size() == 2001 && mosa::visible_export_ops(mixed_ops).size() == 2001,
+                   "R9 M2: 2000 distinct + 500 repeated entries compact to 2001");
+  auto m = mosa::Machine::create();
+  mosa_test::check(m->load_program(":- module(moz_r9_scale, [" + exports_text + "]).\n").ok &&
+                       succeeds(*m, "module_property(moz_r9_scale, exported_operators(L)), length(L, 2001)."),
+                   "R9 M2: load_program handles 2000 distinct + 500 repeated exported operators");
+}
+
 }  // namespace
 
 int main() {
@@ -646,5 +737,7 @@ int main() {
   check_export_order_warp_and_mask_cancel();
   check_r8_export_span_and_reexport_conflicts();
   check_r8_export_visible_and_culprit_order();
+  check_r9_grouped_reexport_and_self_alias();
+  check_r9_export_ops_linear_scale();
   return mosa_test::failures();
 }

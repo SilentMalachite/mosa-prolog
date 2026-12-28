@@ -48,8 +48,9 @@ class OperatorTable {
   [[nodiscard]] OpResult define(int priority, Specifier specifier, std::string name);
 
   // バッチの 1 要素を適用する（列内自己整合 self 検査は呼び手が先に済ませておく）。
-  // cleared が真の一時定義でも状態非依存の拒否検査は必ず行い、
+  // cleared が真かつ正定義の一時定義でも状態非依存の拒否検査は必ず行い、
   // 既存表に対する中置・後置の共存検査（InfixAndPostfix）だけを後回しにして同分類を上書きする。
+  // priority <= 0 は常に define() へ渡し、完全一致削除と拒否検査を保つ。
   [[nodiscard]] OpResult apply_batch_step(const OpDef& op, bool cleared);
   [[nodiscard]] OpResult apply_batch_step(std::span<const OpDef> ops, std::size_t index);
 

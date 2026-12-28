@@ -4,10 +4,10 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 3 Task 8 (BUG-08) R8: ExportOp compaction, culprit/visible order, M-09 docs.
+- **Last done:** Wave 3 Task 8 (BUG-08) R9: export_ops/compact split, grouped reexport, O(N), guards.
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
-- **Verified:** macOS 300/300 CTest (diff 7,516/7,516; 0 differences).
-- **Sanitizers:** Debug ASan/UBSan 6/6 pass (operator, module_load, module_ops, library_ops, prolog).
+- **Verified:** macOS 300/300 CTest (diff 7,517/7,517; 0 differences).
+- **Sanitizers:** Debug ASan/UBSan 5/5 pass (operator, module_load, module_ops, library_ops, prolog).
 - **GC stress:** modules/operators/japanese.pl, library_ops, module_load/ops pass at MOSA_GC_STRESS=1.
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.
 - **Unsure:** none (all 7 benchmarks emit identical code paths before and after `ADR32-08`/`11`).
