@@ -71,30 +71,44 @@ Args unit_archives(const Toolchain& toolchain, const RuntimeLayout& runtime, std
   return out;
 }
 
-// オブジェクトの後ろに置く旗。libmosa は静的ライブラリなので、それ自身はいつも静的に入る。Linux は C++ の
-// 実行時ライブラリも静的にする。macOS の libc++ は OS の一部で、静的にはできない。
-Args link_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, std::span<const std::string> libraries) {
+// オブジェクトの後ろに置く旗。libmosa は静的ライブラリなので、それ自身はいつも静的に入る。Linux と Windows MinGW は
+// C++ の実行時ライブラリも静的にする。macOS の libc++ は OS の一部で、静的にはできない。
+Args link_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, std::span<const std::string> libraries,
+                HostOs os = host_os()) {
   const bool msvc = uses_msvc_cli(toolchain.cxx);
+  const bool clang_msvc_lib = !msvc && runtime.library.extension() == ".lib";
   Args flags = msvc ? Args{"/nologo"} : Args{};
-  if (!msvc && runtime.library.extension() == ".lib") flags.emplace_back("-fms-runtime-lib=static");
+  if (clang_msvc_lib) flags.emplace_back("-fms-runtime-lib=static");
   append(flags, unit_archives(toolchain, runtime, libraries));
   flags.push_back(utf8_from_path(runtime.library));
-  if (!msvc && host_os() == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
+  if (!msvc && !clang_msvc_lib) {
+    if (os == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
+    else if (os == HostOs::windows) flags.emplace_back("-static");
+  }
   return flags;
 }
 
 // CMake の構成の旗。libmosa は Release の /MT なので、--debug でも実行時ライブラリは /MT に固める。
 }  // namespace
 
-std::vector<std::string> cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime, bool debug) {
+std::vector<std::string> cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime, bool debug,
+                                       HostOs os) {
   const bool msvc = uses_msvc_cli(toolchain.cxx);
-  const bool static_cxx = !msvc && host_os() == HostOs::linux;
+  const bool clang_msvc_lib = !msvc && runtime.library.extension() == ".lib";
+  std::string exe_linker_flags;
+  if (clang_msvc_lib) {
+    exe_linker_flags = "-fms-runtime-lib=static";
+  } else if (!msvc && os == HostOs::linux) {
+    exe_linker_flags = "-static-libstdc++ -static-libgcc";
+  } else if (!msvc && os == HostOs::windows) {
+    exe_linker_flags = "-static";
+  }
   // CMAKE_CXX_FLAGS と CMAKE_EXE_LINKER_FLAGS は明示する。最初の configure が利用者の CXXFLAGS や LDFLAGS を
   // 読むと、キャッシュの鍵に入らない旗でビルドが変わる。
   Args defines{std::string{"-DCMAKE_BUILD_TYPE="} + (debug ? "Debug" : "Release"),
                "-DCMAKE_CXX_COMPILER=" + utf8_from_path(toolchain.cxx),
                "-DCMAKE_CXX_FLAGS=",
-               std::string{"-DCMAKE_EXE_LINKER_FLAGS="} + (static_cxx ? "-static-libstdc++ -static-libgcc" : ""),
+               "-DCMAKE_EXE_LINKER_FLAGS=" + exe_linker_flags,
                "-DCMAKE_CXX_FLAGS_RELEASE=" + release_flags(msvc),
                "-DCMAKE_CXX_FLAGS_DEBUG=" + debug_flags(msvc),
                std::string{"-DMOSA_WARNINGS_AS_ERRORS="} + (warnings_as_errors() ? "ON" : "OFF"),
@@ -119,11 +133,11 @@ std::vector<std::string> direct_compile_args(const Toolchain& toolchain, const R
 std::vector<std::string> direct_link_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
                                           std::span<const std::filesystem::path> objects,
                                           std::span<const std::string> libraries, const std::filesystem::path& exe,
-                                          bool debug) {
+                                          bool debug, HostOs os) {
   const bool msvc = uses_msvc_cli(toolchain.cxx);
   Args link{utf8_from_path(toolchain.cxx)};
   for (const std::filesystem::path& object : objects) link.push_back(utf8_from_path(object));
-  append(link, link_flags(toolchain, runtime, libraries));
+  append(link, link_flags(toolchain, runtime, libraries, os));
   append(link, msvc ? Args{"/Fe" + utf8_from_path(exe)} : Args{"-o", utf8_from_path(exe)});
   if (msvc && debug) append(link, Args{"/link", "/DEBUG"});
   return link;

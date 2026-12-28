@@ -80,9 +80,10 @@ struct RuntimeLayout {
 [[nodiscard]] std::vector<std::string> direct_link_args(const Toolchain& toolchain, const RuntimeLayout& runtime,
                                                         std::span<const std::filesystem::path> objects,
                                                         std::span<const std::string> libraries,
-                                                        const std::filesystem::path& exe, bool debug);
+                                                        const std::filesystem::path& exe, bool debug,
+                                                        HostOs os = host_os());
 [[nodiscard]] std::vector<std::string> cmake_defines(const Toolchain& toolchain, const RuntimeLayout& runtime,
-                                                     bool debug);
+                                                     bool debug, HostOs os = host_os());
 
 // `cmake version 3.31.2` の版が 3.25 以上か。
 [[nodiscard]] bool cmake_new_enough(std::string_view line);

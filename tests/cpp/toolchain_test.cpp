@@ -259,12 +259,14 @@ void clang_cl_detection() {
     mosa_test::check(mosa::is_msvc(path) && !mosa::is_clang_cl(path) && mosa::uses_msvc_cli(path),
                      std::string{path} + ": msvc only");
   }
-  for (const std::string_view path :
-       {"clang-cl", "clang-cl.exe", "CLANG-CL.EXE", "C:/LLVM/bin/clang-cl.exe", "clang-cl-18", "clang-cl-18.exe"}) {
+  for (const std::string_view path : {"clang-cl", "clang-cl.exe", "CLANG-CL.EXE", "C:/LLVM/bin/clang-cl.exe",
+                                      "clang-cl-18", "clang-cl-18.exe", "clang-cl-18.1", "clang-cl-18.1.exe"}) {
     mosa_test::check(!mosa::is_msvc(path) && mosa::is_clang_cl(path) && mosa::uses_msvc_cli(path),
                      std::string{path} + ": clang-cl uses msvc cli");
   }
-  for (const std::string_view path : {"clang++", "g++", "clang-cpp", "clang-cl-wrapper"}) {
+  for (const std::string_view path : {"clang++", "g++", "clang-cpp", "clang-cl-wrapper", "clang-cl-18.rc1",
+                                      "clang-cl-18.rc1.exe", "clang-cl-.", "clang-cl-.exe", "clang-cl-18.",
+                                      "clang-cl-18..1"}) {
     mosa_test::check(!mosa::is_msvc(path) && !mosa::is_clang_cl(path) && !mosa::uses_msvc_cli(path),
                      std::string{path} + ": not msvc cli");
   }
@@ -314,23 +316,60 @@ void clang_cl_flags_and_archives() {
   mosa_test::check(!has_arg(compile, "-fms-runtime-lib=static"), "clang-cl uses /MT instead of -fms-runtime-lib");
 }
 
-void windows_runtime_generators() {
+void windows_mingw_and_linux_link_flags() {
+  const std::filesystem::path root = kTmp / "rt";
+  const mosa::codegen::RuntimeLayout gnu_rt{root, root / "include", root / "libmosa.a", root / "pl"};
+  const mosa::codegen::RuntimeLayout msvc_rt{root, root / "include", root / "mosa.lib", root / "pl"};
+  const std::array<std::filesystem::path, 1> objs{"u0.o"};
+  const std::array<std::string, 1> libs{"lists"};
+  const mosa::Toolchain win_gcc{"C:/mingw64/bin/g++.exe", "g++ 13", std::nullopt, "", root, {}};
+  const auto win_gcc_link = mosa::codegen::direct_link_args(win_gcc, gnu_rt, objs, libs, "app.exe", false,
+                                                            mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_gcc_link, "-static") && !has_arg(win_gcc_link, "-fms-runtime-lib=static") &&
+                       !has_arg(win_gcc_link, "-static-libstdc++"),
+                   "Windows MinGW g++ links with -static");
+  const auto win_gcc_cmake = mosa::codegen::cmake_defines(win_gcc, gnu_rt, false, mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_gcc_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-static"),
+                   "Windows MinGW g++ cmake passes -static linker flag");
+  const mosa::Toolchain win_gnu_clang{"C:/msys64/clang64/bin/clang++.exe", "clang version 18", std::nullopt, "", root, {}};
+  const auto win_clang_a = mosa::codegen::direct_link_args(win_gnu_clang, gnu_rt, objs, libs, "app.exe", false,
+                                                           mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_clang_a, "-static"), "Windows GNU ABI clang++ links libmosa.a with -static");
+  const auto win_clang_lib = mosa::codegen::direct_link_args(win_gnu_clang, msvc_rt, objs, libs, "app.exe", false,
+                                                             mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_clang_lib, "-fms-runtime-lib=static") && !has_arg(win_clang_lib, "-static") &&
+                       !has_arg(win_clang_lib, "-static-libstdc++"),
+                   "Windows MSVC ABI clang++ links mosa.lib with -fms-runtime-lib=static only");
+  const auto win_clang_lib_cmake = mosa::codegen::cmake_defines(win_gnu_clang, msvc_rt, false, mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_clang_lib_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-fms-runtime-lib=static"),
+                   "Windows MSVC ABI clang++ cmake passes -fms-runtime-lib=static");
+  const mosa::Toolchain linux_gcc{"/usr/bin/g++", "g++ 13", std::nullopt, "", root, {}};
+  const auto linux_link = mosa::codegen::direct_link_args(linux_gcc, gnu_rt, objs, libs, "app", false,
+                                                          mosa::HostOs::linux);
+  mosa_test::check(has_arg(linux_link, "-static-libstdc++") && has_arg(linux_link, "-static-libgcc") &&
+                       !has_arg(linux_link, "-static"),
+                   "Linux g++ links with -static-libstdc++ and -static-libgcc");
+  const mosa::Toolchain mac_clang{"/usr/bin/clang++", "clang 17", std::nullopt, "", root, {}};
+  const auto mac_link = mosa::codegen::direct_link_args(mac_clang, gnu_rt, objs, libs, "app", false,
+                                                        mosa::HostOs::macos);
+  mosa_test::check(!has_arg(mac_link, "-static") && !has_arg(mac_link, "-static-libstdc++") &&
+                       !has_arg(mac_link, "-fms-runtime-lib=static"),
+                   "macOS clang++ omits static runtime flags");
+}
+
+void windows_runtime_generators_gnu() {
   const auto ninja_dir = fresh_dir("gen_ninja");
   const auto mingw_dir = fresh_dir("gen_mingw");
   const auto make_dir = fresh_dir("gen_make");
-  const auto nmake_dir = fresh_dir("gen_nmake");
   const auto empty_dir = fresh_dir("gen_empty");
+  const auto other_make_dir = fresh_dir("gen_other_make");
   touch(ninja_dir, "ninja.exe");
   touch(mingw_dir, "mingw32-make.exe");
   touch(make_dir, "make.exe");
-  touch(nmake_dir, "nmake.exe");
+  touch(other_make_dir, "make.exe");
   const auto mac = mosa::runtime_cmake_generator("clang++", mosa::HostOs::macos, {});
   const auto lin = mosa::runtime_cmake_generator("g++", mosa::HostOs::linux, {});
   mosa_test::check(mac && mac->empty() && lin && lin->empty(), "non-Windows returns empty generator args");
-  const auto cl_gen = mosa::runtime_cmake_generator("cl.exe", mosa::HostOs::windows, {});
-  mosa_test::check(cl_gen && has_arg(*cl_gen, "NMake Makefiles") &&
-                       has_arg(*cl_gen, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"),
-                   "cl.exe uses NMake Makefiles and /MT");
   const std::array<std::filesystem::path, 2> ninja_and_mingw{ninja_dir, mingw_dir};
   const auto gpp_ninja = mosa::runtime_cmake_generator("g++.exe", mosa::HostOs::windows, ninja_and_mingw);
   mosa_test::check(gpp_ninja && has_arg(*gpp_ninja, "Ninja") &&
@@ -349,17 +388,31 @@ void windows_runtime_generators() {
                    "g++ accepts make.exe");
   const auto next_to_cxx = mosa::runtime_cmake_generator(mingw_dir / "g++.exe", mosa::HostOs::windows, {});
   mosa_test::check(next_to_cxx && has_arg(*next_to_cxx, "MinGW Makefiles"), "finds make tool next to compiler");
-  // PATH に別系統の make.exe / ninja.exe があっても、コンパイラの隣にある同系統ツールを優先する。
-  const auto other_make_dir = fresh_dir("gen_other_make");
-  const auto other_ninja_dir = fresh_dir("gen_other_ninja");
-  touch(other_make_dir, "make.exe");
-  touch(other_ninja_dir, "ninja.exe");
+  // PATH に別系統の make.exe があっても、コンパイラの隣にある同系統ツールを優先する。
   const std::array<std::filesystem::path, 1> path_other_make{other_make_dir};
   const auto prefer_cxx_make =
       mosa::runtime_cmake_generator(make_dir / "g++.exe", mosa::HostOs::windows, path_other_make);
   mosa_test::check(prefer_cxx_make &&
                        has_arg(*prefer_cxx_make, "-DCMAKE_MAKE_PROGRAM=" + mosa::utf8_from_path(make_dir / "make.exe")),
                    "prefers make.exe next to compiler over PATH");
+  const std::array<std::filesystem::path, 1> only_empty{empty_dir};
+  mosa_test::check(!mosa::runtime_cmake_generator("g++.exe", mosa::HostOs::windows, only_empty),
+                   "missing tools on Windows returns nullopt instead of VS default");
+}
+
+void windows_runtime_generators_msvc() {
+  const auto ninja_dir = fresh_dir("gen_msvc_ninja");
+  const auto mingw_dir = fresh_dir("gen_msvc_mingw");
+  const auto nmake_dir = fresh_dir("gen_nmake");
+  const auto other_ninja_dir = fresh_dir("gen_other_ninja");
+  touch(ninja_dir, "ninja.exe");
+  touch(mingw_dir, "mingw32-make.exe");
+  touch(nmake_dir, "nmake.exe");
+  touch(other_ninja_dir, "ninja.exe");
+  const auto cl_gen = mosa::runtime_cmake_generator("cl.exe", mosa::HostOs::windows, {});
+  mosa_test::check(cl_gen && has_arg(*cl_gen, "NMake Makefiles") &&
+                       has_arg(*cl_gen, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"),
+                   "cl.exe uses NMake Makefiles and /MT");
   const std::array<std::filesystem::path, 1> path_other_ninja{other_ninja_dir};
   const auto prefer_cxx_ninja =
       mosa::runtime_cmake_generator(ninja_dir / "clang-cl.exe", mosa::HostOs::windows, path_other_ninja);
@@ -367,9 +420,6 @@ void windows_runtime_generators() {
       prefer_cxx_ninja &&
           has_arg(*prefer_cxx_ninja, "-DCMAKE_MAKE_PROGRAM=" + mosa::utf8_from_path(ninja_dir / "ninja.exe")),
       "prefers ninja.exe next to compiler over PATH");
-  const std::array<std::filesystem::path, 1> only_empty{empty_dir};
-  mosa_test::check(!mosa::runtime_cmake_generator("g++.exe", mosa::HostOs::windows, only_empty),
-                   "missing tools on Windows returns nullopt instead of VS default");
   const std::array<std::filesystem::path, 2> ninja_and_nmake{ninja_dir, nmake_dir};
   const auto cl_ninja = mosa::runtime_cmake_generator("clang-cl.exe", mosa::HostOs::windows, ninja_and_nmake);
   mosa_test::check(cl_ninja && has_arg(*cl_ninja, "Ninja") &&
@@ -382,11 +432,12 @@ void windows_runtime_generators() {
                        has_arg(*cl_nmake, "-DCMAKE_MAKE_PROGRAM=" + mosa::utf8_from_path(nmake_dir / "nmake.exe")) &&
                        has_arg(*cl_nmake, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"),
                    "clang-cl falls back to nmake with /MT");
+  const std::array<std::filesystem::path, 1> only_mingw{mingw_dir};
   mosa_test::check(!mosa::runtime_cmake_generator("clang-cl.exe", mosa::HostOs::windows, only_mingw),
                    "clang-cl rejects mingw32-make only");
 }
 
-void windows_env_path_and_runtime_layout() {
+void windows_env_path() {
   using Env = std::vector<std::pair<std::string, std::string>>;
   const Env win_env{{"Path", "C:\\Windows\\System32;C:\\Tools"}, {"TEMP", "C:\\Temp"}};
   const Env prepended = mosa::prepend_path_in_env(win_env, mosa::path_from_utf8("C:/mingw64/bin"), mosa::HostOs::windows);
@@ -395,15 +446,31 @@ void windows_env_path_and_runtime_layout() {
                    "prepend_path_in_env prepends Windows compiler dir to Path");
   const Env dedup =
       mosa::prepend_path_in_env(prepended, mosa::path_from_utf8("c:/MINGW64/bin/"), mosa::HostOs::windows);
-  mosa_test::check(dedup == prepended, "prepend_path_in_env skips duplicate Windows dir regardless of case/slash");
+  mosa_test::check(dedup == prepended, "prepend_path_in_env keeps front Windows dir regardless of case/slash");
+  const Env later_env{{"Path", "C:\\old\\bin;C:\\mingw64\\bin;C:\\Windows\\System32"}};
+  const Env moved =
+      mosa::prepend_path_in_env(later_env, mosa::path_from_utf8("C:/mingw64/bin"), mosa::HostOs::windows);
+  mosa_test::check(moved.size() == 1 && moved[0].second == "C:\\mingw64\\bin;C:\\old\\bin;C:\\Windows\\System32",
+                   "prepend_path_in_env moves later Windows dir to front");
+  const Env quoted_env{{"Path", "C:\\old\\bin;\"C:\\Program Files\\mingw\\bin\";C:\\Windows"}};
+  const Env moved_quoted =
+      mosa::prepend_path_in_env(quoted_env, mosa::path_from_utf8("C:/Program Files/mingw/bin"), mosa::HostOs::windows);
+  mosa_test::check(moved_quoted.size() == 1 &&
+                       moved_quoted[0].second == "C:\\Program Files\\mingw\\bin;C:\\old\\bin;C:\\Windows",
+                   "prepend_path_in_env removes quoted duplicate when moving to front");
   const Env no_path = mosa::prepend_path_in_env(Env{{"TEMP", "C:\\Temp"}}, mosa::path_from_utf8("C:/mingw64/bin"),
                                                 mosa::HostOs::windows);
   mosa_test::check(no_path.size() == 2 && no_path[1] == std::pair<std::string, std::string>{"PATH", "C:\\mingw64\\bin"},
                    "prepend_path_in_env creates PATH when absent");
-  const Env lin_env{{"PATH", "/usr/bin"}};
-  const Env lin_added = mosa::prepend_path_in_env(lin_env, mosa::path_from_utf8("/opt/gcc/bin"), mosa::HostOs::linux);
-  mosa_test::check(lin_added.size() == 1 && lin_added[0].second == "/opt/gcc/bin:/usr/bin",
-                   "prepend_path_in_env uses colon on Linux");
+  const Env lin_env{{"PATH", "/usr/bin:/opt/gcc/bin"}};
+  const Env lin_moved = mosa::prepend_path_in_env(lin_env, mosa::path_from_utf8("/opt/gcc/bin"), mosa::HostOs::linux);
+  mosa_test::check(lin_moved.size() == 1 && lin_moved[0].second == "/opt/gcc/bin:/usr/bin",
+                   "prepend_path_in_env moves later Linux dir to front with colon");
+}
+
+void windows_runtime_layout() {
+  using Env = std::vector<std::pair<std::string, std::string>>;
+  const Env win_env{{"Path", "C:\\Windows\\System32;C:\\Tools"}, {"TEMP", "C:\\Temp"}};
   // runtime_layout_at: Windows の GNU clang++ だけが allow_clang_msvc_lib=true で mosa.lib へフォールバックする。
   const auto msvc_only = fresh_dir("rt_msvc_only");
   std::filesystem::create_directories(msvc_only / "include" / "mosa");
@@ -470,8 +537,11 @@ int main() {
   windows_msvc_env();
   clang_cl_detection();
   clang_cl_flags_and_archives();
-  windows_runtime_generators();
-  windows_env_path_and_runtime_layout();
+  windows_mingw_and_linux_link_flags();
+  windows_runtime_generators_gnu();
+  windows_runtime_generators_msvc();
+  windows_env_path();
+  windows_runtime_layout();
   run_process_with_log_and_empty_input();
   return mosa_test::failures();
 }

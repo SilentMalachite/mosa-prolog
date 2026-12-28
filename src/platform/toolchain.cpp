@@ -289,15 +289,18 @@ std::optional<std::string> probe_version(const std::filesystem::path& cxx, const
 bool is_msvc(const std::filesystem::path& cxx) { return same_name(utf8_from_path(cxx.stem()), "cl"); }
 
 bool is_clang_cl(const std::filesystem::path& cxx) {
-  std::string stem = utf8_from_path(cxx.stem());
-  for (char& ch : stem) {
+  std::string name = utf8_from_path(cxx.filename());
+  for (char& ch : name) {
     if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
   }
-  if (stem == "clang-cl") return true;
-  if (!stem.starts_with("clang-cl-") || stem.size() == 9) return false;
-  const std::string_view suffix{stem.data() + 9, stem.size() - 9};
-  return std::all_of(suffix.begin(), suffix.end(),
-                     [](char ch) { return (ch >= '0' && ch <= '9') || ch == '.'; });
+  if (name.ends_with(".exe")) name.resize(name.size() - 4);
+  if (name == "clang-cl") return true;
+  if (!name.starts_with("clang-cl-") || name.size() == 9) return false;
+  const std::string_view suffix{name.data() + 9, name.size() - 9};
+  const auto is_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+  if (!is_digit(suffix.front()) || !is_digit(suffix.back())) return false;
+  if (suffix.find("..") != std::string_view::npos) return false;
+  return std::all_of(suffix.begin(), suffix.end(), [&](char ch) { return is_digit(ch) || ch == '.'; });
 }
 
 bool uses_msvc_cli(const std::filesystem::path& cxx) { return is_msvc(cxx) || is_clang_cl(cxx); }
@@ -362,12 +365,31 @@ std::string normalized_dir_key(const std::filesystem::path& dir, HostOs os) {
   return text;
 }
 
-bool path_contains_dir(std::string_view path_value, const std::filesystem::path& dir, HostOs os) {
+bool path_starts_with_dir(std::string_view path_value, const std::filesystem::path& dir, HostOs os) {
+  const auto entries = split_path_list(path_value, os);
+  return !entries.empty() && normalized_dir_key(entries.front(), os) == normalized_dir_key(dir, os);
+}
+
+// 別系統の DLL やツールを先に拾わないよう、重複を除いたうえで dir を PATH の先頭へ移す。
+std::string move_dir_to_front(std::string_view path_value, const std::filesystem::path& dir, HostOs os) {
+  const char sep = os == HostOs::windows ? ';' : ':';
   const std::string wanted = normalized_dir_key(dir, os);
-  for (const std::filesystem::path& entry : split_path_list(path_value, os)) {
-    if (normalized_dir_key(entry, os) == wanted) return true;
+  std::string result = env_path_entry(dir, os);
+  while (!path_value.empty()) {
+    const auto end = path_value.find(sep);
+    const std::string raw = trimmed(path_value.substr(0, end));
+    std::string unquoted = raw;
+    if (os == HostOs::windows && unquoted.size() >= 2 && unquoted.front() == '"' && unquoted.back() == '"') {
+      unquoted = unquoted.substr(1, unquoted.size() - 2);
+    }
+    if (!unquoted.empty() && normalized_dir_key(path_from_utf8(unquoted), os) != wanted) {
+      result += sep;
+      result += raw;
+    }
+    if (end == std::string_view::npos) break;
+    path_value.remove_prefix(end + 1);
   }
-  return false;
+  return result;
 }
 
 }  // namespace
@@ -377,10 +399,9 @@ std::vector<std::pair<std::string, std::string>> prepend_path_in_env(
   Environment out(env.begin(), env.end());
   if (dir.empty()) return out;
   const std::string added = env_path_entry(dir, os);
-  const char sep = os == HostOs::windows ? ';' : ':';
   for (auto& [key, value] : out) {
     if (!same_env_key(key, "PATH", os)) continue;
-    if (!path_contains_dir(value, dir, os)) value = value.empty() ? added : added + sep + value;
+    if (!path_starts_with_dir(value, dir, os)) value = move_dir_to_front(value, dir, os);
     return out;
   }
   out.emplace_back("PATH", added);
@@ -392,7 +413,7 @@ std::vector<std::pair<std::string, std::string>> build_process_env(const Toolcha
   const std::filesystem::path dir = toolchain.cxx.parent_path();
   if (toolchain.env.empty()) {
     const auto path = environment_path("PATH");
-    if (path && path_contains_dir(utf8_from_path(*path), dir, HostOs::windows)) return {};
+    if (path && path_starts_with_dir(utf8_from_path(*path), dir, HostOs::windows)) return {};
     return prepend_path_in_env(environment_with({}, {}), dir, HostOs::windows);
   }
   return prepend_path_in_env(toolchain.env, dir, HostOs::windows);
