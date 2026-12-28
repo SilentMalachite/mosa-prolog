@@ -77,3 +77,29 @@ test(subsumes_cyclic_in_arg, (X = f(X), subsumes_term(f(_), f(X))), true).
 test(subsumes_cyclic_general, (X = f(X), subsumes_term(X, _)), fail).
 test(subsumes_cyclic_both, (X = f(X), Y = f(Y), subsumes_term(X, Y)), true).
 test(subsumes_alias_then_cycle, subsumes_term(f(V, V), f(W, g(W))), fail).
+
+% Wave 3 Task 9（BUG-06 検証）。ISO 8.2.4.1 は Specific θ = Specific（Specific の変数を変えないこと）を要求する。
+% General と Specific が変数を共有し位置が異なる場合は必ず失敗し、変数は未束縛・別個のまま残る。
+test(subsumes_shared_swap, (\+ subsumes_term(f(X, Y), f(Y, X)), var(X), var(Y), X \== Y), true).
+test(subsumes_shared_swap_compound, (\+ subsumes_term(f(X, Y), f(g(Y), X)), var(X), var(Y), X \== Y), true).
+test(subsumes_shared_cycle3,
+     (\+ subsumes_term(a(X, Y, Z), a(Z, X, Y)), var(X), var(Y), var(Z), X \== Y, Y \== Z, X \== Z), true).
+test(subsumes_shared_diff_pos,
+     (\+ subsumes_term(f(A, B), f(B, C)), var(A), var(B), var(C), A \== B, B \== C, A \== C), true).
+test(subsumes_shared_expand, (\+ subsumes_term(f(X, X), f(X, Y)), var(X), var(Y), X \== Y), true).
+% 共有変数が Specific 側を動かさずに General 側だけの代入で一致できる場合は成功し、束縛を残さない。
+test(subsumes_shared_same_pos,
+     (subsumes_term(f(A, B), f(C, B)), var(A), var(B), var(C), A \== B, B \== C, A \== C), true).
+test(subsumes_shared_collapse_x_older,
+     (copy_term(_, X), copy_term(_, Y), subsumes_term(f(X, Y), f(X, X)), var(X), var(Y), X \== Y), true).
+test(subsumes_shared_collapse_y_older,
+     (copy_term(_, Y), copy_term(_, X), subsumes_term(f(X, Y), f(X, X)), var(X), var(Y), X \== Y), true).
+test(subsumes_shared_collapse_rev, (subsumes_term(f(Y, X), f(X, X)), var(X), var(Y), X \== Y), true).
+test(subsumes_shared_nested, (subsumes_term(f(A, B), f(A, f(A))), var(A), var(B), A \== B), true).
+test(subsumes_shared_nested_fail, (\+ subsumes_term(f(A, B), f(A, f(B))), var(A), var(B), A \== B), true).
+% 循環項と共有変数の組み合わせ（iso-notes 8.2.4）。
+test(subsumes_cyclic_shared_ok, (X = f(X, A), subsumes_term(f(B, A), X), var(A), var(B), A \== B), true).
+test(subsumes_cyclic_shared_fail, (X = f(X, A), \+ subsumes_term(f(A, B), X), var(A), var(B), A \== B), true).
+test(subsumes_cyclic_shared_unfold_fail, (X = f(X, A), \+ subsumes_term(X, f(X, b)), var(A)), true).
+test(subsumes_cyclic_general_acyclic_fail,
+     (A = f(A, B), \+ subsumes_term(A, f(C, D)), var(B), var(C), var(D)), true).
