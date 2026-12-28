@@ -28,6 +28,7 @@ constexpr std::uint8_t kAllSpecBits = 0x7FU;
 std::uint8_t spec_bit(Specifier specifier) {
   const auto rank = static_cast<unsigned>(specifier);
   assert(rank < kSpecCount);
+  if (rank >= kSpecCount) return 0;
   return static_cast<std::uint8_t>(1U << rank);
 }
 
@@ -212,12 +213,18 @@ ExportOpSet make_export_ops(std::span<const OpDef> batch) {
   std::vector<std::string_view> name_order;
   std::unordered_map<std::string_view, BatchNameState> states;
   states.reserve(batch.size());
+  const OperatorTable empty;
+  const OperatorView stateless{empty};
   for (std::size_t idx = 0; idx < batch.size(); ++idx) {
     const OpDef& def = batch[idx];
+    if (stateless.admits(def.priority, def.specifier, def.name) != OpResult::Ok) return {};
     auto [it, inserted] = states.try_emplace(def.name);
     if (inserted) name_order.push_back(def.name);
     BatchNameState& st = it->second;
-    const auto cls = static_cast<std::size_t>(class_group(def.specifier));
+    const int cls_i = class_group(def.specifier);
+    const int opp = opposite_group(cls_i);
+    if (def.priority > 0 && opp >= 0 && st.active_pos[static_cast<std::size_t>(opp)]) return {};
+    const auto cls = static_cast<std::size_t>(cls_i);
     const auto sp = static_cast<std::size_t>(def.specifier);
     const std::uint8_t sbit = spec_bit(def.specifier);
     if (def.priority > 0) {

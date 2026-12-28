@@ -94,6 +94,46 @@ void check_canonical_export_ops_algebra() {
                    "depth-30 diamond merge stays bounded and unchanged");
 }
 
+// make_export_ops が未検証の無効バッチ（範囲外指定子・優先度・禁止名・列内衝突）を安全に空集合へ倒すことを検証する。
+void check_make_export_ops_defensive_guards() {
+  const std::array<mosa::OpDef, 1> bad_spec_hi{mosa::OpDef{500, static_cast<mosa::Specifier>(99), "bs"}};
+  const std::array<mosa::OpDef, 1> bad_spec_lo{mosa::OpDef{500, static_cast<mosa::Specifier>(-1), "bs"}};
+  const std::array<mosa::OpDef, 1> bad_prio_lo{mosa::OpDef{-1, mosa::Specifier::Xfx, "bp"}};
+  const std::array<mosa::OpDef, 1> bad_prio_hi{mosa::OpDef{1201, mosa::Specifier::Xfx, "bp"}};
+  const std::array<mosa::OpDef, 1> bad_comma_p{mosa::OpDef{1000, mosa::Specifier::Xfy, ","}};
+  const std::array<mosa::OpDef, 1> bad_comma_z{mosa::OpDef{0, mosa::Specifier::Xfy, ","}};
+  const std::array<mosa::OpDef, 1> bad_empty_l{mosa::OpDef{500, mosa::Specifier::Xfx, "[]"}};
+  const std::array<mosa::OpDef, 1> bad_empty_b{mosa::OpDef{500, mosa::Specifier::Xfx, "{}"}};
+  const std::array<mosa::OpDef, 1> bad_bar_lo{mosa::OpDef{500, mosa::Specifier::Xfx, "|"}};
+  const std::array<mosa::OpDef, 1> bad_bar_pre{mosa::OpDef{1100, mosa::Specifier::Fx, "|"}};
+  const std::array<mosa::OpDef, 1> bad_bar_post{mosa::OpDef{1100, mosa::Specifier::Xf, "|"}};
+  const std::array<mosa::OpDef, 2> bad_clash{mosa::OpDef{500, mosa::Specifier::Xfx, "cl"},
+                                             mosa::OpDef{300, mosa::Specifier::Xf, "cl"}};
+  const std::array<mosa::OpDef, 3> bad_clash_mid{mosa::OpDef{500, mosa::Specifier::Xfx, "cl"},
+                                                 mosa::OpDef{0, mosa::Specifier::Yfx, "cl"},
+                                                 mosa::OpDef{300, mosa::Specifier::Xf, "cl"}};
+  mosa_test::check(
+      mosa::make_export_ops(bad_spec_hi).empty() && mosa::make_export_ops(bad_spec_lo).empty() &&
+          mosa::make_export_ops(bad_prio_lo).empty() && mosa::make_export_ops(bad_prio_hi).empty() &&
+          mosa::make_export_ops(bad_comma_p).empty() && mosa::make_export_ops(bad_comma_z).empty() &&
+          mosa::make_export_ops(bad_empty_l).empty() && mosa::make_export_ops(bad_empty_b).empty() &&
+          mosa::make_export_ops(bad_bar_lo).empty() && mosa::make_export_ops(bad_bar_pre).empty() &&
+          mosa::make_export_ops(bad_bar_post).empty() && mosa::make_export_ops(bad_clash).empty() &&
+          mosa::make_export_ops(bad_clash_mid).empty(),
+      "make_export_ops rejects invalid or conflicting unvalidated batches safely");
+  const std::array<mosa::OpDef, 1> bar_ok{mosa::OpDef{1100, mosa::Specifier::Xfy, "|"}};
+  const std::array<mosa::OpDef, 1> bar_zero{mosa::OpDef{0, mosa::Specifier::Xfx, "|"}};
+  const std::array<mosa::OpDef, 3> cleared_ok{mosa::OpDef{500, mosa::Specifier::Xfx, "ok"},
+                                              mosa::OpDef{0, mosa::Specifier::Xfx, "ok"},
+                                              mosa::OpDef{300, mosa::Specifier::Xf, "ok"}};
+  const auto r1 = mosa::make_export_ops(bar_ok);
+  const auto r2 = mosa::make_export_ops(bar_zero);
+  const auto r3 = mosa::make_export_ops(cleared_ok);
+  mosa_test::check(r1.visible.size() == 1 && r1.effects.empty() && r2.visible.size() == 1 && r2.effects.empty() &&
+                       r3.visible.size() == 2 && r3.effects.size() == 1,
+                   "make_export_ops accepts valid boundary batches");
+}
+
 // 案A: 明示マスク解除効果（unmask）の保持と、取り込み時に既存の基底演算子がある場合の自動シャドウマスクを検証する。
 void check_canonical_mask_cancel_and_shadow() {
   const auto ma = temp_file("moz_opt_ma.pl", ":- module(moz_opt_ma, [op(300, xfx, r7_f)]).\n");
@@ -391,6 +431,7 @@ void check_r11_user_ops_many_modules_scale() {
 
 int main() {
   check_canonical_export_ops_algebra();
+  check_make_export_ops_defensive_guards();
   check_canonical_mask_cancel_and_shadow();
   check_canonical_visible_and_culprit_order();
   check_grouped_reexport_equivalence();

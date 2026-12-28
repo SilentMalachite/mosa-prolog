@@ -49,6 +49,10 @@ bool known_specifier(Specifier specifier) {
   return rank >= static_cast<int>(Specifier::Xf) && rank <= static_cast<int>(Specifier::Fy);
 }
 
+bool immutable_op_name(std::string_view name) {
+  return name == "," || name == "[]" || name == "{}";
+}
+
 // 列挙の値が宣言順である。同優先度の lookup はこの順に依存する。
 int specifier_rank(Specifier specifier) { return static_cast<int>(specifier); }
 
@@ -363,30 +367,35 @@ void OperatorTable::define_local(int priority, Specifier specifier, std::string 
 }
 
 void OperatorTable::wipe_class(std::string_view name, Specifier class_rep) {
-  erase_class(ops_, name, class_rep);
+  if (!known_specifier(class_rep) || immutable_op_name(name)) return;
+  const std::string key{name};
+  erase_class(ops_, key, class_rep);
 }
 
 void OperatorTable::wipe_local_class(std::string_view name, Specifier class_rep,
                                      std::span<const OperatorTable* const> bases) {
-  assert(known_specifier(class_rep));
+  if (!known_specifier(class_rep) || immutable_op_name(name)) return;
+  const std::string key{name};
   // 正定義だけを消し、明示的 op(0, ...) の印は残す。自動墓石は現在の基底スナップショットで張り直す。
   std::erase_if(ops_, [&](const OpDef& op) {
-    return op.name == name && op.priority > 0 && same_class(op.specifier, class_rep);
+    return op.name == key && op.priority > 0 && same_class(op.specifier, class_rep);
   });
-  erase_class(shadow_masks_, name, class_rep);
+  erase_class(shadow_masks_, key, class_rep);
   for (const OperatorTable* base : bases) {
     if (base == nullptr) continue;
     for (const OpDef& op : base->ops_) {
-      if (op.name == name && op.priority > 0 && same_class(op.specifier, class_rep)) {
-        upsert(shadow_masks_, 0, op.specifier, std::string{name});
+      if (op.name == key && op.priority > 0 && same_class(op.specifier, class_rep)) {
+        upsert(shadow_masks_, 0, op.specifier, key);
       }
     }
   }
 }
 
 void OperatorTable::erase_local_zero(std::string_view name, Specifier specifier) {
+  if (!known_specifier(specifier) || immutable_op_name(name)) return;
+  const std::string key{name};
   std::erase_if(ops_, [&](const OpDef& op) {
-    return op.name == name && op.priority == 0 && op.specifier == specifier;
+    return op.name == key && op.priority == 0 && op.specifier == specifier;
   });
 }
 

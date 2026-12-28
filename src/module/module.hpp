@@ -233,7 +233,8 @@ struct UserOpFailure {
 // モジュールの固有層 local へ ops を一括で入れる。列内で op(0, ...) により消去される一時定義は中間衝突させない。
 [[nodiscard]] std::optional<UserOpFailure> define_local_ops(const Machine::Impl& machine, OperatorTable& local,
                                                             std::span<const OpDef> ops);
-// 単一モジュールの公開演算子バッチを正規形 ExportOpSet へ変換する。
+// 単一モジュールの ISO 8.14.3 検証済み公開演算子バッチを正規形 ExportOpSet へ変換する。
+// 未検証の無効要素やバッチ内中置・後置衝突を含む場合は安全側へ倒し空の ExportOpSet を返す。
 [[nodiscard]] ExportOpSet make_export_ops(std::span<const OpDef> batch);
 // reexport 統合時に target 上へ source を適用した際の中置・後置衝突を検査する。
 // 衝突時は failed_index に source.visible 側の添字を書き込む。

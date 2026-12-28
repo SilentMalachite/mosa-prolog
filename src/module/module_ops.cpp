@@ -2,7 +2,7 @@
 // 固有層、user 層（ISO の核を含む）の順に引く。公開リストの op(P, T, N) は取り込み側の層へ入る。
 // エラー: op/3 と同じ（8.14.3）。instantiation_error、type_error(integer | atom | list)、
 //         domain_error(operator_priority | operator_specifier)、permission_error(create | modify, operator, N)。
-// テスト: tests/pl/modules.pl、tests/cpp/module_load_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/library_ops_test.cpp
+// テスト: tests/pl/modules.pl、tests/cpp/module_load_test.cpp、tests/cpp/module_ops_test.cpp、tests/cpp/export_ops_test.cpp、tests/cpp/library_ops_test.cpp
 #include "module.hpp"
 
 #include "../machine/internal.hpp"

@@ -1,5 +1,5 @@
 // モジュール演算子（BUG-08 / M-09）の公開・再公開・取り込み・一括適用・巻き戻しテスト（module_load_test から分割）。
-// R7 以降の ExportOp 圧縮・グループ化 reexport・大規模性能テストは export_ops_test.cpp へ分離。
+// R7 以降の ExportOpSet 正規形・グループ化 reexport・大規模性能テストは export_ops_test.cpp へ分離。
 #include "harness.hpp"
 #include "../../src/machine/internal.hpp"
 #include "../../src/module/module.hpp"

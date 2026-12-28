@@ -665,6 +665,46 @@ void check_wipe_and_erase_local_zero() {
                    "erase_local_zero does not clear shadow_masks_");
 }
 
+// wipe_class / wipe_local_class / erase_local_zero の範囲外指定子・変更禁止名・自己参照保護を確認する。
+void check_wipe_and_erase_guards() {
+  mosa::OperatorTable iso = mosa::OperatorTable::iso_core();
+  iso.wipe_class(",", mosa::Specifier::Xfx);
+  iso.wipe_class(",", mosa::Specifier::Xfy);
+  const auto comma = iso.lookup(",");
+  mosa_test::check(comma.size() == 1 && comma[0].priority == 1000 && comma[0].specifier == mosa::Specifier::Xfy,
+                   "wipe_class ignores immutable comma");
+  const auto plus_before = iso.lookup("+").size();
+  iso.wipe_class("+", static_cast<mosa::Specifier>(99));
+  iso.wipe_class("+", static_cast<mosa::Specifier>(-1));
+  mosa_test::check(iso.lookup("+").size() == plus_before, "wipe_class ignores out-of-range specifier");
+  mosa::OperatorTable local;
+  const std::array<const mosa::OperatorTable*, 1> bases{&iso};
+  local.wipe_local_class(",", mosa::Specifier::Xfx, bases);
+  local.wipe_local_class(",", mosa::Specifier::Xfy, bases);
+  local.wipe_local_class("+", static_cast<mosa::Specifier>(99), bases);
+  const mosa::OperatorView view{iso, &local};
+  mosa_test::check(!local.hides(",", mosa::Specifier::Xfy) && view.lookup(",").size() == 1 &&
+                       !local.hides("+", mosa::Specifier::Yfx) && !local.hides("+", mosa::Specifier::Fy),
+                   "wipe_local_class ignores immutable comma and out-of-range specifier");
+  local.define_local(0, mosa::Specifier::Xfx, "ezg", iso);
+  local.erase_local_zero("ezg", static_cast<mosa::Specifier>(99));
+  mosa_test::check(local.hides("ezg", mosa::Specifier::Xfx), "erase_local_zero ignores out-of-range specifier");
+  local.erase_local_zero("ezg", mosa::Specifier::Xfx);
+  mosa_test::check(!local.hides("ezg", mosa::Specifier::Xfx), "erase_local_zero clears valid zero");
+  const std::string long_name = "long_operator_name_exceeding_sso_buffer_capacity";
+  mosa_test::check(iso.define(500, mosa::Specifier::Xfx, long_name) == mosa::OpResult::Ok, "define long op");
+  local.define_local(400, mosa::Specifier::Yfx, long_name, iso);
+  local.define_local(0, mosa::Specifier::Fx, long_name, iso);
+  const auto snap = local.entries();
+  const std::array<const mosa::OperatorTable*, 2> self_bases{&iso, &local};
+  local.wipe_local_class(snap.front().name, mosa::Specifier::Xfx, self_bases);
+  iso.wipe_class(snap.front().name, mosa::Specifier::Xfx);
+  local.erase_local_zero(snap.back().name, mosa::Specifier::Fx);
+  mosa_test::check(iso.lookup(long_name).empty() && !local.hides(long_name, mosa::Specifier::Fx) &&
+                       local.hides(long_name, mosa::Specifier::Xfx),
+                   "wipe and erase helpers handle long names and self-referencing bases safely");
+}
+
 }  // namespace
 
 int main() {
@@ -685,5 +725,6 @@ int main() {
   check_r10_batch_step_bounds_and_admits();
   check_r11_view_filters_global_tombstones();
   check_wipe_and_erase_local_zero();
+  check_wipe_and_erase_guards();
   return mosa_test::failures();
 }
