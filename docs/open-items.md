@@ -40,12 +40,13 @@ All items below currently run on **default A**.
 
 ## Active design decisions
 
-- **Core & VM**: Load nesting capped at 64 open files; re-consulting under a choice point is
-  refused; failed goal loads print one diagnostic to `user_error`; message rendering runs on an
-  isolated `render_only` machine so user modules stay clean; debugger load rollbacks restore
-  on/off, mode, and `leash/1` (keeping spy points on surviving modules); choice-point `Entry` split into 160-byte
-  move-only `Entry` (POD fields + `unique_ptr<EntryAux>`) plus heap-counted `EntryAux`
-  (`aux == nullptr` on `Pick::Native` and clause scans, ADR 0032).
+- **Core & VM**: Load nesting capped at 64 open files; re-consulting (replacing, removing, or
+  emptying live clauses) under a direct choice point is refused; failed goal loads print one
+  diagnostic to `user_error`; message rendering runs on an isolated `render_only` machine so user
+  modules stay clean; debugger load rollbacks restore on/off, mode, and `leash/1` (keeping spy
+  points on surviving modules); choice-point `Entry` split into 160-byte move-only `Entry` (POD
+  fields + `unique_ptr<EntryAux>`) plus heap-counted `EntryAux` (`aux == nullptr` on `Pick::Native`
+  and clause scans, ADR 0032).
 - **Parser & writer**: Invalid UTF-8 bytes in external atoms print by code value as valid UTF-8;
   `max_depth` prints `...` for deep cycles and `_` within depth.
 - **`mosac` & tools**: Flat open-addressing dispatch (>=8 keys) on the first non-meta-wrapped
@@ -113,10 +114,9 @@ All items below currently run on **default A**.
 ## Maintenance and technical debt
 
 - **Split before next edit**: `tests/cpp/stream_budget_test.cpp` (772 lines),
-  `tests/cpp/native_reg_test.cpp` (772 lines), `src/machine/manual_check.cpp` (757 lines),
-  `tests/cpp/native_test.cpp` (750 lines), and `tests/cpp/choice_slim_test.cpp` (749 lines).
+  `tests/cpp/native_reg_test.cpp` (772 lines), `tests/cpp/file_flush_test.cpp` (766 lines),
+  `src/machine/manual_check.cpp` (757 lines), `tests/cpp/native_test.cpp` (750 lines), and
+  `tests/cpp/choice_slim_test.cpp` (749 lines).
 - **Unverified environments**: Clean Windows machine build, Japanese Windows console (`chcp 932`),
   aarch64 Linux, and NMake `--runtime-source` with non-ASCII paths.
 - **Performance watch**: Monitor CI sanitizer latency on `message_ops`.
-- **Small cleanups**: Centralize `kMaxArity = 1024`, avoid rewriting links inside code spans in
-  `.github/scripts/release_notes.sh`, and fix operator leak on failure in `writeq_minus_postfix`.
