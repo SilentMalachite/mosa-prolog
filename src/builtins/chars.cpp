@@ -156,21 +156,13 @@ void advance(Stream& stream, char32_t code, std::size_t width) {
   }
 }
 
-bool find_alias(const Impl& machine, std::string_view name, std::size_t& index) {
-  for (std::size_t at = 0; at < machine.streams.size(); ++at) {
-    if (machine.streams[at].alias == name) {
-      index = at;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out) {
   const Cell cell = machine.heap.deref(term);
   if (machine.heap.unbound(cell)) return raise_inst(machine, goal);
   if (cell.tag() == Tag::Atom) {
-    if (!find_alias(machine, atom_text(machine, cell), index)) return raise_domain(machine, goal, cell);
+    const auto found = machine.streams.lookup_alias(atom_text(machine, cell));
+    if (found.state == StreamTable::AliasState::Unknown) return raise_domain(machine, goal, cell);
+    out = ResolvedStream{found.id, found.state == StreamTable::AliasState::Closed};
     return false;
   }
   const bool shaped = cell.tag() == Tag::Str && machine.heap.functor_arity(cell) == 1 &&
@@ -180,21 +172,22 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
   if (!is_integer_tag(arg.tag())) return raise_domain(machine, goal, cell);
   const auto number = stream_number(machine, arg);
   if (!number) return raise_exists(machine, goal, cell);
-  index = *number;
+  out = ResolvedStream{*number, !machine.streams.is_open(*number)};
   return false;
 }
 
 Cell stream_culprit(Impl& machine, const Goal& goal, std::size_t index) {
   if (goal.arity == 2) return goal.arg(machine, 0);
-  const Stream& stream = machine.streams[index];
-  if (stream.alias) return machine.heap.atom(machine.atoms.intern(*stream.alias));
+  if (const Stream* stream = machine.streams.find(index); stream && stream->alias) {
+    return machine.heap.atom(machine.atoms.intern(*stream->alias));
+  }
   const std::string text = "$stream";
   const auto name = machine.atoms.intern(text);
   return machine.heap.structure(name, std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
 
-bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culprit) {
-  if (!machine.streams[index].closed) return false;
+bool reject_closed(Impl& machine, const Goal& goal, const ResolvedStream& resolved, Cell culprit) {
+  if (!resolved.closed) return false;
   return raise_exists(machine, goal, culprit);
 }
 
@@ -336,19 +329,21 @@ void place_bytes(Impl& machine, Stream& stream, std::string_view chunk) {
   stream.bytes.replace(stream.cursor, replace_len, chunk);
 }
 
-bool select_stream(Impl& machine, const Goal& goal, bool input, std::size_t& index) {
+bool select_stream(Impl& machine, const Goal& goal, bool input, ResolvedStream& out) {
   if (goal.arity == 1) {
-    index = input ? machine.current_in : machine.current_out;
+    const std::size_t id = input ? machine.current_in : machine.current_out;
+    out = ResolvedStream{id, !machine.streams.is_open(id)};
     return false;
   }
-  return resolve_stream(machine, goal, goal.arg(machine, 0), index);
+  return resolve_stream(machine, goal, goal.arg(machine, 0), out);
 }
 
 void run_get(Impl& machine, const Goal& goal, bool peek, bool as_code) {
-  std::size_t index = 0;
-  if (select_stream(machine, goal, true, index)) return;
-  const Cell culprit = stream_culprit(machine, goal, index);
-  if (reject_closed(machine, goal, index, culprit) || reject_input(machine, goal, machine.streams[index], culprit)) {
+  ResolvedStream resolved;
+  if (select_stream(machine, goal, true, resolved)) return;
+  const Cell culprit = stream_culprit(machine, goal, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_input(machine, goal, machine.streams.at(resolved.id), culprit)) {
     return;
   }
   const Cell slot = goal.arg(machine, goal.arity == 1 ? 0 : 1);
@@ -359,14 +354,14 @@ void run_get(Impl& machine, const Goal& goal, bool peek, bool as_code) {
   }
   bool eof = false;
   char32_t code = 0;
-  if (take_char(machine, goal, machine.streams[index], culprit, peek, eof, code)) return;
+  if (take_char(machine, goal, machine.streams.at(resolved.id), culprit, peek, eof, code)) return;
   finish_get(machine, goal, slot, eof, code, as_code);
 }
 
 void write_char(Impl& machine, const Goal& goal, std::size_t index, char32_t code) {
   std::string chunk;
   append_utf8_code(chunk, code);
-  Stream& stream = machine.streams[index];
+  Stream& stream = machine.streams.at(index);
   if (stream.kind == Stream::Kind::Standard) emit_os(index, chunk);
   place_bytes(machine, stream, chunk);
   advance(stream, code, chunk.size());
@@ -383,10 +378,11 @@ void run_put(Impl& machine, const Goal& goal, bool as_code) {
     raise_inst(machine, goal);
     return;
   }
-  std::size_t index = 0;
-  if (select_stream(machine, goal, false, index)) return;
-  const Cell culprit = stream_culprit(machine, goal, index);
-  if (reject_closed(machine, goal, index, culprit) || reject_output(machine, goal, machine.streams[index], culprit)) {
+  ResolvedStream resolved;
+  if (select_stream(machine, goal, false, resolved)) return;
+  const Cell culprit = stream_culprit(machine, goal, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), culprit)) {
     return;
   }
   char32_t code = 0;
@@ -395,20 +391,21 @@ void run_put(Impl& machine, const Goal& goal, bool as_code) {
   } else if (reject_put_char(machine, goal, slot, code)) {
     return;
   }
-  write_char(machine, goal, index, code);
+  write_char(machine, goal, resolved.id, code);
 }
 
 void run_nl(Impl& machine, const Goal& goal) {
-  std::size_t index = machine.current_out;
-  Cell culprit = stream_culprit(machine, goal, index);
+  ResolvedStream resolved{machine.current_out, !machine.streams.is_open(machine.current_out)};
+  Cell culprit = stream_culprit(machine, goal, resolved.id);
   if (goal.arity == 1) {
     culprit = goal.arg(machine, 0);
-    if (resolve_stream(machine, goal, culprit, index)) return;
+    if (resolve_stream(machine, goal, culprit, resolved)) return;
   }
-  if (reject_closed(machine, goal, index, culprit) || reject_output(machine, goal, machine.streams[index], culprit)) {
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), culprit)) {
     return;
   }
-  write_char(machine, goal, index, U'\n');
+  write_char(machine, goal, resolved.id, U'\n');
 }
 
 void emit_tab_spaces(Impl& machine, std::size_t index, Stream& stream, std::int64_t total) {
@@ -453,10 +450,11 @@ void emit_tab_spaces(Impl& machine, std::size_t index, Stream& stream, std::int6
 }
 
 void run_tab(Impl& machine, const Goal& goal) {
-  std::size_t index = machine.current_out;
-  if (goal.arity == 2 && resolve_stream(machine, goal, goal.arg(machine, 0), index)) return;
-  const Cell culprit = stream_culprit(machine, goal, index);
-  if (reject_closed(machine, goal, index, culprit) || reject_output(machine, goal, machine.streams[index], culprit)) {
+  ResolvedStream resolved{machine.current_out, !machine.streams.is_open(machine.current_out)};
+  if (goal.arity == 2 && resolve_stream(machine, goal, goal.arg(machine, 0), resolved)) return;
+  const Cell culprit = stream_culprit(machine, goal, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), culprit)) {
     return;
   }
   const auto count = eval_int_expression(machine, goal, goal.arg(machine, goal.arity - 1));
@@ -467,7 +465,7 @@ void run_tab(Impl& machine, const Goal& goal) {
     machine.ip = goal.cont;
     return;
   }
-  emit_tab_spaces(machine, index, machine.streams[index], count->value);
+  emit_tab_spaces(machine, resolved.id, machine.streams.at(resolved.id), count->value);
   machine.ip = goal.cont;
 }
 
@@ -476,8 +474,14 @@ void run_tab(Impl& machine, const Goal& goal) {
 // nl/1 と同じ順（流れの形と別名、閉じた流れ、出力の流れか）で調べる。'$stream_column'/2 が使う。検査の写しを
 // 別のファイルにもう 1 つ作らないため、ここから出す。
 bool select_output_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
-  if (resolve_stream(machine, goal, term, index)) return true;
-  return reject_closed(machine, goal, index, term) || reject_output(machine, goal, machine.streams[index], term);
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, term, resolved)) return true;
+  if (reject_closed(machine, goal, resolved, term) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), term)) {
+    return true;
+  }
+  index = resolved.id;
+  return false;
 }
 
 // 壊れた並びは、正しい並びの頭として通る最長の部分（maximal subpart）を 1 つの誤りとする（Unicode 15.0 の 3.9 節、

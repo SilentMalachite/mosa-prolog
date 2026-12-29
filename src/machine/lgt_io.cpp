@@ -345,43 +345,29 @@ std::filesystem::path locate_file(const LgtIo& io, std::string_view name) {
 }
 
 void close_index(Impl& machine, std::size_t index) {
-  Stream& stream = machine.streams[index];
-  stream.closed = true;
-  stream.source.reset();
-  stream.sink.reset();
+  machine.streams.close(index);
   if (machine.current_in == index) machine.current_in = 0;
   if (machine.current_out == index) machine.current_out = 1;
 }
 
 void close_path(Impl& machine, std::string_view path) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    Stream& stream = machine.streams[index];
-    if (stream.closed || stream.path != path) continue;
-    close_index(machine, index);
+  std::vector<std::size_t> targets;
+  for (const auto& [index, stream] : machine.streams) {
+    if (stream.path == path) targets.push_back(index);
   }
+  for (const std::size_t index : targets) close_index(machine, index);
 }
 
 void close_alias(Impl& machine, std::string_view alias) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    Stream& stream = machine.streams[index];
-    if (stream.closed || stream.alias != alias) continue;
-    close_index(machine, index);
+  std::vector<std::size_t> targets;
+  for (const auto& [index, stream] : machine.streams) {
+    if (stream.alias == alias) targets.push_back(index);
   }
-}
-
-void release_closed_alias(Impl& machine, std::string_view alias) {
-  // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。
-  for (Stream& old : machine.streams) {
-    if (old.closed && old.alias == alias) old.alias.reset();
-  }
+  for (const std::size_t index : targets) close_index(machine, index);
 }
 
 std::optional<std::size_t> open_alias(const Impl& machine, std::string_view alias) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    const Stream& stream = machine.streams[index];
-    if (!stream.closed && stream.alias == alias) return index;
-  }
-  return std::nullopt;
+  return machine.streams.find_open_alias(alias);
 }
 
 LgtSuper bound_ok() {
@@ -454,7 +440,6 @@ bool open_obs(Machine& machine, const LgtIo& io, Cell goal, int arity, std::stri
   const std::string key = utf8_from_path(path);
   if (alias_name) close_alias(impl, *alias_name);
   close_path(impl, key);
-  if (alias_name) release_closed_alias(impl, *alias_name);
   Stream made;
   made.kind = Stream::Kind::File;
   made.data = opt.data;
@@ -465,8 +450,7 @@ bool open_obs(Machine& machine, const LgtIo& io, Cell goal, int arity, std::stri
   made.alias = std::move(alias_name);
   made.bytes = std::move(bytes);
   if (mode != Stream::Mode::Read) note_write_end(made);
-  impl.streams.push_back(std::move(made));
-  const auto index = impl.streams.size() - 1;
+  const std::size_t index = impl.streams.insert(std::move(made));
   if (current && mode == Stream::Mode::Read) impl.current_in = index;
   if (current && mode != Stream::Mode::Read) impl.current_out = index;
   return true;
@@ -527,25 +511,17 @@ Cell stream_cell(Heap& heap, std::size_t index) {
   return heap.structure(heap.atoms().intern("$stream"), args);
 }
 
-LgtSuper closed_obs(Machine& machine, const LgtIo& io, Cell goal, Stream::Mode mode) {
+LgtSuper closed_obs(Machine& machine, const LgtIo& io, Cell goal) {
   IoOpt opt;
   if (!read_options(machine.heap(), machine.heap().arg(goal, 1), opt)) return bound_no();
   const auto path = locate_file(io, "temporary_file");
   if (path.empty() || !write_bytes(path, {})) return bound_no();
   Impl& impl = engine_impl(machine);
   close_path(impl, utf8_from_path(path));
-  Stream made;
-  made.kind = Stream::Kind::File;
-  made.data = opt.data;
-  made.mode = mode;
-  made.eof_action = opt.eof;
-  made.reposition = opt.reposition;
-  made.path = utf8_from_path(path);
-  made.closed = true;
-  impl.streams.push_back(std::move(made));
+  const std::size_t id = impl.streams.reserve_closed_id();
   std::error_code error;
   std::filesystem::remove(path, error);
-  return bind_slot(machine.heap().arg(goal, 0), stream_cell(machine.heap(), impl.streams.size() - 1));
+  return bind_slot(machine.heap().arg(goal, 0), stream_cell(machine.heap(), id));
 }
 
 LgtSuper position_obs(Machine& machine, Cell goal) {
@@ -602,10 +578,10 @@ LgtSuper observe(Machine& machine, const LgtIo& io, Cell term) {
   }
   if (named_goal(heap, term, "clean_directory", arity) && arity == 1) return clean_dir(machine, io, term);
   if (named_goal(heap, term, "closed_input_stream", arity) && arity == 2) {
-    return closed_obs(machine, io, term, Stream::Mode::Read);
+    return closed_obs(machine, io, term);
   }
   if (named_goal(heap, term, "closed_output_stream", arity) && arity == 2) {
-    return closed_obs(machine, io, term, Stream::Mode::Write);
+    return closed_obs(machine, io, term);
   }
   if (named_goal(heap, term, "stream_position", arity) && arity == 1) return position_obs(machine, term);
   return {};

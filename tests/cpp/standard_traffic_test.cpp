@@ -77,7 +77,7 @@ Run run(std::string input, std::string_view program, std::string_view goal) {
     result.err = standard.err();
   }
   const mosa::Impl& impl = mosa::engine_impl(*machine);
-  for (std::size_t index = 0; index < 3; ++index) result.kept += impl.streams[index].bytes.size();
+  for (std::size_t index = 0; index < 3; ++index) result.kept += impl.streams.at(index).bytes.size();
   return result;
 }
 

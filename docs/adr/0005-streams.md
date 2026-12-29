@@ -39,3 +39,16 @@ Rejected: Keeping `encoding(utf8)` or reporting `bom/1` on binary, standard, and
 
 Consequences: `Stream` tracks `has_bom_prop`, `bom`, and `bom_bytes`; `reset_at_end` and `set_stream_position` start at `bom_bytes`.
 Standard streams, memory streams, and `consult/1` still skip only a leading U+FEFF; `stream_property/2` omits `encoding/1` and `bom/1` on binary streams and `bom/1` on standard/memory streams.
+
+## Amendment (2026-12-29)
+
+Context: Keeping closed entries in `std::vector<Stream>` lets `with_output_to/2`, `print/1,2`, and `open/close` loops accumulate tombstones forever.
+Scanning all entries for aliases, properties, and budgets then degrades to `O(N^2)`.
+
+Decision: Replace `Impl::streams` with value-stored `StreamTable` (monotonic `next_id_`, `std::map<std::size_t, Stream>` holding only open streams including 0..2, and `std::set<std::string, std::less<>>` for closed aliases).
+Pre-allocate a `std::map::node_type` before truncating so registration stays `noexcept`, and immediately `erase` non-standard streams on close.
+
+Rejected: Periodic compaction of `std::vector` tombstones; reusing `'$stream'(N)` numbers (violates ISO 8.11 non-reuse); `std::unordered_map` (breaks open-order enumeration in `stream_property/2`).
+
+Consequences: Open streams enumerate in ascending ID (open) order, closed handles still raise `existence_error` (`domain_error(stream, S)` in `current_input/output`), and closed aliases keep raising `existence_error` until reopened.
+Repeated `with_output_to/2` and `open/close` loops run in constant memory and `O(log K)` time.

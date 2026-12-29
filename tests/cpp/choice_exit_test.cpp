@@ -173,7 +173,8 @@ void check_run_goal_unwinds_run_loop_limit() {
   mosa_test::check(caught, "unwind(run_loop): ResourceLimit thrown");
   mosa_test::check(impl.stack.size() == stack_before, "unwind(run_loop): nested Barrier and choice frames popped");
   mosa_test::check(impl.stack[0].aux != nullptr && impl.stack[0].aux->armed, "unwind(run_loop): disarmed outer Catch re-armed");
-  mosa_test::check(impl.current_out == 1 && impl.streams.size() == 5 && impl.streams[3].closed && impl.streams[4].closed,
+  mosa_test::check(impl.current_out == 1 && impl.streams.next_id() == 5 && impl.streams.open_count() == 3 &&
+                       !impl.streams.is_open(3) && !impl.streams.is_open(4),
                    "unwind(run_loop): capture and portray streams closed in order");
   mosa_test::check(impl.heap.size() == heap_before, "unwind(run_loop): heap truncated to mark");
   mosa_test::check(impl.trail.slots.size() == trail_before && impl.heap.unbound(impl.heap.deref(outer_var)),

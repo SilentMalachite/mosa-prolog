@@ -39,3 +39,16 @@ with_output_to/2 のゴールは今の文脈で走る。モジュールの包み
 
 影響: `Stream` に `has_bom_prop`・`bom`・`bom_bytes` を追加し、`reset_at_end` と `set_stream_position` の開始点を `bom_bytes` とする。
 標準・メモリストリームと `consult/1` は従来どおり先頭 U+FEFF のみスキップし、`stream_property/2` はバイナリで `encoding/1`・`bom/1`、標準・メモリで `bom/1` を返さない。
+
+## 改訂（2026-12-29）
+
+背景: `std::vector<Stream>` に閉鎖済みエントリを残す方式では、`with_output_to/2`・`print/1,2`・`open/close` の反復で墓標が無限に蓄積する。
+別名・性質・予算の走査も全エントリを対象とするため `O(N^2)` に劣化する。
+
+決定: `Impl::streams` を値保持の `StreamTable`（単調増加 `next_id_`、標準 0〜2 を含め開放中のみ保持する `std::map<std::size_t, Stream>`、閉鎖済み別名集合 `std::set<std::string, std::less<>>`）へ置き換える。
+切詰前の `std::map::node_type` 事前確保で `noexcept` 登録を保ち、非標準ストリーム閉鎖時に即 `erase` する。
+
+捨てた案: `std::vector` 墓標の定期圧縮、`'$stream'(N)` 番号の再利用（ISO 8.11 の非再利用に反する）、`std::unordered_map`（`stream_property/2` の開順列挙が崩れる）。
+
+影響: 開放中ストリームは昇順 ID（開順）で列挙され、持ち出し済み閉鎖ハンドルは `existence_error`（`current_input/output` は `domain_error(stream, S)`）、閉鎖済み別名は再オープン成功まで `existence_error` を維持する。
+`with_output_to/2` や `open/close` の反復は定数メモリ・`O(log K)` 時間で動作する。

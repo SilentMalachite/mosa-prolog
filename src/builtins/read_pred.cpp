@@ -97,23 +97,15 @@ std::string_view atom_text(const Impl& machine, Cell cell) {
   return machine.atoms.name(static_cast<std::uint32_t>(cell.raw() >> 3));
 }
 
-bool find_alias(const Impl& machine, std::string_view name, std::size_t& index) {
-  for (std::size_t at = 0; at < machine.streams.size(); ++at) {
-    if (machine.streams[at].alias == name) {
-      index = at;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out) {
   const Cell cell = machine.heap.deref(term);
   if (machine.heap.unbound(cell)) return raise_inst(machine, goal);
   if (cell.tag() == Tag::Atom) {
-    if (!find_alias(machine, atom_text(machine, cell), index)) {
+    const auto found = machine.streams.lookup_alias(atom_text(machine, cell));
+    if (found.state == StreamTable::AliasState::Unknown) {
       return raise_domain(machine, goal, "stream_or_alias", cell);
     }
+    out = ResolvedStream{found.id, found.state == StreamTable::AliasState::Closed};
     return false;
   }
   const bool shaped = cell.tag() == Tag::Str && machine.heap.functor_arity(cell) == 1 &&
@@ -123,19 +115,20 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
   if (!is_integer_tag(arg.tag())) return raise_domain(machine, goal, "stream_or_alias", cell);
   const auto number = stream_number(machine, arg);
   if (!number) return raise_exists(machine, goal, cell);
-  index = *number;
+  out = ResolvedStream{*number, !machine.streams.is_open(*number)};
   return false;
 }
 
 Cell stream_named(Impl& machine, std::size_t index) {
-  const Stream& stream = machine.streams[index];
-  if (stream.alias) return machine.heap.atom(machine.atoms.intern(*stream.alias));
+  if (const Stream* stream = machine.streams.find(index); stream && stream->alias) {
+    return machine.heap.atom(machine.atoms.intern(*stream->alias));
+  }
   return machine.heap.structure(machine.atoms.intern("$stream"),
                                 std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
 
-bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culprit) {
-  if (!machine.streams[index].closed) return false;
+bool reject_closed(Impl& machine, const Goal& goal, const ResolvedStream& resolved, Cell culprit) {
+  if (!resolved.closed) return false;
   return raise_exists(machine, goal, culprit);
 }
 
@@ -604,16 +597,18 @@ bool prepare(Impl& machine, const Goal& goal, const Spec& spec, std::size_t& ind
   OptShape shape = OptShape::Ok;
   if (spec.has_options) shape = scan_options(machine, goal.arg(machine, spec.options_at), items);
   if (shape == OptShape::Inst) return raise_inst(machine, goal);
-  index = machine.current_in;
-  if (spec.has_stream && resolve_stream(machine, goal, goal.arg(machine, 0), index)) return true;
+  ResolvedStream resolved{machine.current_in, !machine.streams.is_open(machine.current_in)};
+  if (spec.has_stream && resolve_stream(machine, goal, goal.arg(machine, 0), resolved)) return true;
   if (shape == OptShape::Type) return raise_type(machine, goal, "list", goal.arg(machine, spec.options_at));
   for (Cell item : items) {
     if (reject_option(machine, goal, item, chosen)) return true;
   }
-  culprit = spec.has_stream ? goal.arg(machine, 0) : stream_named(machine, index);
-  if (reject_closed(machine, goal, index, culprit) || reject_input(machine, goal, machine.streams[index], culprit)) {
+  culprit = spec.has_stream ? goal.arg(machine, 0) : stream_named(machine, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_input(machine, goal, machine.streams.at(resolved.id), culprit)) {
     return true;
   }
+  index = resolved.id;
   return false;
 }
 
@@ -623,7 +618,7 @@ void run_one(Impl& machine, const Goal& goal, bool term_pred) {
   std::vector<Chosen> chosen;
   Cell culprit{};
   if (prepare(machine, goal, spec, index, chosen, culprit)) return;
-  Stream& stream = machine.streams[index];
+  Stream& stream = machine.streams.at(index);
   if (stream.past_end && stream.eof_action == Stream::EofAction::Error) {
     raise_permit(machine, goal, "past_end_of_stream", culprit);
     return;

@@ -33,7 +33,7 @@ struct Cursor {
 
   // 既に取り込んだ字を先に読む。返された字だけを捨てるときは Ctrl+D の後の次の入力を待たない。
   void stdin_line(std::string& out, bool returned_only) {
-    Stream& input = machine.streams.front();
+    Stream& input = machine.streams.at(0);
     drop_consumed(input);
     out.clear();
     while (true) {

@@ -99,27 +99,19 @@ std::string_view atom_text(const Impl& machine, Cell cell) {
   return machine.atoms.name(static_cast<std::uint32_t>(cell.raw() >> 3));
 }
 
-bool find_alias(const Impl& machine, std::string_view name, std::size_t& index) {
-  for (std::size_t at = 0; at < machine.streams.size(); ++at) {
-    if (machine.streams[at].alias == name) {
-      index = at;
-      return true;
-    }
-  }
-  return false;
-}
-
 }  // namespace
 
 namespace write_internal {
 
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out) {
   const Cell cell = machine.heap.deref(term);
   if (machine.heap.unbound(cell)) return raise_inst(machine, goal);
   if (cell.tag() == Tag::Atom) {
-    if (!find_alias(machine, atom_text(machine, cell), index)) {
+    const auto found = machine.streams.lookup_alias(atom_text(machine, cell));
+    if (found.state == StreamTable::AliasState::Unknown) {
       return raise_domain(machine, goal, "stream_or_alias", cell);
     }
+    out = ResolvedStream{found.id, found.state == StreamTable::AliasState::Closed};
     return false;
   }
   const bool shaped = cell.tag() == Tag::Str && machine.heap.functor_arity(cell) == 1 &&
@@ -129,7 +121,7 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
   if (!is_integer_tag(arg.tag())) return raise_domain(machine, goal, "stream_or_alias", cell);
   const auto number = stream_number(machine, arg);
   if (!number) return raise_exists(machine, goal, cell);
-  index = *number;
+  out = ResolvedStream{*number, !machine.streams.is_open(*number)};
   return false;
 }
 
@@ -138,8 +130,9 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
 namespace {
 
 Cell stream_named(Impl& machine, std::size_t index) {
-  const Stream& stream = machine.streams[index];
-  if (stream.alias) return machine.heap.atom(machine.atoms.intern(*stream.alias));
+  if (const Stream* stream = machine.streams.find(index); stream && stream->alias) {
+    return machine.heap.atom(machine.atoms.intern(*stream->alias));
+  }
   return machine.heap.structure(machine.atoms.intern("$stream"),
                                 std::vector<Cell>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
@@ -148,8 +141,8 @@ Cell stream_named(Impl& machine, std::size_t index) {
 
 namespace write_internal {
 
-bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culprit) {
-  if (!machine.streams[index].closed) return false;
+bool reject_closed(Impl& machine, const Goal& goal, const ResolvedStream& resolved, Cell culprit) {
+  if (!resolved.closed) return false;
   return raise_exists(machine, goal, culprit);
 }
 
@@ -247,7 +240,7 @@ void emit_text(Impl& machine, std::size_t index, std::string_view raw) {
   const std::string fixed = well_formed(raw) ? std::string{} : spelling::same_code_text(raw);
   const std::string_view text = fixed.empty() ? raw : std::string_view{fixed};
   if (text.empty()) return;
-  Stream& stream = machine.streams[index];
+  Stream& stream = machine.streams.at(index);
   if (!keeps_written(stream)) {
     advance_text(stream, text);
     // 項は一回で出す。パイプが全バッファでも、標準ストリームはここで見える。
@@ -440,8 +433,8 @@ bool prepare_out(Impl& machine, const Goal& goal, const Spec& spec, Kind kind, s
   OptShape shape = OptShape::Ok;
   if (spec.has_options) shape = scan_options(machine, goal.arg(machine, spec.options_at), items);
   if (shape == OptShape::Inst) return raise_inst(machine, goal);
-  index = machine.current_out;
-  if (spec.has_stream && resolve_stream(machine, goal, goal.arg(machine, 0), index)) return true;
+  ResolvedStream resolved{machine.current_out, !machine.streams.is_open(machine.current_out)};
+  if (spec.has_stream && resolve_stream(machine, goal, goal.arg(machine, 0), resolved)) return true;
   if (shape == OptShape::Type) return raise_type(machine, goal, "list", goal.arg(machine, spec.options_at));
   if (spec.has_options) {
     for (Cell item : items) {
@@ -450,8 +443,13 @@ bool prepare_out(Impl& machine, const Goal& goal, const Spec& spec, Kind kind, s
   } else {
     preset(kind, chosen);
   }
-  const Cell culprit = spec.has_stream ? goal.arg(machine, 0) : stream_named(machine, index);
-  return reject_closed(machine, goal, index, culprit) || reject_output(machine, goal, machine.streams[index], culprit);
+  const Cell culprit = spec.has_stream ? goal.arg(machine, 0) : stream_named(machine, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), culprit)) {
+    return true;
+  }
+  index = resolved.id;
+  return false;
 }
 
 // 演算子は呼び手の文脈モジュールの見え方で書く（ADR 0006）。
@@ -483,7 +481,7 @@ bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term,
     // portray が行き先の流れを閉じたら、書かずに誤りにする。前は閉じた流れへ黙って書き、何も残らなかった（M-31）。
     // 例外とデバッガの a は直前で書かずに戻るので、投げずに外の setup_call_cleanup/3 の後始末へ届く（R-M06、
     // ADR 0028 の決定 A）。halt でも誤りにせず書かずに止まり、halt_now が残りを止める。
-    if (machine.streams[index].closed) {
+    if (!machine.streams.is_open(index)) {
       if (!hook.halted) raise_exists(machine, goal, stream_handle(machine, index));
       return false;
     }

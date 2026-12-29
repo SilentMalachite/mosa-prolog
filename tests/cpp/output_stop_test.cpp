@@ -229,14 +229,14 @@ void check_query_resets_closed_current() {
   auto machine = mosa::Machine::create(k_limit);
   mosa_test::check(ok(*machine, "with_output_to(atom(_), true)."), "query_reset: make a closed slot");
   mosa::Impl& impl = mosa::engine_impl(*machine);
-  const std::size_t closed = impl.streams.size() - 1;
-  mosa_test::check(impl.streams[closed].closed, "query_reset: the capture slot is closed");
+  const std::size_t closed = impl.streams.next_id() - 1;
+  mosa_test::check(!impl.streams.is_open(closed), "query_reset: the capture slot is closed");
   impl.current_out = closed;
   impl.current_in = closed;
   mosa_test::check(ok(*machine, "current_output(S), stream_property(S, alias(user_output)), "
                                 "current_input(I), stream_property(I, alias(user_input))."),
                    "query_reset: both reset");
-  impl.current_out = impl.streams.size() + 5;
+  impl.current_out = impl.streams.next_id() + 5;
   mosa_test::check(ok(*machine, k_on_user_output), "query_reset: out of range resets");
 }
 

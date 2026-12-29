@@ -31,23 +31,15 @@ namespace mosa {
 namespace streams {
 namespace {
 
-bool find_alias(const Impl& machine, std::string_view name, std::size_t& index) {
-  for (std::size_t at = 0; at < machine.streams.size(); ++at) {
-    if (machine.streams[at].alias == name) {
-      index = at;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out) {
   const Cell cell = machine.heap.deref(term);
   if (machine.heap.unbound(cell)) return raise_inst(machine, goal);
   if (cell.tag() == Tag::Atom) {
-    if (!find_alias(machine, atom_text(machine, cell), index)) {
+    const auto found = machine.streams.lookup_alias(atom_text(machine, cell));
+    if (found.state == StreamTable::AliasState::Unknown) {
       return raise_domain(machine, goal, "stream_or_alias", cell);
     }
+    out = ResolvedStream{found.id, found.state == StreamTable::AliasState::Closed};
     return false;
   }
   const bool shaped = cell.tag() == Tag::Str && machine.heap.functor_arity(cell) == 1 &&
@@ -60,14 +52,15 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
     raise_formal(machine, formal_existence(machine, "stream", cell), goal.name, goal.arity);
     return true;
   }
-  index = *number;
+  out = ResolvedStream{*number, !machine.streams.is_open(*number)};
   return false;
 }
 
 Cell named_stream(Impl& machine, const Goal& goal, std::size_t index) {
   if (goal.arity >= 1) return goal.arg(machine, 0);
-  const Stream& stream = machine.streams[index];
-  if (stream.alias) return machine.heap.atom(machine.atoms.intern(*stream.alias));
+  if (const Stream* stream = machine.streams.find(index); stream && stream->alias) {
+    return machine.heap.atom(machine.atoms.intern(*stream->alias));
+  }
   return machine.heap.structure(machine.atoms.intern("$stream"),
                                 std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
@@ -139,10 +132,9 @@ bool save_file(Stream& stream, bool& recreated) {
 // 新実体へ同期して same_file / h22_append_open の整合を保つ（P2-05）。
 void sync_recreated_append(Impl& machine, std::size_t index, const FileIdentity& old_id, const FileIdentity& new_id,
                            const std::filesystem::path& path) {
-  for (std::size_t other = 0; other < machine.streams.size(); ++other) {
+  for (auto& [other, stream] : machine.streams) {
     if (other == index) continue;
-    Stream& stream = machine.streams[other];
-    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Append) continue;
+    if (stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Append) continue;
     if (stream.disk_base > 0) continue;
     if (!stream.file_id || *stream.file_id != old_id) continue;
     if (stream.sink && !stream.sink->rebind_matching(path, new_id)) continue;
@@ -168,11 +160,10 @@ bool same_file(const Stream& left, const Stream& right) {
 // halt の保存（flush_open_files）はどれも同じ時に起きるので、書きかけは捨てずに on_disk だけを 0 にする（drop が偽）。
 // 後に保存する流れが全体を書き、続きだけを相手の文の上に足さない（レビュー R-M08）。
 void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_append) {
-  const Stream& saved = machine.streams[index];
+  const Stream& saved = machine.streams.at(index);
   if (saved.kind != Stream::Kind::File || saved.mode == Stream::Mode::Read) return;
-  for (std::size_t other = 0; other < machine.streams.size(); ++other) {
-    Stream& stream = machine.streams[other];
-    if (other == index || stream.closed || stream.kind != Stream::Kind::File) continue;
+  for (auto& [other, stream] : machine.streams) {
+    if (other == index || stream.kind != Stream::Kind::File) continue;
     // 純粋な末尾追記（std::ios::app）は既存の先頭を切り詰めないため、他の純粋追記ストリームの追記基準位置と未保存分を保つ。
     if (pure_append && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
     // 戻す物の無い流れは、ファイルを比べずに飛ばす（same_file はファイルシステムに尋ねる）。
@@ -189,7 +180,7 @@ void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_app
 }
 
 bool save_output(Impl& machine, std::size_t index, bool drop = true) {
-  Stream& stream = machine.streams[index];
+  Stream& stream = machine.streams.at(index);
   if (stream.mode == Stream::Mode::Read) return true;
   if (stream.kind == Stream::Kind::Standard) {
     if (index == 1) std::cout.flush();
@@ -225,18 +216,15 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
 }
 
 void mark_closed(Impl& machine, std::size_t index) {
-  machine.streams[index].closed = true;
-  machine.streams[index].source.reset();
-  machine.streams[index].sink.reset();
-  // スロットは再利用しないので、中身を持ち続けると開け閉めのたびにメモリが増える。閉じた後は誤りしか返さない。
-  std::string{}.swap(machine.streams[index].bytes);
+  // 閉鎖済み別名だけ別集合に残し、本体・OS ハンドル・バッファは即座に解放する（ADR 0005 改訂）。
+  machine.streams.close(index);
   // 閉じた流れが現在入出力なら、標準の別名に戻す。
   if (machine.current_in == index) machine.current_in = 0;
   if (machine.current_out == index) machine.current_out = 1;
 }
 
-bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culprit) {
-  if (!machine.streams[index].closed) return false;
+bool reject_closed(Impl& machine, const Goal& goal, const ResolvedStream& resolved, Cell culprit) {
+  if (!resolved.closed) return false;
   raise_formal(machine, formal_existence(machine, "stream", culprit), goal.name, goal.arity);
   return true;
 }
@@ -275,16 +263,16 @@ bool reject_close_options(Impl& machine, const Goal& goal, bool& force) {
 }  // namespace
 
 void run_flush(Impl& machine, const Goal& goal) {
-  std::size_t index = machine.current_out;
-  if (goal.arity == 1 && resolve_stream(machine, goal, goal.arg(machine, 0), index)) return;
-  const Cell culprit = named_stream(machine, goal, index);
-  if (reject_closed(machine, goal, index, culprit)) return;
-  Stream& stream = machine.streams[index];
+  ResolvedStream resolved{machine.current_out, !machine.streams.is_open(machine.current_out)};
+  if (goal.arity == 1 && resolve_stream(machine, goal, goal.arg(machine, 0), resolved)) return;
+  const Cell culprit = named_stream(machine, goal, resolved.id);
+  if (reject_closed(machine, goal, resolved, culprit)) return;
+  Stream& stream = machine.streams.at(resolved.id);
   if (stream.mode == Stream::Mode::Read) {
     raise_formal(machine, formal_permission(machine, "output", "stream", culprit), goal.name, goal.arity);
     return;
   }
-  if (!save_output(machine, index)) {
+  if (!save_output(machine, resolved.id)) {
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
   }
@@ -298,27 +286,26 @@ void run_close(Impl& machine, const Goal& goal) {
     return;
   }
   if (reject_close_options(machine, goal, force)) return;
-  std::size_t index = 0;
-  if (resolve_stream(machine, goal, goal.arg(machine, 0), index)) return;
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, goal.arg(machine, 0), resolved)) return;
   const Cell culprit = goal.arg(machine, 0);
-  if (reject_closed(machine, goal, index, culprit)) return;
-  if (!save_output(machine, index) && !force) {
+  if (reject_closed(machine, goal, resolved, culprit)) return;
+  if (!save_output(machine, resolved.id) && !force) {
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
   }
   // 標準ストリームは吐き出すだけで閉じない（iso-notes 8.11.6.1 の A）。閉じると、戻り先の user_output まで
   // 書けなくなり、そのセッションの出力が二度と出ない（レビュー L13）。
-  if (machine.streams[index].kind != Stream::Kind::Standard) mark_closed(machine, index);
+  if (machine.streams.at(resolved.id).kind != Stream::Kind::Standard) mark_closed(machine, resolved.id);
   machine.ip = goal.cont;
 }
 
 }  // namespace streams
 
 void flush_open_files(Impl& machine) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    Stream& stream = machine.streams[index];
-    // 閉じた流れの中身は close で書いた後の古い写しなので、外で変えられた中身を戻してしまう。
-    if (stream.closed || stream.kind != Stream::Kind::File || !stream.unsaved) continue;
+  for (auto& [index, stream] : machine.streams) {
+    // 開放中ストリームのみ保持するため、未保存のファイルだけ書き出す。
+    if (stream.kind != Stream::Kind::File || !stream.unsaved) continue;
     // 書き出せなくても終わり方は変えない。close と違い、誤りを返す相手がいない。保存できたら、同じファイルの後の流れ
     // には全体を書き直させる。前は先に保存した流れの上に、flush 済みの流れが続きだけを足した（レビュー R-M08）。
     // 同僚復元の予算超過で他の流れのフラッシュや終了処理（~Machine）を止めない（BUG-11 レビュー H2）。

@@ -53,11 +53,9 @@ LgtSuper take_assertion(Machine& machine, const LgtIo& io, Cell goal, int arity,
   Impl& impl = engine_impl(machine);
   const int stream_arity = arity == 2 ? 1 : arity - 1;
   const auto index = stream_at(impl, goal, stream_arity, input);
-  if (!index || *index >= impl.streams.size()) return bound_no();
-  Stream& stream = impl.streams[*index];
-  if (stream.closed) return bound_no();
-  if (stream.kind != Stream::Kind::File) return bound_no();
-  const std::string bytes = input ? rest_bytes(stream) : whole_bytes(stream);
+  Stream* stream = index ? impl.streams.find(*index) : nullptr;
+  if (stream == nullptr || stream->kind != Stream::Kind::File) return bound_no();
+  const std::string bytes = input ? rest_bytes(*stream) : whole_bytes(*stream);
   const int expected_arg = arity == 2 ? 0 : 1;
   const int slot_arg = arity - 1;
   if (arity == 4) {
@@ -66,7 +64,7 @@ LgtSuper take_assertion(Machine& machine, const LgtIo& io, Cell goal, int arity,
   }
   const Cell expected = machine.heap().arg(goal, static_cast<std::uint16_t>(expected_arg));
   const Cell slot = machine.heap().arg(goal, static_cast<std::uint16_t>(slot_arg));
-  const auto path = stream.path.empty() ? locate_file(io, file) : path_from_utf8(stream.path);
+  const auto path = stream->path.empty() ? locate_file(io, file) : path_from_utf8(stream->path);
   if (!path.empty()) drop_file(impl, path);
   return assert_bytes(machine, expected, slot, bytes, as_text);
 }
@@ -75,15 +73,14 @@ LgtSuper check_obs(Machine& machine, const LgtIo& io, Cell goal, int arity, std:
                    bool as_text) {
   Impl& impl = engine_impl(machine);
   const auto index = stream_at(impl, goal, arity, input);
-  if (!index || *index >= impl.streams.size()) return bound_no();
-  Stream& stream = impl.streams[*index];
-  if (stream.closed || stream.kind != Stream::Kind::File) return bound_no();
-  const std::string bytes = input ? rest_bytes(stream) : whole_bytes(stream);
+  Stream* stream = index ? impl.streams.find(*index) : nullptr;
+  if (stream == nullptr || stream->kind != Stream::Kind::File) return bound_no();
+  const std::string bytes = input ? rest_bytes(*stream) : whole_bytes(*stream);
   std::string expect;
   const Cell expected = machine.heap().arg(goal, static_cast<std::uint16_t>(arity - 1));
   const bool read = as_text ? text_contents(machine.heap(), expected, expect)
                             : byte_contents(machine.heap(), expected, expect);
-  const auto path = stream.path.empty() ? locate_file(io, file) : path_from_utf8(stream.path);
+  const auto path = stream->path.empty() ? locate_file(io, file) : path_from_utf8(stream->path);
   if (!path.empty()) drop_file(impl, path);
   if (!read || expect != bytes) return bound_no();
   return bound_ok();
@@ -95,8 +92,7 @@ LgtSuper suppress_obs(Machine& machine) {
   Stream made;
   made.kind = Stream::Kind::Memory;
   made.mode = Stream::Mode::Write;
-  impl.streams.push_back(std::move(made));
-  impl.current_out = impl.streams.size() - 1;
+  impl.current_out = impl.streams.insert(std::move(made));
   return bound_ok();
 }
 
@@ -117,15 +113,14 @@ Cell char_list(Heap& heap, std::string_view bytes) {
 LgtSuper contents_obs(Machine& machine, const LgtIo& io, Cell goal, int arity) {
   Impl& impl = engine_impl(machine);
   const auto index = stream_at(impl, goal, arity == 1 ? 1 : 2, false);
-  if (!index || *index >= impl.streams.size()) return bound_no();
-  const Stream& stream = impl.streams[*index];
-  if (stream.closed || stream.kind != Stream::Kind::File) return bound_no();
+  const Stream* stream = index ? impl.streams.find(*index) : nullptr;
+  if (stream == nullptr || stream->kind != Stream::Kind::File) return bound_no();
   if (arity == 3) {
     IoOpt opt;
     if (!read_options(machine.heap(), machine.heap().arg(goal, 2), opt)) return bound_no();
   }
-  const std::string bytes = whole_bytes(stream);
-  const auto path = stream.path.empty() ? locate_file(io, "test_output.text") : path_from_utf8(stream.path);
+  const std::string bytes = whole_bytes(*stream);
+  const auto path = stream->path.empty() ? locate_file(io, "test_output.text") : path_from_utf8(stream->path);
   if (!path.empty()) drop_file(impl, path);
   Heap& heap = machine.heap();
   // text_output_contents(_) も同じく単一化する。名前の無い変数の束縛は、本体の ^^ では返さない。

@@ -251,7 +251,7 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
     hook->scratch = push_memory(machine);
     hook->have_scratch = true;
   }
-  const StreamSpot spot = spot_of(machine.streams[hook->scratch]);
+  const StreamSpot spot = spot_of(machine.streams.at(hook->scratch));
   // write/1 は現在出力へ書く。親の字面へ挟むため、成功と halt の分だけメモリから戻す。scratch は hook が閉じる。
   // portray/1 は user の述語を探して呼ぶ（portray_ready）。入れ子の GC は書きかけの項を動かすので、writer が
   // 積んだ仕事と表を見せる（ADR 0011）。
@@ -265,15 +265,15 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
                            make_env(machine.heap, {term}), hook->scratch);
   // 下書きを閉じたら、print を止める。続けると次の portray の write/1 が閉じた流れを名指し、閉じた後の書き出しが
   // print の字面より先に出た（レビュー M-31）。閉じた流れの中身は読まない。例外と halt は今までどおり止める。
-  if (machine.streams[hook->scratch].closed) {
+  Stream* stream_ptr = machine.streams.find(hook->scratch);
+  if (stream_ptr == nullptr) {
     hook->stop = true;
     hook->halted = ran == Ran::Halted;
     hook->scratch_closed = ran == Ran::Ok || ran == Ran::Fail;
     if (hook->scratch_closed) machine.failed = false;
     return hook->halted ? WriteCut::Last : WriteCut::Stop;
   }
-  // portray の push_back が vector を伸ばすと、呼ぶ前の参照は無効になる。
-  Stream& stream = machine.streams[hook->scratch];
+  Stream& stream = *stream_ptr;
   // halt は write/1 の後の halt と同じく、それまでに書いた分を行き先に残す（レビュー L14）。例外とデバッガの a は
   // 書きかけを残さない（BUG-07）。
   if (ran == Ran::Ok || ran == Ran::Halted) out = stream.bytes.substr(spot.bytes);
@@ -326,8 +326,7 @@ std::size_t push_memory(Impl& machine) {
   made.data = Stream::Data::Text;
   made.mode = Stream::Mode::Write;
   made.reposition = true;
-  machine.streams.push_back(std::move(made));
-  return machine.streams.size() - 1;
+  return machine.streams.insert(std::move(made));
 }
 
 }  // namespace write_internal

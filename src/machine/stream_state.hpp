@@ -5,15 +5,20 @@
 #include "mosa/file_identity.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace mosa {
 
-// 入出力は値のベクタ。抽象クラスにはしない（ADR 0005）。添字が '$stream'(N) の N。
+// 入出力は開放中のみ保持する値表（ADR 0005 改訂）。キーが '$stream'(N) の N。
 struct Stream {
   enum class Kind { File, Standard, Memory };
   enum class Data { Text, Binary };
@@ -30,7 +35,6 @@ struct Stream {
   std::size_t char_no = 0;
   std::size_t line = 1;
   std::size_t line_pos = 1;
-  bool closed = false;
   // 終端の印を一度返したあと。開いた直後の空は cursor が末尾で、こちらは false。
   bool past_end = false;
   bool reposition = true;
@@ -66,6 +70,128 @@ struct Stream {
   // 引き当て（各ファイルの find_alias）は optional の == で比べるので、別名の無い流れには当たらない。
   std::optional<std::string> alias;
   std::string path;
+};
+
+// resolve_stream の解決結果。オプション検査より後に closed を判定するため id と状態を分けて持つ。
+struct ResolvedStream {
+  std::size_t id = 0;
+  bool closed = false;
+};
+
+// 単調増加 ID と開放中ストリームのみを保持する表（ADR 0005 改訂）。
+// 閉鎖済み別名は再オープン成功まで別集合で維持し、非標準ストリームは閉鎖時に即座に解放する。
+class StreamTable {
+ public:
+  using Map = std::map<std::size_t, Stream>;
+  using iterator = Map::iterator;
+  using const_iterator = Map::const_iterator;
+
+  enum class AliasState { Open, Closed, Unknown };
+  struct AliasLookup {
+    AliasState state = AliasState::Unknown;
+    std::size_t id = 0;
+  };
+
+  // 切詰前に std::map ノードを確保して保持し、commit 時のメモリ確保をゼロにする。
+  class ReservedSlot {
+   public:
+    ReservedSlot() = default;
+    ReservedSlot(ReservedSlot&&) noexcept = default;
+    ReservedSlot& operator=(ReservedSlot&&) noexcept = default;
+    ReservedSlot(const ReservedSlot&) = delete;
+    ReservedSlot& operator=(const ReservedSlot&) = delete;
+    explicit operator bool() const noexcept { return !node_.empty(); }
+    [[nodiscard]] std::size_t id() const noexcept { return node_.key(); }
+
+   private:
+    friend class StreamTable;
+    explicit ReservedSlot(Map::node_type&& node) noexcept : node_(std::move(node)) {}
+    Map::node_type node_;
+  };
+
+  [[nodiscard]] std::size_t next_id() const noexcept { return next_id_; }
+  [[nodiscard]] std::size_t open_count() const noexcept { return open_.size(); }
+  [[nodiscard]] bool is_open(std::size_t id) const noexcept { return open_.find(id) != open_.end(); }
+
+  [[nodiscard]] Stream* find(std::size_t id) noexcept {
+    const auto it = open_.find(id);
+    return it == open_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const Stream* find(std::size_t id) const noexcept {
+    const auto it = open_.find(id);
+    return it == open_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] Stream& at(std::size_t id) { return open_.at(id); }
+  [[nodiscard]] const Stream& at(std::size_t id) const { return open_.at(id); }
+
+  [[nodiscard]] std::optional<std::size_t> find_open_alias(std::string_view alias) const noexcept {
+    for (const auto& [id, stream] : open_) {
+      if (stream.alias == alias) return id;
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] AliasLookup lookup_alias(std::string_view alias) const noexcept {
+    if (const auto id = find_open_alias(alias)) return {AliasState::Open, *id};
+    if (closed_aliases_.find(alias) != closed_aliases_.end()) return {AliasState::Closed, 0};
+    return {AliasState::Unknown, 0};
+  }
+
+  // 一時マップにノードを作って切り出すため、例外時も本体と next_id_ は汚れない。
+  [[nodiscard]] ReservedSlot reserve() {
+    Map staging;
+    const auto [it, ok] = staging.try_emplace(next_id_);
+    assert(ok);
+    (void)ok;
+    return ReservedSlot{staging.extract(it)};
+  }
+
+  // reserve() 済みのノードを挿入する。closed_aliases_ の削除も find/erase で確保を起こさない。
+  std::size_t commit(ReservedSlot&& slot, Stream stream) noexcept {
+    assert(slot && slot.id() == next_id_);
+    if (stream.alias) {
+      if (const auto found = closed_aliases_.find(*stream.alias); found != closed_aliases_.end()) {
+        closed_aliases_.erase(found);
+      }
+    }
+    const std::size_t id = next_id_++;
+    slot.node_.mapped() = std::move(stream);
+    open_.insert(std::move(slot.node_));
+    return id;
+  }
+
+  std::size_t insert(Stream stream) {
+    ReservedSlot slot = reserve();
+    return commit(std::move(slot), std::move(stream));
+  }
+
+  // 実体を保持しない閉鎖済みハンドル番号だけを採番する（lgt_io.cpp の closed_obs 用）。
+  std::size_t reserve_closed_id() noexcept { return next_id_++; }
+
+  void close(std::size_t id) {
+    const auto it = open_.find(id);
+    if (it == open_.end() || it->second.kind == Stream::Kind::Standard) return;
+    if (it->second.alias) closed_aliases_.emplace(std::move(*it->second.alias));
+    open_.erase(it);
+  }
+
+  // 別名を持たない内部一時ストリーム（with_output_to / portray）を noexcept で破棄する。
+  void erase_unaliased(std::size_t id) noexcept {
+    const auto it = open_.find(id);
+    if (it == open_.end() || it->second.kind == Stream::Kind::Standard) return;
+    assert(!it->second.alias.has_value());
+    open_.erase(it);
+  }
+
+  iterator begin() noexcept { return open_.begin(); }
+  iterator end() noexcept { return open_.end(); }
+  const_iterator begin() const noexcept { return open_.begin(); }
+  const_iterator end() const noexcept { return open_.end(); }
+
+ private:
+  std::size_t next_id_ = 0;
+  Map open_;
+  std::set<std::string, std::less<>> closed_aliases_;
 };
 
 // 標準の流れ（user_input、user_output、user_error）は位置を持たない（reposition(false)、position の性質も無い）ので、

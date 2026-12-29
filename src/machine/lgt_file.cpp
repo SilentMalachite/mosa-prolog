@@ -296,7 +296,7 @@ CurrentStreams save_current(Machine& machine) {
 
 void restore_current(Machine& machine, const CurrentStreams& saved) {
   Impl& impl = engine_impl(machine);
-  const auto usable = [&impl](std::size_t index) { return index < impl.streams.size() && !impl.streams[index].closed; };
+  const auto usable = [&impl](std::size_t index) { return impl.streams.is_open(index); };
   impl.current_in = usable(saved.input) ? saved.input : 0;
   impl.current_out = usable(saved.output) ? saved.output : 1;
 }

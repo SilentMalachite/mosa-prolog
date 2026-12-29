@@ -159,7 +159,7 @@ void check_bad_alloc_keeps_file() {
     auto machine = mosa::Machine::create();
     const auto opened = machine->query("open('" + path + "', read, _, [alias(p105_r)]).");
     mosa_test::check(opened.kind == mosa::StopKind::Success, "p105: open text reader");
-    const std::size_t before_streams = mosa::engine_impl(*machine).streams.size();
+    const std::size_t before_streams = mosa::engine_impl(*machine).streams.next_id();
     bool threw = false;
     try {
       AllocFailGuard guard(fail_at);
@@ -169,14 +169,14 @@ void check_bad_alloc_keeps_file() {
       saw_bad_alloc = true;
     }
     const auto& streams = mosa::engine_impl(*machine).streams;
-    if (threw && streams.size() == before_streams) {
+    if (threw && streams.next_id() == before_streams) {
       mosa_test::check(holds(path, data),
                        "p105: bad_alloc before commit at step " + std::to_string(fail_at) + " wiped file to size=" +
                            std::to_string(slurp(path).value_or("").size()));
-      mosa_test::check(streams[3].bytes == "abc", "p105: uncommitted open keeps reader bytes");
+      mosa_test::check(streams.at(3).bytes == "abc", "p105: uncommitted open keeps reader bytes");
     } else if (threw) {
       // open 自体が原子的に完了した後（GC 安全点等）の bad_alloc であれば、読み手が全 30,003B を保持していること。
-      mosa_test::check(streams.size() == before_streams + 1 && streams[3].bytes == data && !streams[3].source,
+      mosa_test::check(streams.next_id() == before_streams + 1 && streams.at(3).bytes == data && !streams.at(3).source,
                        "p105: committed open after step " + std::to_string(fail_at) + " must preserve all reader bytes");
     } else {
       const auto closed = machine->query("close(p105_w), get_char(p105_r, A), get_char(p105_r, B), "
@@ -203,7 +203,7 @@ void check_stage_io_error_aborts_truncate() {
   auto machine = mosa::Machine::create();
   const auto opened = machine->query("open('" + path + "', read, _, [alias(p106_r)]).");
   mosa_test::check(opened.kind == mosa::StopKind::Success, "p106: open text reader");
-  auto& reader = mosa::engine_impl(*machine).streams[3];
+  auto& reader = mosa::engine_impl(*machine).streams.at(3);
   const auto id = reader.source->identity();
   mosa_test::check(id.has_value(), "p106: reader has file identity");
   reader.source = std::make_unique<FailingReadFileHandle>(id);
@@ -266,7 +266,7 @@ void check_append_then_write_swap() {
   if (!ec) {
     const auto save_ap = machine->query("open('" + path_a + "', append, Ap), write(Ap, p), close(Ap).");
     mosa_test::check(save_ap.kind == mosa::StopKind::Success, "p108 dir2: append B and close");
-    mosa_test::check(mosa::engine_impl(*machine).streams[3].unsaved,
+    mosa_test::check(mosa::engine_impl(*machine).streams.at(3).unsaved,
                      "p108 dir2: write stream A must stay unsaved after append B closes");
     const auto save_w = machine->query("close(p108_w2).");
     mosa_test::check(save_w.kind == mosa::StopKind::Success, "p108 dir2: close write A succeeds");
@@ -315,22 +315,16 @@ void check_identity_probe_error_aborts_open() {
   fresh(path);
 }
 
-// BUG-13（P2-03）。open/close を繰り返しても streams / trail.slots ベクタが毎回再確保されず幾何級数的に拡張する。
+// BUG-13（P2-03）および H-4。open/close を繰り返しても開放中ストリーム数が 3 のまま保たれ、番号は再利用しない。
 void check_open_close_linear_capacity_growth() {
   auto machine = mosa::Machine::create();
   auto& impl = mosa::engine_impl(*machine);
-  std::size_t last_cap = impl.streams.capacity();
-  std::size_t reallocs = 0;
   for (int i = 0; i < 2000; ++i) {
     const auto stop = machine->query("open_string(hello, S), close(S).");
     mosa_test::check(stop.kind == mosa::StopKind::Success, "p203: open_string/close");
-    if (impl.streams.capacity() != last_cap) {
-      ++reallocs;
-      last_cap = impl.streams.capacity();
-    }
+    mosa_test::check(impl.streams.open_count() == 3, "p203: closed streams are released immediately");
   }
-  mosa_test::check(reallocs <= 20,
-                   "p203: streams capacity should grow geometrically, got reallocs=" + std::to_string(reallocs));
+  mosa_test::check(impl.streams.next_id() == 2003, "p203: stream IDs remain monotonic");
 }
 
 // BUG-13（P1-10 パターン A）。write の上書きで overwrite 化した append ストリームが、ファイル入れ替え後に
@@ -449,8 +443,8 @@ void check_read_io_error_raises_system_error() {
                                      "open('" + path + "', read, _, [bom(false), alias(p204_t)]).");
   mosa_test::check(opened.kind == mosa::StopKind::Success, "p204: open binary and text readers");
   auto& impl = mosa::engine_impl(*machine);
-  impl.streams[3].source = std::make_unique<FailingReadFileHandle>(impl.streams[3].source->identity());
-  impl.streams[4].source = std::make_unique<FailingReadFileHandle>(impl.streams[4].source->identity());
+  impl.streams.at(3).source = std::make_unique<FailingReadFileHandle>(impl.streams.at(3).source->identity());
+  impl.streams.at(4).source = std::make_unique<FailingReadFileHandle>(impl.streams.at(4).source->identity());
   for (const std::string& goal : {std::string{"get_byte(p204_b, _)"}, std::string{"get_char(p204_t, _)"},
                                   std::string{"read_term(p204_t, _, [])"}, std::string{"at_end_of_stream(p204_t)"},
                                   std::string{"stream_property(p204_t, end_of_stream(_))"},
@@ -504,7 +498,7 @@ void check_failed_new_open_leaves_no_file() {
   for (int fail_at = 1; fail_at <= 48; ++fail_at) {
     fresh(path_w);
     auto m = mosa::Machine::create();
-    const std::size_t before = mosa::engine_impl(*m).streams.size();
+    const std::size_t before = mosa::engine_impl(*m).streams.next_id();
     bool threw = false;
     try {
       AllocFailGuard guard(fail_at);
@@ -512,7 +506,7 @@ void check_failed_new_open_leaves_no_file() {
     } catch (const std::bad_alloc&) {
       threw = true;
     }
-    if (threw && mosa::engine_impl(*m).streams.size() == before) {
+    if (threw && mosa::engine_impl(*m).streams.next_id() == before) {
       mosa_test::check(!std::filesystem::exists(mosa::path_from_utf8(path_w), ec),
                        "p206: bad_alloc at step " + std::to_string(fail_at) + " left empty file");
     }
@@ -604,7 +598,7 @@ void check_recreate_rebind_failure_keeps_file_id_consistent() {
   const auto saved = machine->query("write(p207_s1, s1), close(p207_s1).");
   mosa::set_identity_probe_hook(prev);
   mosa_test::check(saved.kind == mosa::StopKind::Success, "p207: S1 recreate succeeds");
-  const auto& s2 = mosa::engine_impl(*machine).streams[4];
+  const auto& s2 = mosa::engine_impl(*machine).streams.at(4);
   mosa_test::check(s2.sink.has_value() && s2.file_id == s2.sink->identity(),
                    "p207: S2 file_id must stay equal to S2 sink identity on rebind failure");
   (void)machine->query("close(p207_s2, [force(true)]).");

@@ -73,15 +73,20 @@ bool prepare_with(Impl& machine, const Goal& goal, Sink& sink, Compiled& compile
   const int captured = prepare_capture(machine, goal, sink_cell, sink);
   if (captured == 1) return true;
   if (captured == 2) return false;
-  if (resolve_stream(machine, goal, sink_cell, sink.index)) return true;
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, sink_cell, resolved)) return true;
   const Cell culprit = goal.arg(machine, 0);
-  return reject_closed(machine, goal, sink.index, culprit) ||
-         reject_output(machine, goal, machine.streams[sink.index], culprit);
+  if (reject_closed(machine, goal, resolved, culprit) ||
+      reject_output(machine, goal, machine.streams.at(resolved.id), culprit)) {
+    return true;
+  }
+  sink.index = resolved.id;
+  return false;
 }
 
 Cell captured_value(Impl& machine, const Entry& entry) {
   assert(entry.aux != nullptr);
-  const std::string& bytes = machine.streams[entry.cursor].bytes;
+  const std::string& bytes = machine.streams.at(entry.cursor).bytes;
   if (entry.aux->sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
   const CodeText codes = decode_codes(bytes);
   std::vector<Cell> items;
@@ -140,10 +145,8 @@ void restore_capture(Impl& machine, const Entry& entry) noexcept {
   assert(entry.aux != nullptr);
   restore_output(machine, entry.next);
   if (entry.aux->sink_kind == SinkKind::Stream) return;
-  // ハンドルを持ち出せるのでスロットは再利用しない。中身だけを手放す。
-  Stream& stream = machine.streams[entry.cursor];
-  stream.closed = true;
-  std::string{}.swap(stream.bytes);
+  // 番号は再利用せず、内部一時ストリームの本体だけを即座に解放する（ADR 0005 改訂）。
+  machine.streams.erase_unaliased(entry.cursor);
 }
 
 void unwind_captures(Impl& machine) noexcept {

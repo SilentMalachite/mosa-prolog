@@ -691,7 +691,7 @@ void check_failed_write_open_no_capacity_leak() {
     threw = true;
   }
   mosa_test::check(threw, "p202: write open hits heap_limit");
-  const auto& stream = mosa::engine_impl(*machine).streams[3];
+  const auto& stream = mosa::engine_impl(*machine).streams.at(3);
   mosa_test::check(stream.bytes == "abc", "p202: bom prefix preserved");
   mosa_test::check(stream.bytes.capacity() <= 4096,
                    "p202: reader buffer capacity must not leak, got " + std::to_string(stream.bytes.capacity()));

@@ -238,25 +238,16 @@ void bind_stream_slot(Impl& machine, Cell slot, Cell term) noexcept {
   machine.heap.bind(var, term);
 }
 
-void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, const OpenChoice& choice,
+void commit_open(Impl& machine, const Goal& goal, Cell slot, Cell term, StreamTable::ReservedSlot table_slot,
                  Stream stream) noexcept {
-  // 閉じた流れが同じ別名を持ったままだと、新しい流れに届かない。消すのは開けると決まってから。
-  // 失敗した open が消すと、その別名の誤りが existence_error から domain_error に変わる。
-  if (choice.has_alias) {
-    for (Stream& old : machine.streams) {
-      if (old.closed && old.alias == choice.alias) old.alias.reset();
-    }
-  }
-  machine.streams.push_back(std::move(stream));
+  // 閉鎖済み別名の解除は reserve() 済みのノードを挿入する commit() 内で行う（失敗した open は消さない）。
+  machine.streams.commit(std::move(table_slot), std::move(stream));
   bind_stream_slot(machine, slot, term);
   machine.ip = goal.cont;
 }
 
 bool alias_open(const Impl& machine, std::string_view alias) {
-  for (const Stream& stream : machine.streams) {
-    if (!stream.closed && stream.alias == alias) return true;
-  }
-  return false;
+  return machine.streams.find_open_alias(alias).has_value();
 }
 
 bool take_alias(Impl& machine, const Goal& goal, const OpenChoice& choice) {
@@ -291,9 +282,7 @@ bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesyst
 }
 
 bool same_open_reader(const Stream& stream, const FileIdentity& target) {
-  if (stream.closed || stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Read || !stream.source) {
-    return false;
-  }
+  if (stream.kind != Stream::Kind::File || stream.mode != Stream::Mode::Read || !stream.source) return false;
   const auto& id = stream.source->identity();
   return id.has_value() && *id == target;
 }
@@ -340,8 +329,7 @@ bool stage_reader(Impl& machine, const Stream& stream, const FileIdentity& targe
 
 bool stage_open_readers(Impl& machine, const FileIdentity& target, std::vector<StagedReader>& staged,
                         std::size_t& staged_bytes) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    const Stream& stream = machine.streams[index];
+  for (const auto& [index, stream] : machine.streams) {
     if (!same_open_reader(stream, target)) continue;
     StagedReader item;
     item.index = index;
@@ -353,18 +341,20 @@ bool stage_open_readers(Impl& machine, const FileIdentity& target, std::vector<S
 
 void commit_staged_readers(Impl& machine, std::vector<StagedReader>& staged) noexcept {
   for (StagedReader& item : staged) {
-    Stream& stream = machine.streams[item.index];
-    stream.bytes.swap(item.full);
-    stream.pulled = item.new_pulled;
-    stream.source.reset();
+    if (Stream* stream = machine.streams.find(item.index)) {
+      stream->bytes.swap(item.full);
+      stream->pulled = item.new_pulled;
+      stream->source.reset();
+    }
   }
 }
 
 // 0B 切り詰め直後に、同じ実体を開いている write（on_disk > 0 または disk_base > 0）と append の既保存基準位置を 0 へ精算する（P1-14）。
 // unsaved は触らないため、未保存の書き込みや m5_idle 等の既存契約を崩さない。
 void mark_truncated_writers(Impl& machine, const FileIdentity& target) noexcept {
-  for (Stream& stream : machine.streams) {
-    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
+  for (auto& [id, stream] : machine.streams) {
+    (void)id;
+    if (stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
     if (!stream.file_id || *stream.file_id != target) continue;
     if (stream.mode == Stream::Mode::Write && stream.on_disk == 0 && stream.disk_base == 0) continue;
     stream.disk_base = 0;
@@ -410,8 +400,7 @@ void apply_write_bom(Impl& machine, const OpenChoice& choice, const FileIdentity
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
                        const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
   static_assert(std::is_nothrow_move_constructible_v<Stream>);
-  ensure_one_more(machine.streams);
-  ensure_one_more(machine.trail.slots);
+  static_assert(std::is_nothrow_move_assignable_v<Stream>);
   WriteTargetHandle::Opened opened = WriteTargetHandle::open(path);
   if (opened.status == OpenWriteStatus::Error) {
     machine.heap.truncate(heap_mark);
@@ -430,7 +419,7 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   const FileIdentity* target_id = target.identity() ? &(*target.identity()) : nullptr;
   if (target_id != nullptr &&
       (!stage_open_readers(machine, *target_id, staged_readers, staged_bytes) ||
-       !stage_reclaimed_writers(machine, machine.streams.size(), *target_id, false, staged_writers, staged_bytes))) {
+       !stage_reclaimed_writers(machine, machine.streams.next_id(), *target_id, false, staged_writers, staged_bytes))) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return true;
@@ -542,26 +531,26 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
       raise_formal(machine, formal_system(machine), goal.name, goal.arity);
       return;
     }
-    const Cell term = make_stream_term(machine, machine.streams.size());
-    ensure_one_more(machine.streams);
+    const Cell term = make_stream_term(machine, machine.streams.next_id());
+    StreamTable::ReservedSlot table_slot = machine.streams.reserve();
     ensure_one_more(machine.trail.slots);
-    commit_open(machine, goal, slot, term, choice, std::move(made));
+    commit_open(machine, goal, slot, term, std::move(table_slot), std::move(made));
     return;
   }
   if (take_alias(machine, goal, choice)) return;
-  // 既存ファイルを切り詰める（または新規作成する）前に '$stream'(N) の 2 語を先行確保する。
+  // 既存ファイルを切り詰める（または新規作成する）前に '$stream'(N) の 2 語とマップノードを先行確保する。
   // 上限到達時は切り詰めより前に ResourceLimit で止まり、既存ファイルを 0 バイトに破壊しない。
   const std::size_t heap_mark = machine.heap.size();
-  const Cell term = make_stream_term(machine, machine.streams.size());
+  const Cell term = make_stream_term(machine, machine.streams.next_id());
+  StreamTable::ReservedSlot table_slot = machine.streams.reserve();
+  ensure_one_more(machine.trail.slots);
   if (choice.mode == Stream::Mode::Write) {
     if (open_write_target(machine, goal, source, path, choice, made, heap_mark)) return;
   } else {
-    ensure_one_more(machine.streams);
-    ensure_one_more(machine.trail.slots);
     if (fill_append(machine, goal, source, path, made, heap_mark)) return;
     (void)prepare_bom(machine, choice, made);
   }
-  commit_open(machine, goal, slot, term, choice, std::move(made));
+  commit_open(machine, goal, slot, term, std::move(table_slot), std::move(made));
 }
 
 void run_open(Impl& machine, const Goal& goal) {
@@ -633,10 +622,10 @@ void run_open_string(Impl& machine, const Goal& goal) {
   made.mode = Stream::Mode::Read;
   made.reposition = true;
   made.bytes = std::move(bytes);
-  const Cell term = make_stream_term(machine, machine.streams.size());
-  ensure_one_more(machine.streams);
+  const Cell term = make_stream_term(machine, machine.streams.next_id());
+  StreamTable::ReservedSlot table_slot = machine.streams.reserve();
   ensure_one_more(machine.trail.slots);
-  commit_open(machine, goal, goal.arg(machine, 1), term, OpenChoice{}, std::move(made));
+  commit_open(machine, goal, goal.arg(machine, 1), term, std::move(table_slot), std::move(made));
 }
 
 }  // namespace
@@ -671,15 +660,15 @@ std::optional<std::size_t> stream_number(const Impl& machine, Cell number) {
   // Big は int64 の外にあり、流れの数（int64 に収まる）より大きいか負なので、どちらの側でも無い流れである。
   if (number.tag() == Tag::Big) return std::nullopt;
   const auto value = machine.heap.integer_value(number);
-  if (value < 0 || static_cast<std::uint64_t>(value) >= machine.streams.size()) return std::nullopt;
+  if (value < 0 || static_cast<std::uint64_t>(value) >= machine.streams.next_id()) return std::nullopt;
   return static_cast<std::size_t>(value);
 }
 
 void init_streams(Impl& machine) {
-  machine.streams.push_back(standard_stream(Stream::Mode::Read, "user_input"));
+  (void)machine.streams.insert(standard_stream(Stream::Mode::Read, "user_input"));
   // 標準の出力は他のプロセスと共有して末尾へ足していくので append（iso-notes 8.11 の決定 B）。
-  machine.streams.push_back(standard_stream(Stream::Mode::Append, "user_output"));
-  machine.streams.push_back(standard_stream(Stream::Mode::Append, "user_error"));
+  (void)machine.streams.insert(standard_stream(Stream::Mode::Append, "user_output"));
+  (void)machine.streams.insert(standard_stream(Stream::Mode::Append, "user_error"));
   machine.current_in = 0;
   machine.current_out = 1;
 }

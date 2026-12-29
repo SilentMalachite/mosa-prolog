@@ -52,20 +52,12 @@ std::string_view atom_text(const Impl& machine, Cell cell) {
   return machine.atoms.name(static_cast<std::uint32_t>(cell.raw() >> 3));
 }
 
-bool find_alias(const Impl& machine, std::string_view name, std::size_t& index) {
-  for (std::size_t at = 0; at < machine.streams.size(); ++at) {
-    if (machine.streams[at].alias == name) {
-      index = at;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index) {
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out) {
   const Cell cell = machine.heap.deref(term);
   if (cell.tag() == Tag::Atom) {
-    if (!find_alias(machine, atom_text(machine, cell), index)) return raise_domain(machine, goal, "stream_or_alias", cell);
+    const auto found = machine.streams.lookup_alias(atom_text(machine, cell));
+    if (found.state == StreamTable::AliasState::Unknown) return raise_domain(machine, goal, "stream_or_alias", cell);
+    out = ResolvedStream{found.id, found.state == StreamTable::AliasState::Closed};
     return false;
   }
   const bool shaped = cell.tag() == Tag::Str && machine.heap.functor_arity(cell) == 1 &&
@@ -78,7 +70,7 @@ bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& ind
     raise_formal(machine, formal_existence(machine, "stream", cell), goal.name, goal.arity);
     return true;
   }
-  index = *number;
+  out = ResolvedStream{*number, !machine.streams.is_open(*number)};
   return false;
 }
 
@@ -243,20 +235,18 @@ std::size_t pack_hit(std::size_t stream, int prop) {
 enum class HitResult { Matched, Mismatch, IoError };
 
 HitResult bind_hit(Impl& machine, const Goal& goal, std::size_t packed) {
-  const auto stream = packed / static_cast<std::size_t>(Count);
+  const auto id = packed / static_cast<std::size_t>(Count);
   const auto prop = static_cast<int>(packed % static_cast<std::size_t>(Count));
-  // 集めた後で閉じた流れは、やり直しでどの性質も返さない（8.11.8、レビュー M-29）。前は閉じた流れを読み、
-  // end_of_stream(at) などを返し続けた。流れの番号は使い回さないので、閉じた印だけを見ればよい。
-  if (machine.streams[stream].closed) return HitResult::Mismatch;
-  // 別名の無い流れの alias は nullopt なので、確かめずに prop_cell が読んではいけない（H-21）。
-  if (!has_prop(machine.streams[stream], prop)) return HitResult::Mismatch;
+  // 集めた後で閉じた流れは表から消えるので、やり直しでどの性質も返さない（8.11.8、レビュー M-29）。
+  Stream* stream = machine.streams.find(id);
+  if (stream == nullptr || !has_prop(*stream, prop)) return HitResult::Mismatch;
   const Cell spec = machine.heap.deref(goal.arg(machine, 0));
   // 別名は照合済み。変数のときだけ '$stream'(N) を束縛する。
-  if (machine.heap.unbound(spec) && !do_unify(machine, goal.arg(machine, 0), stream_term(machine, stream))) {
+  if (machine.heap.unbound(spec) && !do_unify(machine, goal.arg(machine, 0), stream_term(machine, id))) {
     return HitResult::Mismatch;
   }
   bool io_error = false;
-  const Cell value = prop_cell(machine, machine.streams[stream], prop, io_error);
+  const Cell value = prop_cell(machine, *stream, prop, io_error);
   if (io_error) return HitResult::IoError;
   return do_unify(machine, goal.arg(machine, 1), value) ? HitResult::Matched : HitResult::Mismatch;
 }
@@ -297,12 +287,20 @@ bool prove_props(Impl& machine, const Goal& goal, std::span<const std::size_t> h
 
 std::vector<std::size_t> collect_hits(const Impl& machine, bool one, std::size_t only, int kind) {
   std::vector<std::size_t> hits;
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
-    if (machine.streams[index].closed) continue;
-    if (one && index != only) continue;
+  if (one) {
+    const Stream* stream = machine.streams.find(only);
+    if (stream == nullptr) return hits;
     for (int prop = 0; prop < Count; ++prop) {
       if (kind >= 0 && prop != kind) continue;
-      if (!has_prop(machine.streams[index], prop)) continue;
+      if (!has_prop(*stream, prop)) continue;
+      hits.push_back(pack_hit(only, prop));
+    }
+    return hits;
+  }
+  for (const auto& [index, stream] : machine.streams) {
+    for (int prop = 0; prop < Count; ++prop) {
+      if (kind >= 0 && prop != kind) continue;
+      if (!has_prop(stream, prop)) continue;
       hits.push_back(pack_hit(index, prop));
     }
   }
@@ -316,14 +314,14 @@ void match_current(Impl& machine, const Goal& goal, std::size_t current) {
     else machine.ip = goal.cont;
     return;
   }
-  std::size_t index = 0;
-  if (resolve_stream(machine, goal, spec, index)) return;
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, spec, resolved)) return;
   // 8.11.1.3 が挙げる誤りは domain_error(stream, S) だけ。閉じた流れもこれにする（iso-notes 8.11.1 の決定 B）。
-  if (index != current && machine.streams[index].closed) {
+  if (resolved.closed) {
     raise_formal(machine, formal_domain(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
-  if (index != current) {
+  if (resolved.id != current) {
     machine.failed = true;
     return;
   }
@@ -456,17 +454,17 @@ void run_set_input(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_instantiation(machine), goal.name, goal.arity);
     return;
   }
-  std::size_t index = 0;
-  if (resolve_stream(machine, goal, spec, index)) return;
-  if (machine.streams[index].closed) {
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, spec, resolved)) return;
+  if (resolved.closed) {
     raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
-  if (machine.streams[index].mode != Stream::Mode::Read) {
+  if (machine.streams.at(resolved.id).mode != Stream::Mode::Read) {
     raise_formal(machine, formal_permission(machine, "input", "stream", spec), goal.name, goal.arity);
     return;
   }
-  machine.current_in = index;
+  machine.current_in = resolved.id;
   machine.ip = goal.cont;
 }
 
@@ -476,17 +474,17 @@ void run_set_output(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_instantiation(machine), goal.name, goal.arity);
     return;
   }
-  std::size_t index = 0;
-  if (resolve_stream(machine, goal, spec, index)) return;
-  if (machine.streams[index].closed) {
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, spec, resolved)) return;
+  if (resolved.closed) {
     raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
-  if (machine.streams[index].mode == Stream::Mode::Read) {
+  if (machine.streams.at(resolved.id).mode == Stream::Mode::Read) {
     raise_formal(machine, formal_permission(machine, "output", "stream", spec), goal.name, goal.arity);
     return;
   }
-  machine.current_out = index;
+  machine.current_out = resolved.id;
   machine.ip = goal.cont;
 }
 
@@ -497,9 +495,9 @@ void run_set_position(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_instantiation(machine), goal.name, goal.arity);
     return;
   }
-  std::size_t index = 0;
-  if (resolve_stream(machine, goal, spec, index)) return;
-  if (machine.streams[index].closed) {
+  ResolvedStream resolved;
+  if (resolve_stream(machine, goal, spec, resolved)) return;
+  if (resolved.closed) {
     raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
@@ -513,13 +511,14 @@ void run_set_position(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_domain(machine, "stream_position", position), goal.name, goal.arity);
     return;
   }
-  if (!machine.streams[index].reposition) {
+  Stream& stream = machine.streams.at(resolved.id);
+  if (!stream.reposition) {
     raise_formal(machine, formal_permission(machine, "reposition", "stream", spec), goal.name, goal.arity);
     return;
   }
   std::size_t cursor = 0;
   bool io_error = false;
-  if (!locate(machine, machine.streams[index], triple, cursor, io_error)) {
+  if (!locate(machine, stream, triple, cursor, io_error)) {
     if (io_error) {
       raise_formal(machine, formal_system(machine), goal.name, goal.arity);
       return;
@@ -527,7 +526,6 @@ void run_set_position(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_domain(machine, "stream_position", position), goal.name, goal.arity);
     return;
   }
-  Stream& stream = machine.streams[index];
   stream.cursor = cursor;
   stream.char_no = triple.char_no;
   stream.line = triple.line;
@@ -537,7 +535,7 @@ void run_set_position(Impl& machine, const Goal& goal) {
 }
 
 void run_at_end(Impl& machine, const Goal& goal) {
-  std::size_t index = machine.current_in;
+  ResolvedStream resolved{machine.current_in, !machine.streams.is_open(machine.current_in)};
   Cell spec{};
   if (goal.arity == 1) {
     spec = machine.heap.deref(goal.arg(machine, 0));
@@ -545,16 +543,16 @@ void run_at_end(Impl& machine, const Goal& goal) {
       raise_formal(machine, formal_instantiation(machine), goal.name, goal.arity);
       return;
     }
-    if (resolve_stream(machine, goal, spec, index)) return;
+    if (resolve_stream(machine, goal, spec, resolved)) return;
   }
-  if (machine.streams[index].closed) {
+  if (resolved.closed) {
     // 8.11.8.5 は current_input の項を stream_property に渡す。
-    if (goal.arity == 0) spec = stream_term(machine, index);
+    if (goal.arity == 0) spec = stream_term(machine, resolved.id);
     raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
     return;
   }
   bool io_error = false;
-  const auto end = end_name(machine, machine.streams[index], io_error);
+  const auto end = end_name(machine, machine.streams.at(resolved.id), io_error);
   if (io_error) {
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
     return;
@@ -572,11 +570,13 @@ void run_stream_property(Impl& machine, const Goal& goal) {
   bool one = false;
   std::size_t only = 0;
   if (!machine.heap.unbound(spec)) {
-    if (resolve_stream(machine, goal, spec, only)) return;
-    if (machine.streams[only].closed) {
+    ResolvedStream resolved;
+    if (resolve_stream(machine, goal, spec, resolved)) return;
+    if (resolved.closed) {
       raise_formal(machine, formal_existence(machine, "stream", spec), goal.name, goal.arity);
       return;
     }
+    only = resolved.id;
     one = true;
   }
   int kind = -1;

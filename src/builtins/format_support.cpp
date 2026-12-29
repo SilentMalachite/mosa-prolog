@@ -38,7 +38,7 @@ void prove_stream_column(Impl& machine, const Goal& goal) {
   if (select_output_stream(machine, goal, goal.arg(machine, 0), index)) return;
   // line_pos は行の頭で 1 になる（chars.cpp と write_pred.cpp の advance）。~N が知りたいのは行の頭かどうかなので、
   // 行の頭を 0 とする数え方で返す。
-  const auto column = static_cast<std::int64_t>(machine.streams[index].line_pos - 1);
+  const auto column = static_cast<std::int64_t>(machine.streams.at(index).line_pos - 1);
   if (do_unify(machine, goal.arg(machine, 1), machine.heap.integer(column))) machine.ip = goal.cont;
   else machine.failed = true;
 }

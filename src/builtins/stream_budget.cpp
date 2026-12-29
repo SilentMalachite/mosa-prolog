@@ -67,7 +67,7 @@ std::size_t trim_flushed_prefix(Stream& stream) {
 }
 
 bool reclaimable_prefix(const Stream& stream) noexcept {
-  return !stream.closed && stream.kind == Stream::Kind::File && stream.mode != Stream::Mode::Read &&
+  return stream.kind == Stream::Kind::File && stream.mode != Stream::Mode::Read &&
          stream.sink.has_value() && !stream.overwrite && stream.on_disk > 0 && stream.on_disk >= stream.bom_bytes;
 }
 
@@ -89,8 +89,8 @@ void apply_restored_prefix(Stream& stream, std::string& full, std::size_t restor
 // 今のヒープ（バイト換算）と開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
 std::size_t stream_bytes_used(const Impl& machine) {
   std::size_t used = heap_byte_budget(machine.heap.size());
-  for (const Stream& stream : machine.streams) {
-    if (stream.closed) continue;
+  for (const auto& [id, stream] : machine.streams) {
+    (void)id;
     const std::size_t room = std::numeric_limits<std::size_t>::max() - used;
     used += std::min(room, stream.bytes.size());
   }
@@ -109,7 +109,8 @@ std::size_t stream_byte_budget(const Impl& machine) {
 // machine.streams への追加・削除は行わないため、呼び出し側の Stream& 参照は無効化されない。
 std::size_t reclaim_flushed_streams(Impl& machine, const Stream* skip_stream, const FileIdentity* skip_file) {
   std::size_t reclaimed = 0;
-  for (Stream& stream : machine.streams) {
+  for (auto& [id, stream] : machine.streams) {
+    (void)id;
     if (&stream == skip_stream) continue;
     if (skip_file != nullptr && stream.file_id && *stream.file_id == *skip_file) continue;
     if (reclaimable_prefix(stream) && stream.cursor >= stream.on_disk) reclaimed += trim_flushed_prefix(stream);
@@ -163,10 +164,9 @@ bool restore_flushed_prefix(Impl& machine, Stream& stream) {
 bool stage_reclaimed_writers(Impl& machine, std::size_t exclude_index, const FileIdentity& target,
                              bool skip_pure_append_peers, std::vector<StagedWriter>& staged,
                              std::size_t& staged_bytes) {
-  for (std::size_t index = 0; index < machine.streams.size(); ++index) {
+  for (const auto& [index, stream] : machine.streams) {
     if (index == exclude_index) continue;
-    const Stream& stream = machine.streams[index];
-    if (stream.closed || stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
+    if (stream.kind != Stream::Kind::File || stream.mode == Stream::Mode::Read) continue;
     if (stream.disk_base == 0 || !stream.file_id || *stream.file_id != target) continue;
     if (skip_pure_append_peers && stream.mode == Stream::Mode::Append && !stream.overwrite) continue;
     if (!stream.sink || stream.reclaimed_disjoint) return false;
@@ -193,7 +193,9 @@ bool stage_reclaimed_writers(Impl& machine, std::size_t exclude_index, const Fil
 
 void commit_staged_writers(Impl& machine, std::vector<StagedWriter>& staged) noexcept {
   for (StagedWriter& item : staged) {
-    apply_restored_prefix(machine.streams[item.index], item.full, item.restored_prefix);
+    if (Stream* stream = machine.streams.find(item.index)) {
+      apply_restored_prefix(*stream, item.full, item.restored_prefix);
+    }
   }
 }
 

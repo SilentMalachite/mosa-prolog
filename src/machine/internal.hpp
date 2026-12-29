@@ -159,7 +159,7 @@ struct Machine::Impl {
   std::vector<OperatorTable> set_aside_ops;
   std::uint64_t effect_clock = 0;
   // 0 が stdin、1 が stdout、2 が stderr。読み書きそのものは get と put が行う。
-  std::vector<Stream> streams;
+  StreamTable streams;
   std::size_t current_in = 0;
   std::size_t current_out = 1;
   Trail trail;

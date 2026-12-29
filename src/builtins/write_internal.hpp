@@ -22,7 +22,7 @@ struct Sink {
 
 // 呼ぶ前の流れが中で閉じられたら、close/1 と同じく user_output へ戻す（8.11.6.1）。
 inline void restore_output(Impl& machine, std::size_t saved) noexcept {
-  machine.current_out = machine.streams[saved].closed ? 1 : saved;
+  machine.current_out = machine.streams.is_open(saved) ? saved : 1;
 }
 
 // portray/1 の入れ子の実行はヒープの上限で C++ の例外を投げうる（レビュー H6）。
@@ -42,8 +42,8 @@ class OutputScope {
 
 bool raise_inst(Impl& machine, const Goal& goal);
 bool raise_type(Impl& machine, const Goal& goal, std::string_view type, Cell culprit);
-bool resolve_stream(Impl& machine, const Goal& goal, Cell term, std::size_t& index);
-bool reject_closed(Impl& machine, const Goal& goal, std::size_t index, Cell culprit);
+bool resolve_stream(Impl& machine, const Goal& goal, Cell term, ResolvedStream& out);
+bool reject_closed(Impl& machine, const Goal& goal, const ResolvedStream& resolved, Cell culprit);
 bool reject_output(Impl& machine, const Goal& goal, const Stream& stream, Cell culprit);
 bool compound_named(const Impl& machine, Cell cell, std::string_view& name, Cell& arg);
 std::size_t push_memory(Impl& machine);
@@ -68,10 +68,7 @@ struct PortrayHook {
   PortrayHook& operator=(const PortrayHook&) = delete;
 
   ~PortrayHook() {
-    if (have_scratch && machine != nullptr) {
-      machine->streams[scratch].closed = true;
-      std::string{}.swap(machine->streams[scratch].bytes);
-    }
+    if (have_scratch && machine != nullptr) machine->streams.erase_unaliased(scratch);
   }
 };
 
