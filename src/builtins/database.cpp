@@ -417,7 +417,7 @@ bool parse_indicator(Impl& machine, const Goal& goal, Cell pred, HeadName& indic
     raise_formal(machine, formal_domain(machine, "not_less_than_zero", arity), goal.name, goal.arity);
     return false;
   }
-  if (big || machine.heap.integer_value(arity) > 1024) {
+  if (big || machine.heap.integer_value(arity) > kMaxArity) {
     raise_formal(machine, formal_representation(machine, "max_arity"), goal.name, goal.arity);
     return false;
   }

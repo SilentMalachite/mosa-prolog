@@ -117,7 +117,7 @@ bool one_indicator(Impl& machine, Cell cell, PredKey& key, std::optional<Cell>& 
   const bool big = right.tag() == Tag::Big;
   if (integer_negative(machine, right)) return false;
   // Arity+2 を足してから比べると 64 ビットの上限で桁あふれするので、上限の側から引いて比べる。正の Big も上限の外。
-  if (big || machine.heap.integer_value(right) > 1024 - *shift) {
+  if (big || machine.heap.integer_value(right) > kMaxArity - *shift) {
     formal = formal_representation(machine, "max_arity");
     return false;
   }

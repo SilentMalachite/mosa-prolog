@@ -32,6 +32,9 @@ class Cell {
 
 // 項数欄は 11bit。これを超えて詰めるとアトム番号のビットへ溢れるので、作る側はここで止める。
 inline constexpr std::uint16_t kMaxFunctorArity = 0x7FFU;
+// SPEC 第3節・ISO 7.11.2.1 の max_arity。セルの 11bit 上限（kMaxFunctorArity = 2047）より小さく保つ。
+inline constexpr std::uint16_t kMaxArity = 1024;
+static_assert(kMaxArity <= kMaxFunctorArity);
 
 // 引数順はアトム番号、アリティ。下位 3bit は 0、続く 11bit がアリティ、続く 32bit がアトム番号。
 [[nodiscard]] constexpr std::uint64_t pack_functor(std::uint32_t atom, std::uint16_t arity) {

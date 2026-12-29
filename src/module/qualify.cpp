@@ -170,7 +170,7 @@ std::optional<Cell> read_indicator(Impl& machine, Cell cell, PredKey& key) {
   if (integer_negative(machine, arity)) {
     return formal_domain(machine, "not_less_than_zero", arity);
   }
-  if (big || machine.heap.integer_value(arity) > 1024 - *shift) return formal_representation(machine, "max_arity");
+  if (big || machine.heap.integer_value(arity) > kMaxArity - *shift) return formal_representation(machine, "max_arity");
   key.name = atom_of(name);
   key.arity = static_cast<std::uint16_t>(machine.heap.integer_value(arity) + *shift);
   return std::nullopt;

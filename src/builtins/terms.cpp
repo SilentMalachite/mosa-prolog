@@ -29,9 +29,6 @@
 namespace mosa {
 namespace {
 
-// SPEC 第3節の max_arity。セルの 11bit は 2047 まで入るが、ここが上限である。
-constexpr std::uint16_t kMaxArity = 1024;
-
 // int64 の整数だけ（Big を含めない）。integer_value で値を読む前の検査に使うので、Big を含めると読んだところで止まる。
 // 呼び手は Big を別の枝で受ける（functor/3 の分解、numbervars/3 の number_vars_big）。名前を is_int にしないのは、
 // Big を含む types.cpp の is_int と取り違えないため。

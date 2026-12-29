@@ -93,7 +93,7 @@ Cell flag_value(Impl& machine, std::size_t index) {
     case 1: return atom_named(machine, "toward_zero");
     case 2: return machine.heap.integer(std::numeric_limits<std::int64_t>::max());
     case 3: return machine.heap.integer(std::numeric_limits<std::int64_t>::min());
-    case 4: return machine.heap.integer(1024);
+    case 4: return machine.heap.integer(kMaxArity);
     case 5:
       if (machine.quotes == DoubleQuotes::Chars) return atom_named(machine, "chars");
       if (machine.quotes == DoubleQuotes::Atom) return atom_named(machine, "atom");
@@ -137,7 +137,7 @@ bool flag_accepts(Cell value, const Impl& machine, std::size_t index) {
     case 1: return same_atom(machine, value, "toward_zero") || same_atom(machine, value, "down");
     case 2: return same_int(machine, value, std::numeric_limits<std::int64_t>::max());
     case 3: return same_int(machine, value, std::numeric_limits<std::int64_t>::min());
-    case 4: return same_int(machine, value, 1024);
+    case 4: return same_int(machine, value, kMaxArity);
     case 5: {
       if (value.tag() != Tag::Atom) return false;
       const auto text = machine.atoms.name(atom_id(value));

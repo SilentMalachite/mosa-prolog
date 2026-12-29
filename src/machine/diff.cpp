@@ -38,14 +38,12 @@ std::optional<std::string> read_bytes(const std::filesystem::path& file) {
 }
 
 // 先頭の試験番号も 1 引数使う。max_arity に収まらないときは変数をリスト 1 つに束ねる。
-constexpr std::size_t kMaxArity = 1024;
-
-std::size_t head_arity(std::size_t names) { return names >= kMaxArity ? 2 : names + 1; }
+std::size_t head_arity(std::size_t names) { return names >= std::size_t{kMaxArity} ? 2 : names + 1; }
 
 template <class Name>
 std::string head_text(std::size_t index, const std::vector<Name>& names) {
   std::string head = std::string{kGoal} + "(" + std::to_string(index);
-  const bool list = names.size() >= kMaxArity;
+  const bool list = names.size() >= std::size_t{kMaxArity};
   for (std::size_t i = 0; i < names.size(); ++i) {
     head += list && i == 0 ? ", [" : ", ";
     head += names[i].name;
@@ -219,7 +217,7 @@ std::string render(Machine& machine, const Stop& stop) {
     parts.push_back(binding.variable);
   }
   // 項はヒープの先に置くだけで、次の next() の巻き戻しが捨てる。
-  if (parts.size() > kMaxArity) {
+  if (parts.size() > std::size_t{kMaxArity}) {
     Cell list = impl.heap.atom(impl.atoms.intern("[]"));
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) list = impl.heap.list(*it, list);
     return "{" + names + "} = " + answer_text(impl.heap, impl.operators, list);

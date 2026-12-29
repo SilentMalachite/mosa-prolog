@@ -86,7 +86,7 @@ Reader::Parsed Reader::reject_empty_comma() {
 }
 
 Reader::Parsed Reader::open_argument(std::size_t filled) {
-  if (filled == 1024) {
+  if (filled == std::size_t{kMaxArity}) {
     const Scan extra = peek();
     if (extra.failure) return failure_of(extra);
     return max_arity(extra.token);

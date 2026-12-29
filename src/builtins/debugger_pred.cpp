@@ -35,7 +35,6 @@ namespace mosa {
 namespace {
 
 constexpr std::array<std::string_view, 5> kPortNames{"call", "exit", "redo", "fail", "exception"};
-constexpr std::uint16_t kMaxArity = 1024;
 
 // 名前だけの Spec は arity が無い。
 struct SpyTarget {

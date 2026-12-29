@@ -27,9 +27,6 @@
 namespace mosa {
 namespace {
 
-// SPEC 第3節の max_arity。セルの 11bit は 2047 まで入るが、複合項の上限はここである。
-constexpr std::size_t kMaxArity = 1024;
-
 std::size_t target_arity(const Impl& machine, Cell goal) {
   if (goal.tag() == Tag::Str) return machine.heap.functor_arity(goal);
   if (goal.tag() == Tag::Lis) return 2;
@@ -129,7 +126,7 @@ bool run_call(Impl& machine, const Goal& goal) {
       return true;
     }
     // Cor.2 8.15.4.3 f: 追加後の項数が max_arity を超えるなら、ヒープに項を組む前に拒む。
-    if (target_arity(machine, target) + static_cast<std::size_t>(goal.arity - 1) > kMaxArity) {
+    if (target_arity(machine, target) + static_cast<std::size_t>(goal.arity - 1) > std::size_t{kMaxArity}) {
       raise_formal(machine, formal_representation(machine, "max_arity"), goal.name, goal.arity);
       return true;
     }

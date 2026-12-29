@@ -20,9 +20,6 @@ namespace {
 
 std::uint32_t atom_id(Cell cell) { return static_cast<std::uint32_t>(cell.raw() >> 3); }
 
-// SPEC 第3節の max_arity（terms.cpp と同じ値）。非終端記号は S0 と S の 2 つを足すので、それより 2 つ少ない項数まで。
-constexpr std::size_t kMaxArity = 1024;
-
 // Enter は本体を 1 つ訳し始める。ほかは制御構造の子を訳し終えた後に、子の結果から制御構造を組み直す。
 enum class Step : std::uint8_t { Enter, Conj, Disj, IfThen, SoftIf, Not, Qualified };
 
@@ -226,7 +223,7 @@ std::optional<Cell> Translator::nonterminal(Cell callable, Cell s0, Cell s) {
   std::size_t arity = 0;
   if (callable.tag() == Tag::Lis) arity = 2;
   if (callable.tag() == Tag::Str) arity = m_.heap.functor_arity(callable);
-  if (arity + 2 > kMaxArity) return fail(formal_representation(m_, "max_arity"));
+  if (arity + 2 > std::size_t{kMaxArity}) return fail(formal_representation(m_, "max_arity"));
   if (callable.tag() == Tag::Atom && m_.atoms.name(atom_id(callable)) == ".") return m_.heap.list(s0, s);
   std::vector<Cell> args;
   std::uint32_t name = 0;
