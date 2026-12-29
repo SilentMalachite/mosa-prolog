@@ -216,12 +216,13 @@ PullStatus pull_stream(Impl& machine, Stream& stream) {
       used = stream_bytes_used(machine);
       remaining = used >= total ? 0 : total - used;
     }
+    // push_back や standard_input_get より前に上限を判定し、超過バイトの残留と入力消失を防ぐ（M-4）。
+    if (remaining == 0) throw ResourceLimit("heap_limit");
     const bool returned = standard_input_has_returned();
     const int byte = standard_input_get();
     if (byte == std::char_traits<char>::eof()) return PullStatus::Eof;
     stream.bytes.push_back(static_cast<char>(static_cast<unsigned char>(byte)));
     if (returned) stream.returned_end = stream.bytes.size();
-    if (remaining == 0) throw ResourceLimit("heap_limit");
     return PullStatus::More;
   }
   if (stream.kind != Stream::Kind::File || !stream.source) return PullStatus::Eof;

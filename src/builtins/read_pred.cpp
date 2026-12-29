@@ -339,13 +339,39 @@ void give_back(Stream& stream, std::size_t from) {
   stream.returned_end = std::min(stream.returned_end, stream.bytes.size());
 }
 
+// user_input の読み取り途中で ResourceLimit 等が起きたら、今回の読み取りが積んだ未消費バイトを破棄する（M-4）。
+class StdinReadGuard {
+ public:
+  StdinReadGuard(Stream& stream, std::size_t had) noexcept : stream_(stream), had_(had) {}
+  StdinReadGuard(const StdinReadGuard&) = delete;
+  StdinReadGuard& operator=(const StdinReadGuard&) = delete;
+  ~StdinReadGuard() {
+    if (!active_ || stream_.kind != Stream::Kind::Standard) return;
+    const std::size_t floor = std::max(had_, stream_.cursor);
+    if (stream_.bytes.size() > floor) {
+      stream_.bytes.resize(floor);
+      if (floor == 0) std::string{}.swap(stream_.bytes);
+      else stream_.bytes.shrink_to_fit();
+    }
+    stream_.returned_end = std::min(stream_.returned_end, stream_.bytes.size());
+  }
+  void commit() noexcept { active_ = false; }
+
+ private:
+  Stream& stream_;
+  std::size_t had_ = 0;
+  bool active_ = true;
+};
+
 // 構文の誤りは、その項の終止符まで進めてから出す。ヒープ確保の前に一時置換の復元と先読み返却を済ませる。
-void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& guard, std::size_t had,
-                  const SyntaxFailure& failure, std::size_t consumed, Cell culprit) {
+void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& guard, StdinReadGuard& stdin_guard,
+                  std::size_t had, const SyntaxFailure& failure, std::size_t consumed, Cell culprit) {
   if (failure.reason == SyntaxReason::InvalidUtf8) {
     // 置き換える位置が見つからないときだけここに来る。進めずに出す。
     guard.restore();
     give_back(stream, std::max(had, stream.cursor));
+    drop_consumed(stream);
+    stdin_guard.commit();
     raise_formal(machine, formal_representation(machine, "character"), goal.name, goal.arity);
     return;
   }
@@ -355,6 +381,8 @@ void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& 
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
   give_back(stream, std::max(had, stream.cursor));
+  drop_consumed(stream);
+  stdin_guard.commit();
   const Cell key = machine.heap.atom(machine.atoms.intern(syntax_key(failure.reason)));
   raise_formal_extra(machine, formal_syntax(machine, key), goal.name, goal.arity,
                      syntax_place(machine, culprit, spot, failure.token));
@@ -514,6 +542,7 @@ bool pull_to_mark(Impl& machine, Stream& stream, bool& ended, bool& io_error, Le
 // 先読みの返却は deliver が restore_splices を終えた直後に初期水位 had を使って一括で行う。
 Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool ended = false) {
   Lexer::Scout scout;
+  const std::size_t mark = machine.heap.size();
   while (true) {
     const std::string_view slice = rest(stream);
     Reader reader(slice, machine.heap, op_view(machine, module), current_double_quotes(machine),
@@ -535,15 +564,22 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool end
         return Intake{std::move(outcome), consumed, false, ended};
       }
     }
+    // 失敗・不完全読みの死んだ部分項セルを pull_to_mark の予算判定前に解放する（M-3）。
+    if (!outcome.term && machine.heap.size() > mark) machine.heap.truncate(mark);
     // 終わりに当たった後は読み直した結果を返す。もう一度読むと、端末の Ctrl-D 1 回で 2 回終わりを見る。
     bool io_error = false;
     if (ended || !pull_to_mark(machine, stream, ended, io_error, scout)) {
-      if (io_error) return Intake{{}, 0, true, ended};
+      if (io_error) {
+        if (machine.heap.size() > mark) machine.heap.truncate(mark);
+        return Intake{{}, 0, true, ended};
+      }
       // 項が読めた後の終わりは終止符の区切りとしてだけ使う。印を残すと、端末で foo. の後の Ctrl-D が
       // REPL の次の行の読みまで終わらせる。パイプは下ろしても次の読みでまた終わりを見る。
       if (outcome.term && stream.kind == Stream::Kind::Standard) standard_input_clear();
       return Intake{std::move(outcome), consumed, false, ended};
     }
+    // 再試行前に前回試行が積んだ部分項セル（outcome.term がある場合も含む）を解放する（M-3）。
+    if (machine.heap.size() > mark) machine.heap.truncate(mark);
   }
 }
 
@@ -552,8 +588,8 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool end
 // レビュー L6）。壊れた並びの直後で止めると、注釈や引用の中の字を次の read が項として読んだ（L6 の敵対的レビュー A1）。
 // 読み直す前に、失敗した読みが作った項をヒープから捨てる。捨てないと壊れた並びの数だけ前半の項が積もり、
 // catch できる誤りの代わりに --heap-max で止まった（L6 の Codex レビュー）。読む間に GC は動かない。
-void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_mark, std::size_t had, Intake intake,
-             Cell term_cell, const std::vector<Chosen>& chosen, Cell culprit) {
+void deliver(Impl& machine, const Goal& goal, Stream& stream, StdinReadGuard& stdin_guard, std::size_t heap_mark,
+             std::size_t had, Intake intake, Cell term_cell, const std::vector<Chosen>& chosen, Cell culprit) {
   SpliceGuard guard(stream);
   std::vector<Splice>& splices = guard.splices();
   while (!intake.io_error && intake.outcome.failure) {
@@ -572,12 +608,14 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, std::size_t heap_m
   const std::size_t take = intake.consumed > slice.size() ? slice.size() : intake.consumed;
   const bool refused = !machine.utf8_replace && spliced_before(splices, stream.cursor + take);
   if (intake.outcome.failure && !refused) {
-    raise_syntax(machine, goal, stream, guard, had, *intake.outcome.failure, intake.consumed, culprit);
+    raise_syntax(machine, goal, stream, guard, stdin_guard, had, *intake.outcome.failure, intake.consumed, culprit);
     return;
   }
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
   give_back(stream, std::max(had, stream.cursor));
+  drop_consumed(stream);
+  stdin_guard.commit();
   if (refused) {
     raise_formal(machine, formal_representation(machine, "character"), goal.name, goal.arity);
     return;
@@ -631,8 +669,11 @@ void run_one(Impl& machine, const Goal& goal, bool term_pred) {
   }
   drop_consumed(stream);
   const std::size_t had = stream.bytes.size();
+  // SpliceGuard（deliver 内）より外側に置き、例外時は必ず復元→切り詰めの順で破棄する（M-4）。
+  StdinReadGuard stdin_guard(stream, had);
   const std::size_t heap_mark = machine.heap.size();
-  deliver(machine, goal, stream, heap_mark, had, intake_term(machine, stream, goal.module), term_cell, chosen, culprit);
+  deliver(machine, goal, stream, stdin_guard, heap_mark, had, intake_term(machine, stream, goal.module), term_cell,
+          chosen, culprit);
 }
 
 }  // namespace

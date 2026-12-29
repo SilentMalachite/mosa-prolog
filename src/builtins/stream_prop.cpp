@@ -240,14 +240,15 @@ HitResult bind_hit(Impl& machine, const Goal& goal, std::size_t packed) {
   // 集めた後で閉じた流れは表から消えるので、やり直しでどの性質も返さない（8.11.8、レビュー M-29）。
   Stream* stream = machine.streams.find(id);
   if (stream == nullptr || !has_prop(*stream, prop)) return HitResult::Mismatch;
+  // 遅延 I/O を伴う性質の取得を先に済ませ、成功後にのみ第 1 引数・第 2 引数を束縛する（L-3）。
+  bool io_error = false;
+  const Cell value = prop_cell(machine, *stream, prop, io_error);
+  if (io_error) return HitResult::IoError;
   const Cell spec = machine.heap.deref(goal.arg(machine, 0));
   // 別名は照合済み。変数のときだけ '$stream'(N) を束縛する。
   if (machine.heap.unbound(spec) && !do_unify(machine, goal.arg(machine, 0), stream_term(machine, id))) {
     return HitResult::Mismatch;
   }
-  bool io_error = false;
-  const Cell value = prop_cell(machine, *stream, prop, io_error);
-  if (io_error) return HitResult::IoError;
   return do_unify(machine, goal.arg(machine, 1), value) ? HitResult::Matched : HitResult::Mismatch;
 }
 
