@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Wave 5 Task 14 2nd review fixes (peer rebind, deficit atomic, disjoint reclaim).
+- **Last done:** Wave 5 Task 14 (BUG-11) + Windows CI build fix (operator_test.cpp <array>).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 302/311 CTest (9 small_stack EPERM in sandbox) + 17/17 targeted + repros + -WCL4.
 - **Sanitizers:** Debug ASan/UBSan pass (5/5: bigint, output_stop, file_flush, safety, stream_budget).
