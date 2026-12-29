@@ -99,7 +99,10 @@ bool save_file(Stream& stream, bool& recreated) {
   // 非通常ファイル（FIFO・/dev/null 等）は未保存差分だけを順次書き出し、先頭全量重複と早期 EOF を防ぐ（H-2）。
   if (stream.sink && !stream.sink->identity()) {
     if (stream.on_disk > stream.bytes.size()) return false;
-    return stream.sink->write_stream(std::string_view{stream.bytes}.substr(stream.on_disk));
+    std::size_t written = 0;
+    const bool ok = stream.sink->write_stream(std::string_view{stream.bytes}.substr(stream.on_disk), written);
+    stream.on_disk += written;
+    return ok;
   }
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {

@@ -265,8 +265,9 @@ bool refuse_file(Impl& machine, const Goal& goal, Cell source) {
 
 // 読みは OS ハンドルを開くだけで、中身は読む述語が pull_stream で必要な分だけ足す。
 // 開いたハンドル自身の fstat / GetFileInformationByHandle でディレクトリ・実体 ID・識別失敗を判定する（P1-03・P1-09）。
-bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path, Stream& made) {
-  ReadFileHandle::Opened opened = ReadFileHandle::open(path);
+bool fill_read(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
+               bool allow_non_regular, Stream& made) {
+  ReadFileHandle::Opened opened = ReadFileHandle::open(path, allow_non_regular);
   if (opened.status == OpenReadStatus::Denied) return refuse_file(machine, goal, source);
   if (opened.status == OpenReadStatus::Missing) {
     raise_formal(machine, formal_existence(machine, "source_sink", source), goal.name, goal.arity);
@@ -395,13 +396,26 @@ void apply_write_bom(Impl& machine, const OpenChoice& choice, const FileIdentity
   made.unsaved = true;
 }
 
+bool reject_read_alias_conflict(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
+                               const OpenChoice& choice) {
+  if (!choice.has_alias || !alias_open(machine, choice.alias)) return false;
+  const OpenReadStatus exists = ReadFileHandle::probe_read_exists(path);
+  if (exists == OpenReadStatus::Missing) {
+    raise_formal(machine, formal_existence(machine, "source_sink", source), goal.name, goal.arity);
+    return true;
+  }
+  if (exists == OpenReadStatus::Denied) return refuse_file(machine, goal, source);
+  return take_alias(machine, goal, choice);
+}
+
 // 切り詰めずに開いた同一ハンドルで実体確認・一時先読み・回収済み同僚復元・0B 切り詰めを完結させる（P1-03〜P1-12・P2-06）。
 // BOM とベクタ枠を切り詰め前に確保し、切り詰め後はメモリ確保を一切行わずに登録を完了する。
 bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::filesystem::path& path,
                        const OpenChoice& choice, Stream& made, std::size_t heap_mark) {
   static_assert(std::is_nothrow_move_constructible_v<Stream>);
   static_assert(std::is_nothrow_move_assignable_v<Stream>);
-  WriteTargetHandle::Opened opened = WriteTargetHandle::open(path);
+  const bool allow_non_regular = !choice.reposition.value_or(false);
+  WriteTargetHandle::Opened opened = WriteTargetHandle::open(path, allow_non_regular);
   if (opened.status == OpenWriteStatus::Error) {
     machine.heap.truncate(heap_mark);
     raise_formal(machine, formal_system(machine), goal.name, goal.arity);
@@ -531,7 +545,9 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   if (choice.has_alias) made.alias = choice.alias;
   const auto path = path_from_utf8(made.path);
   if (choice.mode == Stream::Mode::Read) {
-    if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
+    if (reject_read_alias_conflict(machine, goal, source, path, choice)) return;
+    const bool allow_non_regular = !choice.reposition.value_or(false);
+    if (fill_read(machine, goal, source, path, allow_non_regular, made) || take_alias(machine, goal, choice)) return;
     if (!made.file_id) {
       if (choice.reposition.value_or(false)) {
         refuse_file(machine, goal, source);

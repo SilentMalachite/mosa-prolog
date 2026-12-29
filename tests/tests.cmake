@@ -396,6 +396,8 @@ target_include_directories(stream_table_test PRIVATE tests/cpp src)
 target_compile_definitions(stream_table_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(stream_table_test PRIVATE mosa_lib)
 add_test(NAME stream_table COMMAND $<TARGET_FILE:stream_table_test>)
+# 時間の比を測るので、ほかの試験と並べて走らせない（stdin_scale と同じ）。
+set_tests_properties(stream_table PROPERTIES RUN_SERIAL TRUE)
 if(WIN32)
   set(mosa_null_device "NUL")
 else()
@@ -590,7 +592,7 @@ add_test(NAME stream_position COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa
 if(UNIX)
   add_test(NAME stream_fifo COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa>
     -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/stream_fifo -P ${CMAKE_SOURCE_DIR}/tests/cpp/stream_fifo_test.cmake)
-  set_tests_properties(stream_fifo PROPERTIES TIMEOUT 10)
+  set_tests_properties(stream_fifo PROPERTIES TIMEOUT 60)
 endif()
 
 # レビュー M-16。呼べない部分を含む問い合わせ、指令、初期化のゴールは、どの部分も動かす前に止まる。

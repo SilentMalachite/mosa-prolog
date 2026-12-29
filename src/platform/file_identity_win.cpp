@@ -55,8 +55,8 @@ ProbeResult probe_handle(HANDLE handle) {
   return {IdentityProbeStatus::Regular, out};
 }
 
-bool write_stream_handle(HANDLE handle, std::string_view data) {
-  std::size_t written = 0;
+bool write_stream_handle(HANDLE handle, std::string_view data, std::size_t& written) {
+  written = 0;
   while (written < data.size()) {
     const DWORD chunk = clamp_dword(data.size() - written);
     DWORD put = 0;
@@ -64,6 +64,11 @@ bool write_stream_handle(HANDLE handle, std::string_view data) {
     written += static_cast<std::size_t>(put);
   }
   return true;
+}
+
+bool write_stream_handle_all(HANDLE handle, std::string_view data) {
+  std::size_t written = 0;
+  return write_stream_handle(handle, data, written);
 }
 
 // 追記前後のファイルサイズを確認し、外部追記等が挟まらず disk_base + on_disk から連続しているかを判定する。
@@ -76,7 +81,7 @@ bool append_handle_checked(HANDLE handle, std::string_view rest, std::size_t exp
   LARGE_INTEGER before_li{};
   const bool before_matches = GetFileSizeEx(handle, &before_li) != 0 && before_li.QuadPart >= 0 &&
                               static_cast<std::size_t>(before_li.QuadPart) == expected_before;
-  if (!write_stream_handle(handle, rest)) return false;
+  if (!write_stream_handle_all(handle, rest)) return false;
   LARGE_INTEGER after_li{};
   contiguous = before_matches && GetFileSizeEx(handle, &after_li) != 0 && after_li.QuadPart >= 0 &&
                static_cast<std::size_t>(after_li.QuadPart) == expected_after;
@@ -87,7 +92,7 @@ bool write_at_handle(HANDLE handle, std::size_t offset, std::string_view data) {
   LARGE_INTEGER pos{};
   pos.QuadPart = static_cast<LONGLONG>(offset);
   if (!SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN)) return false;
-  return write_stream_handle(handle, data);
+  return write_stream_handle_all(handle, data);
 }
 
 ReadResult read_regular_handle(HANDLE handle, std::size_t offset, std::span<char> buffer) {
@@ -154,10 +159,12 @@ std::filesystem::path final_volume_root(HANDLE handle) {
 }
 
 bool should_fallback_win_wronly(DWORD err) noexcept {
-  return err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION;
+  return err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION || err == ERROR_INVALID_PARAMETER ||
+         err == ERROR_INVALID_FUNCTION;
 }
 
-HANDLE open_write_handle_win(const std::filesystem::path& path, bool& can_read, bool& created_new) {
+HANDLE open_write_handle_win(const std::filesystem::path& path, bool allow_non_regular, bool& can_read,
+                             bool& created_new) {
   can_read = true;
   created_new = false;
   // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。読み戻し可能な権限を優先し、書込専用や非通常デバイスでは書込専用へ戻す（M-13）。
@@ -175,6 +182,7 @@ HANDLE open_write_handle_win(const std::filesystem::path& path, bool& can_read, 
     created_new = GetLastError() != ERROR_ALREADY_EXISTS;
     return handle;
   }
+  if (!allow_non_regular) return INVALID_HANDLE_VALUE;
   const DWORD err = GetLastError();
   // 名前付きパイプ（\\.\pipe\...）等は OPEN_ALWAYS を拒むため OPEN_EXISTING で再試行する。
   if (err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED) return INVALID_HANDLE_VALUE;
@@ -282,7 +290,18 @@ void close_raw(std::uintptr_t raw, bool& open) noexcept {
 
 }  // namespace file_identity_detail
 
-ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
+OpenReadStatus ReadFileHandle::probe_read_exists(const std::filesystem::path& path) {
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    const DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return OpenReadStatus::Missing;
+    if (err == ERROR_ACCESS_DENIED) return OpenReadStatus::Denied;
+    return OpenReadStatus::Ok;
+  }
+  return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? OpenReadStatus::Denied : OpenReadStatus::Ok;
+}
+
+ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path, bool allow_non_regular) {
   const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, kWinShare, nullptr, OPEN_EXISTING,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
@@ -291,7 +310,8 @@ ReadFileHandle::Opened ReadFileHandle::open(const std::filesystem::path& path) {
     return {missing ? OpenReadStatus::Missing : OpenReadStatus::Denied, nullptr};
   }
   const ProbeResult probed = probe_handle(handle);
-  if (probed.status == IdentityProbeStatus::Directory) {
+  if (probed.status == IdentityProbeStatus::Directory ||
+      (!allow_non_regular && probed.status == IdentityProbeStatus::NonRegular)) {
     CloseHandle(handle);
     return {OpenReadStatus::Denied, nullptr};
   }
@@ -321,13 +341,14 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
   return read_regular_handle(handle, offset, buffer);
 }
 
-WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
+WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path, bool allow_non_regular) {
   bool can_read = true;
   bool created_new = false;
-  const HANDLE handle = open_write_handle_win(path, can_read, created_new);
+  const HANDLE handle = open_write_handle_win(path, allow_non_regular, can_read, created_new);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
   const ProbeResult probed = probe_handle(handle);
-  if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
+  if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error ||
+      (!allow_non_regular && probed.status != IdentityProbeStatus::Regular)) {
     CloseHandle(handle);
     if (created_new) delete_if_created_empty(path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
@@ -380,9 +401,10 @@ bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span
   return ok;
 }
 
-bool WriteTargetHandle::write_stream(std::string_view delta) {
+bool WriteTargetHandle::write_stream(std::string_view delta, std::size_t& written) {
+  written = 0;
   if (!open_ || identity_.has_value()) return false;
-  return write_stream_handle(to_handle(raw_), delta);
+  return write_stream_handle(to_handle(raw_), delta, written);
 }
 
 void WriteTargetHandle::finish_append_open() noexcept {
@@ -457,7 +479,7 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
                                    FILE_ATTRIBUTE_NORMAL, nullptr);
   if (fresh == INVALID_HANDLE_VALUE) return false;
   const ProbeResult probed = probe_handle(fresh);
-  if (probed.status != IdentityProbeStatus::Regular || !write_stream_handle(fresh, bytes)) {
+  if (probed.status != IdentityProbeStatus::Regular || !write_stream_handle_all(fresh, bytes)) {
     // パス経由の DeleteFileW は差し替え競合を起こすため、新規作成したハンドル自身へ削除属性を付与する（P3-03）。
     FILE_DISPOSITION_INFO disp{};
     disp.DeleteFile = TRUE;

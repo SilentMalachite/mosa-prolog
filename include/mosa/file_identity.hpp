@@ -51,7 +51,9 @@ class ReadFileHandle {
   ReadFileHandle(const ReadFileHandle&) = delete;
   ReadFileHandle& operator=(const ReadFileHandle&) = delete;
 
-  [[nodiscard]] static Opened open(const std::filesystem::path& path);
+  [[nodiscard]] static Opened open(const std::filesystem::path& path, bool allow_non_regular = true);
+  // Read モードで既開 alias 衝突が確定しているときに、FIFO 等をブロッキング open せずに不在・不可・存在だけを判定する。
+  [[nodiscard]] static OpenReadStatus probe_read_exists(const std::filesystem::path& path);
   [[nodiscard]] const std::optional<FileIdentity>& identity() const noexcept { return identity_; }
   // 通常ファイルは offset から buffer を埋めるか EOF まで読む。I/O 障害は ReadStatus::Error で EOF と区別する。
   [[nodiscard]] virtual ReadResult read_at(std::size_t offset, std::span<char> buffer) const;
@@ -77,7 +79,7 @@ class WriteTargetHandle {
   WriteTargetHandle(WriteTargetHandle&& other) noexcept;
   WriteTargetHandle& operator=(WriteTargetHandle&& other) noexcept;
 
-  [[nodiscard]] static Opened open(const std::filesystem::path& path);
+  [[nodiscard]] static Opened open(const std::filesystem::path& path, bool allow_non_regular = true);
   // append モード専用。読み書き両用で開き、通常ファイル確認・書き込み権限検査・既存読込を単一ハンドルで行う（P1-10・P1-13）。
   [[nodiscard]] static Opened open_append(const std::filesystem::path& path);
   [[nodiscard]] const std::optional<FileIdentity>& identity() const noexcept { return identity_; }
@@ -91,8 +93,8 @@ class WriteTargetHandle {
   [[nodiscard]] bool truncate_to_zero();
   // 予算逼迫で回収した先頭領域 [0, buffer.size()) を同一実体から読み戻す（BUG-11 レビュー H1/H2）。
   [[nodiscard]] bool read_prefix(const std::filesystem::path& path, std::span<char> buffer) const;
-  // 非通常ファイル（FIFO・/dev/null・キャラクタデバイス）へ未保存差分だけを順次書き出す（H-2）。
-  [[nodiscard]] bool write_stream(std::string_view delta);
+  // 非通常ファイル（FIFO・/dev/null・キャラクタデバイス）へ未保存差分だけを順次書き出し、途中失敗時も含め実際に書き出せたバイト数を written に返す（H-2）。
+  [[nodiscard]] bool write_stream(std::string_view delta, std::size_t& written);
   // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。
   [[nodiscard]] bool write_all(const std::filesystem::path& path, std::string_view bytes);
   [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
