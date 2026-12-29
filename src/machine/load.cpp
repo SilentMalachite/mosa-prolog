@@ -36,15 +36,18 @@ struct SavedLoad {
   std::vector<SharedPred> declared;
   std::vector<std::string> prepared;
   std::vector<Module> modules;
+  std::vector<SpyKey> spies;
   std::size_t serial = 0;
 };
 
 SavedLoad save_load(const Impl& machine) {
   return SavedLoad{SavedOps{machine.operators, machine.set_aside_ops}, save_flags(machine), machine.declared,
-                   machine.prepared, machine.modules, machine.pred_serial};
+                   machine.prepared, machine.modules, machine.debug.spies, machine.pred_serial};
 }
 
 LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshots& snapshots, std::size_t heap_base) {
+  // モジュール表と述語表を戻す前に、一時モジュールへ書き換えられた事前 spy を元の鍵へ戻す（BUG-12B）。
+  restore_retargeted_spies(machine, saved.spies, saved.modules);
   machine.operators = saved.ops.table;
   machine.set_aside_ops = saved.ops.aside;
   // 途中で作ったモジュールと取り込みを残さない。半分だけ登録されたモジュールが見えると解決が変わる。
@@ -276,7 +279,9 @@ bool read_terms(Impl& machine, std::string_view source, std::string_view directo
       note.own_module = machine.load_module != scope.outer;
       if (!scope.close(role.import_all)) return false;
       // 読み終えたファイルだけが、前に定義して今は定義しない述語を失う。include したテキストは読んだファイルの分。
-      if (role.owns && file != 0) scan.snapshots.notes().files.push_back(file);
+      if (role.owns && file != 0) {
+        scan.snapshots.notes().files.push_back(LoadedFile{file, has_running_choice_point(machine)});
+      }
       return true;
     }
     note.first_term(*outcome.term);
@@ -430,6 +435,12 @@ LoadStatus load_once(Impl& machine, std::vector<std::string>* shared_opening, co
       keep_notes(machine, shot_scope.parent(), snapshots, started_at);
       return LoadStatus{false, machine.diagnostic};
     }
+    return reject_load(machine, saved, snapshots, heap_base);
+  }
+  // 選択点の下で直接読み直したファイルが述語を削除・空化するときは、上書き（take_over）と同じく
+  // initialization/1 の実行前に predicate_running で断り、読み込み全体を巻き戻す（BUG-12A、オーナー決定 A）。
+  if (has_running_stale(machine, snapshots.notes(), started_at)) {
+    fail_load(machine, message_text(machine, "predicate_running"));
     return reject_load(machine, saved, snapshots, heap_base);
   }
   // 古い述語を消すのは一番外の読み込みだけで、初期化のゴールより先（ADR 0020）。入れ子の読み込みが消すと、後で外の

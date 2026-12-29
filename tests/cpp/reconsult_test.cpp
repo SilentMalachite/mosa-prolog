@@ -6,7 +6,9 @@
 #include "mosa/machine.hpp"
 
 #include <fstream>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -219,24 +221,78 @@ void check_reconsult_parent_continues() {
   mosa_test::check(holds(*machine, "p(3)."), "reconsulting the child keeps the parent's clauses");
 }
 
-// 走っている古い述語の中から読み直すと、開いた走査は論理的更新の見方で残りの節を試し、その後は述語が無い。
+bool is_running_diag(std::string_view msg) {
+  return msg.find("実行中の述語は置き換えられない") != std::string_view::npos ||
+         msg.find("cannot replace a predicate that is running") != std::string_view::npos;
+}
+
+// BUG-12A（オーナー決定 A）: 直接の選択点下では削除・空化・入れ子 consult も predicate_running で拒否しロールバックする。
+// 最初から節の無い空の dynamic 述語の再読込と、once/1 下の再読込は許可する。
+void check_reconsult_running_refused() {
+  const std::string f = tmp_path("reconsult_open.pl");
+  const std::string d = tmp_path("reconsult_open_empty.pl");
+  const std::string e = tmp_path("reconsult_empty_dyn.pl");
+  const std::string p = tmp_path("reconsult_open_parent.pl");
+  write_file(f, "s(1).\ns(2).\n");
+  write_file(d, ":- dynamic(d/1).\nd(1).\nd(2).\n");
+  write_file(e, ":- dynamic(empty_d/1).\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(machine->consult(f) && machine->consult(d) && machine->consult(e), "running load");
+  write_file(f, "x.\n:- initialization(assertz(ran_init)).\n");
+  write_file(d, ":- dynamic(d/1).\n");
+  write_file(p, ":- consult('" + f + "').\n");
+  auto open_s = machine->query("s(X).");
+  mosa_test::check(open_s.kind == mosa::StopKind::Success && open_s.more, "s/1 leaves choice point");
+  mosa_test::check(!machine->consult(f) && is_running_diag(machine->diagnostic()),
+                   "delete reconsult refused under direct choice point: " + std::string{machine->diagnostic()});
+  mosa_test::check(!machine->consult(p) && is_running_diag(machine->diagnostic()),
+                   "nested delete reconsult refused under direct choice point: " + std::string{machine->diagnostic()});
+  mosa_test::check(machine->consult(e), "already-empty dynamic reconsult allowed under choice point");
+  mosa_test::check(holds(*machine, "s(1), s(2).") && gone(*machine, "x", "x/0") &&
+                       gone(*machine, "ran_init", "ran_init/0"),
+                   "refused delete reconsult rolls back completely");
+  auto open_d = machine->query("d(X).");
+  mosa_test::check(open_d.kind == mosa::StopKind::Success && open_d.more, "d/1 leaves choice point");
+  mosa_test::check(!machine->consult(d) && is_running_diag(machine->diagnostic()),
+                   "empty reconsult refused under direct choice point: " + std::string{machine->diagnostic()});
+  mosa_test::check(holds(*machine, "d(1), d(2)."), "refused empty reconsult keeps d/1 clauses");
+  std::ostringstream err;
+  std::streambuf* saved_err = std::cerr.rdbuf(err.rdbuf());
+  const bool findall_ok =
+      holds(*machine, "findall(X, (s(X), (X == 1 -> (consult('" + f +
+                          "') -> assertz(reloaded) ; assertz(refused)) ; true)), L), L == [1, 2].");
+  std::cerr.rdbuf(saved_err);
+  mosa_test::check(findall_ok && is_running_diag(err.str()), "consult/1 goal refuses delete under findall choice");
+  mosa_test::check(holds(*machine, "refused.") && gone(*machine, "reloaded", "reloaded/0") &&
+                       holds(*machine, "s(1), s(2).") && gone(*machine, "x", "x/0"),
+                   "consult/1 goal refusal keeps s/1 and rolls back x/0");
+  mosa_test::check(holds(*machine, "once(consult('" + f + "')).") && gone(*machine, "s(_)", "s/1") &&
+                       holds(*machine, "x.") && holds(*machine, "ran_init."),
+                   "once/1 allows delete reconsult when no choice point remains");
+}
+
+// run_parked（Impl::parked）経由の再読込では論理的更新ビューが働き、残りの節を試してから述語が消える。
 // モジュールのファイルの読み直しも、もう定義しない局所の述語を消す。
 void check_reconsult_open_and_module() {
   const std::string f = tmp_path("reconsult_open.pl");
+  const std::string wrap = tmp_path("reconsult_open_wrap.pl");
   write_file(f, "s(1).\ns(2).\n");
   auto machine = mosa::Machine::create();
   mosa_test::check(machine->consult(f), "open scan load");
   write_file(f, "x.\n");
-  mosa_test::check(holds(*machine, "findall(X, (s(X), (X == 1 -> consult('" + f + "') ; true)), L), L == [1, 2]."),
-                   "open scan keeps its clauses");
-  mosa_test::check(gone(*machine, "s(_)", "s/1"), "open scan reconsult removes s/1");
+  write_file(wrap, ":- consult('" + f + "'), true.\n");
+  mosa_test::check(holds(*machine, "findall(X, (s(X), (X == 1 -> consult('" + wrap + "') ; true)), L), L == [1, 2]."),
+                   "parked open scan keeps its clauses");
+  mosa_test::check(gone(*machine, "s(_)", "s/1") && holds(*machine, "x."), "parked open scan reconsult removes s/1");
   // 開いた走査のために残した静的な述語の枠へも、新しい動的な定義を始められる（2 度目の Codex レビュー P2）。
   const std::string g = tmp_path("reconsult_open_static.pl");
+  const std::string wrap_g = tmp_path("reconsult_open_static_wrap.pl");
   write_file(g, "t(1).\nt(2).\n");
   mosa_test::check(machine->consult(g), "open static load");
   write_file(g, "y.\n");
-  mosa_test::check(holds(*machine, "t(_), consult('" + g + "'), assertz(t(3)), !, findall(Y, t(Y), L), L == [3]."),
-                   "assert into a removed static predicate with an open scan");
+  write_file(wrap_g, ":- initialization(consult('" + g + "')).\n");
+  mosa_test::check(holds(*machine, "t(_), consult('" + wrap_g + "'), assertz(t(3)), !, findall(Y, t(Y), L), L == [3]."),
+                   "assert into a removed static predicate with a parked open scan");
   const std::string m = tmp_path("reconsult_module.pl");
   write_file(m, ":- module(rm, [f/0]).\nf.\ng.\n");
   mosa_test::check(machine->consult(m), "module load");
@@ -254,7 +310,7 @@ void check_reconsult_meta_and_phases() {
   mosa_test::check(machine->consult(f), "meta first load");
   write_file(f, ":- meta_predicate(p(0)).\n:- initialization(assertz((p(G) :- call(G)))).\n");
   mosa_test::check(machine->consult(f), "meta reconsult");
-  mosa_test::check(holds(*machine, "predicate_property(p(_), meta_predicate(p(0)))."), "reconsult keeps a new meta");
+  mosa_test::check(holds(*machine, "once(predicate_property(p(_), meta_predicate(p(0))))."), "reconsult keeps a new meta");
   // 入れ子の consult が宣言しても同じ（5 度目の Codex レビュー P2）。
   const std::string pa = tmp_path("reconsult_meta_a.pl");
   const std::string pb = tmp_path("reconsult_meta_b.pl");
@@ -264,7 +320,7 @@ void check_reconsult_meta_and_phases() {
   write_file(pb, ":- meta_predicate(r(0)).\n");
   write_file(pa, ":- consult('reconsult_meta_b.pl').\n:- initialization(assertz((r(G) :- call(G)))).\n");
   mosa_test::check(machine->consult(pa), "nested meta reconsult");
-  mosa_test::check(holds(*machine, "predicate_property(r(_), meta_predicate(r(0)))."), "nested reconsult keeps a meta");
+  mosa_test::check(holds(*machine, "once(predicate_property(r(_), meta_predicate(r(0))))."), "nested reconsult keeps a meta");
   const std::string top = tmp_path("reconsult_phase_top.pl");
   const std::string b = tmp_path("reconsult_phase_b.pl");
   write_file(b, ":- dynamic(q/1).\n");
@@ -292,6 +348,7 @@ int main() {
   check_reconsult_declaration_only();
   check_reconsult_init_raises();
   check_reconsult_parent_continues();
+  check_reconsult_running_refused();
   check_reconsult_open_and_module();
   check_reconsult_meta_and_phases();
   return mosa_test::failures();

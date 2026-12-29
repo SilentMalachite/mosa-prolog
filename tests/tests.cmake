@@ -119,6 +119,13 @@ add_test(NAME stack_deep_meta COMMAND ${CMAKE_COMMAND} -DMOSA=$<TARGET_FILE:mosa
   -P ${CMAKE_SOURCE_DIR}/tests/stack/deep_meta.cmake)
 set_tests_properties(stack_deep_meta PROPERTIES TIMEOUT 900 ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 
+# 1 MiB のスタックで、50,000 要素のリストと 30,000 段の連言を含む .lgt スイートを mosatest --suite で動かす（ADR 0011、BUG-12C）。
+add_test(NAME stack_deep_suite COMMAND ${CMAKE_COMMAND} -DMOSATEST=$<TARGET_FILE:mosatest>
+  -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/deep_suite -DSMALL_STACK=${CMAKE_SOURCE_DIR}/tests/stack/small_stack.cmake
+  -P ${CMAKE_SOURCE_DIR}/tests/stack/deep_suite.cmake)
+set_tests_properties(stack_deep_suite PROPERTIES TIMEOUT 900 RESOURCE_LOCK suite_scratch
+  ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
 # 差分テストの答えの字面（計画 Task 11）。深い項を既定のスタックで書けることまで見る。
 add_executable(answer_text_test tests/cpp/answer_text_test.cpp)
 target_include_directories(answer_text_test PRIVATE tests/cpp src/machine)

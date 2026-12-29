@@ -74,6 +74,7 @@ endforeach()
 # 追跡しても答えと選択点の深さが変わらず、DebugConsole の無い機械は箱を作らない（ADR 0028）。
 add_executable(debugger_test tests/cpp/debugger_test.cpp)
 target_include_directories(debugger_test PRIVATE tests/cpp src)
+target_compile_definitions(debugger_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(debugger_test PRIVATE mosa_lib)
 add_test(NAME debugger COMMAND $<TARGET_FILE:debugger_test>)
 # デバッガの a が問い合わせを止め、後始末を動かす（ADR 0028）。debugger_test から分けた。

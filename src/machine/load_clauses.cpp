@@ -32,13 +32,7 @@ bool keeps_clauses(const Impl& machine, std::uint32_t module, std::uint32_t name
 
 // この読み込みで初めて見る述語に、前の読み込みの生きた節が残っている。宣言が無ければ置き換える。
 bool take_over(Impl& machine, Predicate& predicate, PredKey key) {
-  for (const Entry& entry : machine.stack) {
-    if (entry.pick == Pick::Cleanup || entry.pick == Pick::Catch || entry.pick == Pick::CallCleanup) continue;
-    // once/1 と with_output_to/2 自身には別解がない。中のゴールが残した選択点は別の枠で調べる。
-    if (entry.pick == Pick::Once || entry.pick == Pick::Capture) continue;
-    // デバッガの番兵は consult/1 自身の箱でもあり、走っている述語ではない（ADR 0028）。再試行の印の下には本当の選択点が
-    // あるので、それはその選択点で断る。
-    if (entry.pick == Pick::DebugBox || entry.pick == Pick::DebugRedo) continue;
+  if (has_running_choice_point(machine)) {
     fail_load(machine, message_text(machine, "predicate_running"));
     return false;
   }
@@ -57,6 +51,19 @@ bool take_over(Impl& machine, Predicate& predicate, PredKey key) {
 }
 
 }  // namespace
+
+bool has_running_choice_point(const Impl& machine) {
+  for (const Entry& entry : machine.stack) {
+    if (entry.pick == Pick::Cleanup || entry.pick == Pick::Catch || entry.pick == Pick::CallCleanup) continue;
+    // once/1 と with_output_to/2 自身には別解がない。中のゴールが残した選択点は別の枠で調べる。
+    if (entry.pick == Pick::Once || entry.pick == Pick::Capture) continue;
+    // デバッガの番兵は consult/1 自身の箱でもあり、走っている述語ではない（ADR 0028）。再試行の印の下には本当の選択点が
+    // あるので、それはその選択点で断る。
+    if (entry.pick == Pick::DebugBox || entry.pick == Pick::DebugRedo) continue;
+    return true;
+  }
+  return false;
+}
 
 std::optional<Cell> refused_clause(Impl& machine, Cell term, const Clause& clause) {
   // 7.4 と iso-notes 7.4 の決定 A。足すと本体に届かない隠れ節になり、current_predicate/1 だけが真になる。
@@ -285,9 +292,14 @@ struct StalePreds {
   std::vector<PredKey> emptied;
 };
 
-StalePreds stale_preds(const Impl& machine, const FileNotes& notes, std::uint64_t started_at) {
+StalePreds stale_preds(const Impl& machine, const FileNotes& notes, std::uint64_t started_at, bool running_only = false) {
   if (notes.files.empty()) return {};
-  std::vector<std::uint32_t> files = notes.files;
+  std::vector<std::uint32_t> files;
+  files.reserve(notes.files.size());
+  for (const LoadedFile& item : notes.files) {
+    if (!running_only || item.check_running) files.push_back(item.file);
+  }
+  if (files.empty()) return {};
   std::sort(files.begin(), files.end());
   const std::vector<PredKey> given = sorted_keys(notes, true);
   const std::vector<PredKey> named = sorted_keys(notes, false);
@@ -324,7 +336,25 @@ void drop_declarations(Impl& machine, std::vector<PredKey> removed, std::vector<
   });
 }
 
+bool has_live_older_clause(const Predicate& predicate, std::uint64_t started_at) {
+  for (const Clause& clause : predicate.clauses) {
+    if (!clause.dead() && clause.born <= started_at) return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+bool has_running_stale(const Impl& machine, const FileNotes& notes, std::uint64_t started_at) {
+  if (!has_running_choice_point(machine)) return false;
+  const StalePreds stale = stale_preds(machine, notes, started_at, true);
+  if (!stale.removed.empty()) return true;
+  for (const PredKey key : stale.emptied) {
+    const Predicate* predicate = find_pred(machine, key);
+    if (predicate != nullptr && has_live_older_clause(*predicate, started_at)) return true;
+  }
+  return false;
+}
 
 // 定義した述語の持ち主は、書き留めた順に付け替えるので、最後に定義したファイルになる。
 void apply_file_notes(Impl& machine, FileNotes& notes, std::uint64_t started_at) {

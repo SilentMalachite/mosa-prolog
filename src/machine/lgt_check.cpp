@@ -67,9 +67,6 @@ bool compare_args(Machine& machine, std::string_view name, Cell cell, const std:
   return ordered(name, *first <=> *second);
 }
 
-bool check_goal(Machine& machine, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
-                std::string& note);
-
 bool check_variant(Machine& machine, Cell cell, const std::vector<VarName>& names,
                    const std::vector<Binding>& bindings) {
   const Cell left = resolved_arg(machine, cell, 0, names, bindings);
@@ -100,72 +97,94 @@ bool if_then(const Heap& heap, Cell cell) {
   return lgt_functor_is(heap, cell, "->", 2) || lgt_functor_is(heap, cell, "*->", 2);
 }
 
-// (C -> T ; E)、(C *-> T ; E) と else の無い (C -> T)。C の成否で T か E の一方だけを判定する。前は (C -> T) を選言の
-// 左として試し、T が偽なら E を判定した（7.8.8、レビュー R-H01）。(C -> T) にランナーの判定するゴールが無ければ、
-// 丸ごと 1 つのゴールとしてスクラッチで試す。分けると C の束縛が T に届かない（レビュー RV-I03）。成り立たなければ
-// C だけを試し、C が成り立てば T が偽なので else へ進まない。スクラッチの機械は毎回新しいので、C を 2 度動かしても
-// 前の副作用は残らない。
-bool check_branch(Machine& machine, Cell arrow, std::optional<Cell> other, const std::vector<VarName>& names,
-                  const std::vector<Binding>& bindings, std::string& note) {
-  const Heap& heap = machine.heap();
-  std::string ignored;
-  // 条件の例外と halt は、else へ進まずに表明の失敗にする。前は失敗と同じに扱い、E を判定した。
-  if (!lgt_has_special(heap, arrow)) {
-    const LgtScratchKind whole = plain_run(machine, arrow, names, bindings);
-    if (whole != LgtScratchKind::No) return whole == LgtScratchKind::Ok;
-    if (!other || plain_run(machine, heap.arg(arrow, 0), names, bindings) != LgtScratchKind::No) return false;
-    return check_goal(machine, *other, names, bindings, note);
-  }
-  if (check_goal(machine, heap.arg(arrow, 0), names, bindings, ignored)) {
-    return check_goal(machine, heap.arg(arrow, 1), names, bindings, note);
-  }
-  return other && check_goal(machine, *other, names, bindings, note);
-}
+struct CheckFrame {
+  enum class Kind { Eval, AndRight, OrRight, BranchAfterCond, AssertNote };
+  Kind kind = Kind::Eval;
+  Cell cell{};
+  Cell other{};
+  bool has_other = false;
+  std::string saved_note;
+};
 
-bool check_compound(Machine& machine, Cell cell, const std::vector<VarName>& names,
-                    const std::vector<Binding>& bindings, std::string& note) {
+void push_compound_check(Machine& machine, Cell cell, std::vector<CheckFrame>& todo, std::string& note,
+                         const std::vector<VarName>& names, const std::vector<Binding>& bindings, bool& ok) {
   const Heap& heap = machine.heap();
   const auto name = heap.atoms().name(heap.functor_atom(cell));
   const auto arity = heap.functor_arity(cell);
   if (name == "," && arity == 2) {
-    return check_goal(machine, heap.arg(cell, 0), names, bindings, note) &&
-           check_goal(machine, heap.arg(cell, 1), names, bindings, note);
+    todo.push_back(CheckFrame{CheckFrame::Kind::AndRight, heap.arg(cell, 1), {}, false, {}});
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 0), {}, false, {}});
+  } else if (name == ";" && arity == 2 && if_then(heap, heap.arg(cell, 0))) {
+    const Cell arrow = heap.deref(heap.arg(cell, 0));
+    const Cell other = heap.arg(cell, 1);
+    if (!lgt_has_special(heap, arrow)) {
+      const LgtScratchKind whole = plain_run(machine, arrow, names, bindings);
+      if (whole != LgtScratchKind::No) ok = whole == LgtScratchKind::Ok;
+      else if (plain_run(machine, heap.arg(arrow, 0), names, bindings) == LgtScratchKind::No) {
+        todo.push_back(CheckFrame{CheckFrame::Kind::Eval, other, {}, false, {}});
+      } else ok = false;
+      return;
+    }
+    todo.push_back(CheckFrame{CheckFrame::Kind::BranchAfterCond, heap.arg(arrow, 1), other, true, note});
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(arrow, 0), {}, false, {}});
+  } else if (name == ";" && arity == 2) {
+    todo.push_back(CheckFrame{CheckFrame::Kind::OrRight, heap.arg(cell, 1), {}, false, note});
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 0), {}, false, {}});
+  } else if (if_then(heap, cell)) {
+    if (!lgt_has_special(heap, cell)) {
+      ok = plain_run(machine, cell, names, bindings) == LgtScratchKind::Ok;
+      return;
+    }
+    todo.push_back(CheckFrame{CheckFrame::Kind::BranchAfterCond, heap.arg(cell, 1), {}, false, note});
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 0), {}, false, {}});
+  } else if (name == "assertion" && arity == 1) {
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 0), {}, false, {}});
+  } else if (name == "assertion" && arity == 2) {
+    todo.push_back(CheckFrame{CheckFrame::Kind::AssertNote, heap.arg(cell, 0), {}, false, {}});
+    todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 1), {}, false, {}});
+  } else if (name == "variant" && arity == 2) {
+    ok = check_variant(machine, cell, names, bindings);
+  } else if (name == "subsumes" && arity == 2) {
+    ok = check_subsumes(machine, cell, names, bindings);
+  } else if (arity == 2 && (name == "==" || name == "=~=" || name == "<" || name == "=<" || name == ">" || name == ">=")) {
+    ok = compare_args(machine, name, cell, names, bindings);
+  } else {
+    ok = plain_holds(machine, cell, names, bindings);
   }
-  if (name == ";" && arity == 2 && if_then(heap, heap.arg(cell, 0))) {
-    return check_branch(machine, heap.deref(heap.arg(cell, 0)), heap.arg(cell, 1), names, bindings, note);
-  }
-  // 選言の左右は同じ判定。左が失敗しても、その説明で右を不合格にしない。
-  if (name == ";" && arity == 2) {
-    std::string ignored;
-    if (check_goal(machine, heap.arg(cell, 0), names, bindings, ignored)) return true;
-    return check_goal(machine, heap.arg(cell, 1), names, bindings, note);
-  }
-  if (if_then(heap, cell)) return check_branch(machine, cell, std::nullopt, names, bindings, note);
-  if (name == "assertion" && arity == 1) return check_goal(machine, heap.arg(cell, 0), names, bindings, note);
-  if (name == "assertion" && arity == 2) {
-    if (check_goal(machine, heap.arg(cell, 1), names, bindings, note)) return true;
-    note = write_term(heap, machine.operators(), heap.arg(cell, 0), lgt_write_options(), names);
-    return false;
-  }
-  if (name == "variant" && arity == 2) return check_variant(machine, cell, names, bindings);
-  if (name == "subsumes" && arity == 2) {
-    return check_subsumes(machine, cell, names, bindings);
-  }
-  if (arity == 2 && (name == "==" || name == "=~=" || name == "<" || name == "=<" || name == ">" || name == ">=")) {
-    return compare_args(machine, name, cell, names, bindings);
-  }
-  return plain_holds(machine, cell, names, bindings);
 }
 
-bool check_goal(Machine& machine, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
+// 深い連言や選言を含む表明を 1 MiB のスタックで評価するため、明示的スタックで短絡評価と note の退避を行う（ADR 0011）。
+bool check_goal(Machine& machine, Cell root, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
                 std::string& note) {
-  const Heap& heap = machine.heap();
-  cell = heap.deref(cell);
-  if (atom_is(heap, cell, "true")) return true;
-  if (atom_is(heap, cell, "fail") || atom_is(heap, cell, "false")) return false;
-  if (cell.tag() == Tag::Atom) return plain_holds(machine, cell, names, bindings);
-  if (cell.tag() != Tag::Str) return false;
-  return check_compound(machine, cell, names, bindings, note);
+  std::vector<CheckFrame> todo;
+  todo.push_back(CheckFrame{CheckFrame::Kind::Eval, root, {}, false, {}});
+  bool ok = false;
+  while (!todo.empty()) {
+    CheckFrame frame = std::move(todo.back());
+    todo.pop_back();
+    if (frame.kind == CheckFrame::Kind::AndRight) {
+      if (ok) todo.push_back(CheckFrame{CheckFrame::Kind::Eval, frame.cell, {}, false, {}});
+    } else if (frame.kind == CheckFrame::Kind::OrRight) {
+      note = std::move(frame.saved_note);
+      if (!ok) todo.push_back(CheckFrame{CheckFrame::Kind::Eval, frame.cell, {}, false, {}});
+    } else if (frame.kind == CheckFrame::Kind::BranchAfterCond) {
+      note = std::move(frame.saved_note);
+      if (ok) todo.push_back(CheckFrame{CheckFrame::Kind::Eval, frame.cell, {}, false, {}});
+      else if (frame.has_other) todo.push_back(CheckFrame{CheckFrame::Kind::Eval, frame.other, {}, false, {}});
+      else ok = false;
+    } else if (frame.kind == CheckFrame::Kind::AssertNote) {
+      if (!ok) note = write_term(machine.heap(), machine.operators(), frame.cell, lgt_write_options(), names);
+    } else {
+      const Heap& heap = machine.heap();
+      const Cell cell = heap.deref(frame.cell);
+      if (atom_is(heap, cell, "true")) ok = true;
+      else if (atom_is(heap, cell, "fail") || atom_is(heap, cell, "false")) ok = false;
+      else if (cell.tag() == Tag::Atom) ok = plain_holds(machine, cell, names, bindings);
+      else if (cell.tag() != Tag::Str) ok = false;
+      else push_compound_check(machine, cell, todo, note, names, bindings, ok);
+    }
+  }
+  return ok;
 }
 
 }  // namespace

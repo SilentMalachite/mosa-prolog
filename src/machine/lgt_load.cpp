@@ -13,6 +13,7 @@
 #include "mosa/writer.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -67,25 +68,68 @@ bool goal_argument(std::string_view name, std::uint16_t arity, std::uint16_t ind
   return arity == 3 && (name == "bagof" || name == "setof");
 }
 
-// 呼び出し位置の {} だけを外す。arg/3 の {1,2,3} まで外すと項が (1,2,3) になる。
-Cell unwrap_curlies(Heap& heap, Cell cell) {
-  cell = heap.deref(cell);
-  if (functor_is(heap, cell, "{}", 1)) return unwrap_curlies(heap, heap.arg(cell, 0));
-  if (cell.tag() != Tag::Str) return cell;
+struct WalkTask {
+  bool build = false;
+  Cell cell{};
+};
+
+struct BuiltCell {
+  Cell cell{};
+  bool changed = false;
+};
+
+void build_unwrap(Heap& heap, Cell cell, std::vector<Cell>& values) {
   const auto name = heap.atoms().name(heap.functor_atom(cell));
   const auto arity = heap.functor_arity(cell);
-  bool any = false;
-  for (std::uint16_t index = 0; index < arity; ++index) {
-    if (goal_argument(name, arity, index)) any = true;
+  std::vector<Cell> args(arity);
+  bool changed = false;
+  for (std::uint16_t i = arity; i > 0; --i) {
+    const auto idx = static_cast<std::uint16_t>(i - 1);
+    const Cell orig = heap.arg(cell, idx);
+    if (goal_argument(name, arity, idx)) {
+      const Cell built = values.back();
+      values.pop_back();
+      args[idx] = built;
+      changed = changed || built.raw() != orig.raw();
+    } else {
+      args[idx] = orig;
+    }
   }
-  if (!any) return cell;
-  std::vector<Cell> args;
-  args.reserve(arity);
-  for (std::uint16_t index = 0; index < arity; ++index) {
-    const Cell arg = heap.arg(cell, index);
-    args.push_back(goal_argument(name, arity, index) ? unwrap_curlies(heap, arg) : arg);
+  values.push_back(changed ? heap.structure(heap.functor_atom(cell), args) : cell);
+}
+
+// 呼び出し位置の {} だけを外す。arg/3 の {1,2,3} まで外すと項が (1,2,3) になる。
+Cell unwrap_curlies(Heap& heap, Cell root) {
+  std::vector<WalkTask> todo{{false, root}};
+  std::vector<Cell> values;
+  while (!todo.empty()) {
+    const WalkTask task = todo.back();
+    todo.pop_back();
+    if (task.build) {
+      build_unwrap(heap, task.cell, values);
+      continue;
+    }
+    Cell cell = heap.deref(task.cell);
+    while (functor_is(heap, cell, "{}", 1)) cell = heap.deref(heap.arg(cell, 0));
+    if (cell.tag() != Tag::Str) {
+      values.push_back(cell);
+      continue;
+    }
+    const auto name = heap.atoms().name(heap.functor_atom(cell));
+    const auto arity = heap.functor_arity(cell);
+    bool any = false;
+    for (std::uint16_t index = 0; index < arity; ++index) any = any || goal_argument(name, arity, index);
+    if (!any) {
+      values.push_back(cell);
+      continue;
+    }
+    todo.push_back(WalkTask{true, cell});
+    for (std::uint16_t i = arity; i > 0; --i) {
+      const auto idx = static_cast<std::uint16_t>(i - 1);
+      if (goal_argument(name, arity, idx)) todo.push_back(WalkTask{false, heap.arg(cell, idx)});
+    }
   }
-  return heap.structure(heap.functor_atom(cell), args);
+  return values.back();
 }
 
 bool split_clause(const Heap& heap, Cell term, Cell& head, Cell& body) {
@@ -104,40 +148,69 @@ Cell strip_minus(const Heap& heap, Cell head) {
   return heap.deref(heap.arg(heap.deref(head), 0));
 }
 
-// 旗を節に残すと存在エラーになる。失敗に替えてから載せると、condition は別欄に入る。
-Cell silence_flag(Heap& heap, Cell cell, bool& found) {
-  cell = heap.deref(cell);
+void build_walk_node(Heap& heap, Cell cell, bool strip_user, std::vector<BuiltCell>& values) {
   if (cell.tag() == Tag::Lis) {
-    bool head_found = false;
-    bool tail_found = false;
-    const Cell head = silence_flag(heap, heap.list_head(cell), head_found);
-    const Cell tail = silence_flag(heap, heap.list_tail(cell), tail_found);
-    found = found || head_found || tail_found;
-    if (!head_found && !tail_found) return cell;
-    return heap.list(head, tail);
+    const BuiltCell tail = values.back();
+    values.pop_back();
+    const BuiltCell head = values.back();
+    values.pop_back();
+    const bool changed = head.changed || tail.changed;
+    values.push_back(changed ? BuiltCell{heap.list(head.cell, tail.cell), true} : BuiltCell{cell, false});
+    return;
   }
-  if (cell.tag() != Tag::Str) return cell;
-  if (functor_is(heap, cell, "current_logtalk_flag", 2)) {
-    found = true;
-    return heap.atom(heap.atoms().intern("fail"));
+  const auto arity = heap.functor_arity(cell);
+  const std::size_t base = values.size() - arity;
+  if (strip_user && arity == 2 && heap.atoms().name(heap.functor_atom(cell)) == "::" &&
+      atom_is(heap, values[base].cell, "user")) {
+    const Cell unwrapped = values[base + 1].cell;
+    values.resize(base);
+    values.push_back(BuiltCell{unwrapped, true});
+    return;
   }
-  bool any = false;
-  std::vector<Cell> args;
-  args.reserve(heap.functor_arity(cell));
-  for (std::uint16_t index = 0; index < heap.functor_arity(cell); ++index) {
-    bool child = false;
-    args.push_back(silence_flag(heap, heap.arg(cell, index), child));
-    any = any || child;
+  bool changed = false;
+  for (std::size_t i = base; i < values.size(); ++i) changed = changed || values[i].changed;
+  Cell built = cell;
+  if (changed) {
+    std::vector<Cell> args;
+    args.reserve(arity);
+    for (std::size_t i = base; i < values.size(); ++i) args.push_back(values[i].cell);
+    built = heap.structure(heap.functor_atom(cell), args);
   }
-  if (!any) return cell;
-  found = true;
-  return heap.structure(heap.functor_atom(cell), args);
+  values.resize(base);
+  values.push_back(BuiltCell{built, changed});
 }
 
-Cell silence_flag(Heap& heap, Cell cell) {
-  bool found = false;
-  return silence_flag(heap, cell, found);
+Cell walk_rewrite(Heap& heap, Cell root, bool strip_user) {
+  std::vector<WalkTask> todo{{false, root}};
+  std::vector<BuiltCell> values;
+  while (!todo.empty()) {
+    const WalkTask task = todo.back();
+    todo.pop_back();
+    if (task.build) {
+      build_walk_node(heap, task.cell, strip_user, values);
+      continue;
+    }
+    const Cell cell = heap.deref(task.cell);
+    if (cell.tag() == Tag::Lis) {
+      todo.push_back(WalkTask{true, cell});
+      todo.push_back(WalkTask{false, heap.list_tail(cell)});
+      todo.push_back(WalkTask{false, heap.list_head(cell)});
+    } else if (cell.tag() != Tag::Str) {
+      values.push_back(BuiltCell{cell, false});
+    } else if (!strip_user && functor_is(heap, cell, "current_logtalk_flag", 2)) {
+      values.push_back(BuiltCell{heap.atom(heap.atoms().intern("fail")), true});
+    } else {
+      todo.push_back(WalkTask{true, cell});
+      for (std::uint16_t i = heap.functor_arity(cell); i > 0; --i) {
+        todo.push_back(WalkTask{false, heap.arg(cell, static_cast<std::uint16_t>(i - 1))});
+      }
+    }
+  }
+  return values.back().cell;
 }
+
+// 旗を節に残すと存在エラーになる。失敗に替えてから載せると、condition は別欄に入る。
+Cell silence_flag(Heap& heap, Cell cell) { return walk_rewrite(heap, cell, false); }
 
 enum class GateMark { None, If, Elif, Else, Endif };
 
@@ -249,23 +322,7 @@ bool test_arity(const Heap& heap, Cell head, int& arity) {
 }
 
 // user::目標は利用者述語。モジュール修飾を残すと、機械は :: を知らないので読めない。
-Cell strip_user_scope(Heap& heap, Cell cell) {
-  cell = heap.deref(cell);
-  if (cell.tag() == Tag::Lis) {
-    return heap.list(strip_user_scope(heap, heap.list_head(cell)), strip_user_scope(heap, heap.list_tail(cell)));
-  }
-  if (cell.tag() != Tag::Str) return cell;
-  const auto arity = heap.functor_arity(cell);
-  std::vector<Cell> args;
-  args.reserve(arity);
-  for (std::uint16_t index = 0; index < arity; ++index) {
-    args.push_back(strip_user_scope(heap, heap.arg(cell, index)));
-  }
-  if (arity == 2 && heap.atoms().name(heap.functor_atom(cell)) == "::" && atom_is(heap, args[0], "user")) {
-    return args[1];
-  }
-  return heap.structure(heap.functor_atom(cell), args);
-}
+Cell strip_user_scope(Heap& heap, Cell cell) { return walk_rewrite(heap, cell, true); }
 
 std::string machine_text(Heap& heap, OperatorTable operators, Cell term, const std::vector<VarName>& names,
                          bool clause) {

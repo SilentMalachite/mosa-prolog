@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace mosa {
 namespace {
@@ -57,31 +58,41 @@ bool is_nil(const Heap& heap, Cell cell) {
   return cell.tag() == Tag::Atom && heap.atoms().name(static_cast<std::uint32_t>(cell.raw() >> 3)) == "[]";
 }
 
-// 循環するリストは、同じセルの組に戻ったら成り立つとみる。前は止まらなかった（レビュー M-51）。組は一度通った
-// ものだけを持つ。前に通った組の結果は、偽ならそこで全体が偽になっているので、真とみてよい。
-bool approx_walk(const Heap& heap, Cell left, Cell right, std::set<std::pair<std::uint64_t, std::uint64_t>>& seen) {
-  left = heap.deref(left);
-  right = heap.deref(right);
-  while (left.tag() == Tag::Lis && right.tag() == Tag::Lis) {
-    if (!seen.emplace(left.raw(), right.raw()).second) return true;
-    if (!approx_walk(heap, heap.list_head(left), heap.list_head(right), seen)) return false;
-    left = heap.deref(heap.list_tail(left));
-    right = heap.deref(heap.list_tail(right));
+// 循環するリストは、同じセルの組に戻ったら成り立つとみる。前は止まらなかった（レビュー M-51）。
+// 深い入れ子リストでも 1 MiB のスタックを超えないよう明示的スタックで辿る（ADR 0011）。
+bool approx_walk(const Heap& heap, Cell first, Cell second) {
+  std::set<std::pair<std::uint64_t, std::uint64_t>> seen;
+  std::vector<std::pair<Cell, Cell>> todo{{first, second}};
+  while (!todo.empty()) {
+    Cell left = heap.deref(todo.back().first);
+    Cell right = heap.deref(todo.back().second);
+    todo.pop_back();
+    bool cycled = false;
+    while (left.tag() == Tag::Lis && right.tag() == Tag::Lis) {
+      if (!seen.emplace(left.raw(), right.raw()).second) {
+        cycled = true;
+        break;
+      }
+      todo.emplace_back(heap.list_head(left), heap.list_head(right));
+      left = heap.deref(heap.list_tail(left));
+      right = heap.deref(heap.list_tail(right));
+    }
+    if (cycled) continue;
+    if (is_nil(heap, left) || is_nil(heap, right)) {
+      if (!is_nil(heap, left) || !is_nil(heap, right)) return false;
+      continue;
+    }
+    const auto a = lgt_as_number(heap, left);
+    const auto b = lgt_as_number(heap, right);
+    if (!a || !b || !approx_number(*a, *b)) return false;
   }
-  if (is_nil(heap, left) || is_nil(heap, right)) return is_nil(heap, left) && is_nil(heap, right);
-  const auto first = lgt_as_number(heap, left);
-  const auto second = lgt_as_number(heap, right);
-  if (!first || !second) return false;
-  return approx_number(*first, *second);
+  return true;
 }
 
 }  // namespace
 
 // lgtunit の (=~=)/2 は数どうしか、同じ長さの数のリストどうしを要素ごとに比べる。
 // 変数と数でないものは lgtunit では誤りを投げるが、表明としてはどちらも不成立なので偽を返す。
-bool approx(const Heap& heap, Cell left, Cell right) {
-  std::set<std::pair<std::uint64_t, std::uint64_t>> seen;
-  return approx_walk(heap, left, right, seen);
-}
+bool approx(const Heap& heap, Cell left, Cell right) { return approx_walk(heap, left, right); }
 
 }  // namespace mosa

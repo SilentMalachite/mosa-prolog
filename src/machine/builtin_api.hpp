@@ -146,6 +146,9 @@ void set_debug(Impl& machine, bool on, DebugMode mode);
 [[nodiscard]] bool spied_name(const Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity);
 // as の別名の取り込みの後、置いた鍵が今指す述語の名前を引き直して SpyKey::via に置く（レビュー RV-I04）。
 void respell_spies(Impl& machine);
+// 失敗した読み込みの巻き戻し前に、ロード前からあったスパイポイントが一時モジュールへ書き換えられていれば元へ戻す。
+void restore_retargeted_spies(Impl& machine, const std::vector<SpyKey>& saved_spies,
+                              const std::vector<Module>& saved_modules);
 // スパイポイントを 1 つ置く（on）か外す。変わったときだけ真。spy/1、nospy/1 と、コマンドの + と - が使う。
 [[nodiscard]] bool set_spy(Impl& machine, const SpyKey& key, bool on);
 // ポートのコマンドの + と -。文脈 context から見た name/arity に、spy/1 と nospy/1 の Name/Arity と同じ引き当てで

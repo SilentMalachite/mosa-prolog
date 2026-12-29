@@ -81,24 +81,28 @@ struct PrologLoad {
   std::uint64_t variable = 0;
 };
 
-void scan_goal(const Heap& heap, Cell cell, std::vector<PrologLoad>& loads,
+void scan_goal(const Heap& heap, Cell root, std::vector<PrologLoad>& loads,
                std::vector<std::pair<std::uint64_t, std::string>>& names) {
-  cell = heap.deref(cell);
-  if (functor_is(heap, cell, ",", 2)) {
-    scan_goal(heap, heap.arg(cell, 0), loads, names);
-    scan_goal(heap, heap.arg(cell, 1), loads, names);
-    return;
+  std::vector<Cell> todo{root};
+  while (!todo.empty()) {
+    const Cell cell = heap.deref(todo.back());
+    todo.pop_back();
+    if (functor_is(heap, cell, ",", 2)) {
+      todo.push_back(heap.arg(cell, 1));
+      todo.push_back(heap.arg(cell, 0));
+      continue;
+    }
+    if (functor_is(heap, cell, "atom_concat", 3)) {
+      const Cell file = heap.deref(heap.arg(cell, 1));
+      if (file.tag() != Tag::Atom) continue;
+      names.emplace_back(heap.deref(heap.arg(cell, 2)).raw(), std::string{atom_text(heap, file)});
+      continue;
+    }
+    if (!functor_is(heap, cell, "$lgt_load_prolog_file", 1)) continue;
+    PrologLoad load;
+    load.variable = heap.deref(heap.arg(cell, 0)).raw();
+    loads.push_back(std::move(load));
   }
-  if (functor_is(heap, cell, "atom_concat", 3)) {
-    const Cell file = heap.deref(heap.arg(cell, 1));
-    if (file.tag() != Tag::Atom) return;
-    names.emplace_back(heap.deref(heap.arg(cell, 2)).raw(), std::string{atom_text(heap, file)});
-    return;
-  }
-  if (!functor_is(heap, cell, "$lgt_load_prolog_file", 1)) return;
-  PrologLoad load;
-  load.variable = heap.deref(heap.arg(cell, 0)).raw();
-  loads.push_back(std::move(load));
 }
 
 void take_initialization(const Heap& heap, Cell term, std::vector<std::string>& files) {

@@ -62,9 +62,15 @@ struct FileDef {
 // metas は、テキストが既にある述語へ meta_predicate と宣言した鍵。その述語を消すとき、宣言を保留の表へ移す。
 // 印（meta_declared）は入れ子の consult の後で親の印へ戻るので使えない（5 度目の Codex レビュー P2）。
 // declared は、テキストが discontiguous か multifile と宣言した鍵。消す述語の古い宣言は、宣言し直していなければ外す。
+struct LoadedFile {
+  std::uint32_t file = 0;
+  // 直接の選択点の下（run_parked の外）で読まれたファイルか。真なら削除・空化を predicate_running で断る。
+  bool check_running = false;
+};
+
 struct FileNotes {
   std::vector<FileDef> defined;
-  std::vector<std::uint32_t> files;
+  std::vector<LoadedFile> files;
   std::vector<PredKey> metas;
   std::vector<PredKey> declared;
   std::size_t applied = 0;
@@ -132,6 +138,10 @@ void hand_up_snapshots(LoadSnapshots& parent, LoadSnapshots& own);
 void hand_up_notes(LoadSnapshots& parent, LoadSnapshots& own);
 // テキストが predicate に節を与えたか（clauses）dynamic と宣言したことを書き留める（ADR 0020）。
 void note_defined(const Impl& machine, LoadSnapshots& snapshots, const Predicate& predicate, bool clauses);
+// 直接の実行スタック（machine.stack）に、実行中とみなす選択点が残っているか（take_over と同じ判定）。
+[[nodiscard]] bool has_running_choice_point(const Impl& machine);
+// check_running なファイルが、生きた旧節を消す（removed または旧節のある emptied）場合に真（BUG-12A）。
+[[nodiscard]] bool has_running_stale(const Impl& machine, const FileNotes& notes, std::uint64_t started_at);
 // 定義は load_clauses.cpp。一番外の読み込みが成功したとき、読み終えたファイルが前に定義し、この読み込みのテキストが
 // 定義しなかった述語を消し、定義した述語をそのファイルのものにする（ADR 0020）。started_at はその読み込みの始めの
 // Impl::db_generation。

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -56,28 +57,24 @@ bool control_goal(std::string_view name, std::uint16_t arity) {
   return arity == 1 && (name == "\\+" || name == "once" || name == "call" || name == "{}");
 }
 
-GoalMix mix_of(const Heap& heap, Cell cell, std::vector<std::uint64_t>& seen) {
-  cell = heap.deref(cell);
-  if (cell.tag() != Tag::Str) return GoalMix::Plain;
-  for (const auto raw : seen) {
-    if (raw == cell.raw()) return GoalMix::Plain;
-  }
-  const auto name = heap.atoms().name(heap.functor_atom(cell));
-  const auto arity = heap.functor_arity(cell);
-  if (runner_functor(name, arity)) return GoalMix::Runner;
-  if (update_functor(name, arity)) return GoalMix::Update;
-  if (!control_goal(name, arity)) return GoalMix::Plain;
-  seen.push_back(cell.raw());
+GoalMix mix_of(const Heap& heap, Cell root) {
+  std::unordered_set<std::uint64_t> seen;
+  std::vector<Cell> todo{root};
   GoalMix found = GoalMix::Plain;
-  for (std::uint16_t index = 0; index < arity; ++index) {
-    const GoalMix child = mix_of(heap, heap.arg(cell, index), seen);
-    if (child == GoalMix::Runner) {
-      found = GoalMix::Runner;
-      break;
+  while (!todo.empty()) {
+    const Cell cell = heap.deref(todo.back());
+    todo.pop_back();
+    if (cell.tag() != Tag::Str) continue;
+    if (!seen.insert(cell.raw()).second) continue;
+    const auto name = heap.atoms().name(heap.functor_atom(cell));
+    const auto arity = heap.functor_arity(cell);
+    if (runner_functor(name, arity)) return GoalMix::Runner;
+    if (update_functor(name, arity)) found = GoalMix::Update;
+    if (!control_goal(name, arity)) continue;
+    for (std::uint16_t index = arity; index > 0; --index) {
+      todo.push_back(heap.arg(cell, static_cast<std::uint16_t>(index - 1)));
     }
-    if (child == GoalMix::Update) found = GoalMix::Update;
   }
-  seen.pop_back();
   return found;
 }
 
@@ -86,10 +83,7 @@ GoalMix mix_of(const Heap& heap, Cell cell, std::vector<std::uint64_t>& seen) {
 // 平たい連言を分けると、後の束縛を字面で読み戻して前の項の変数が別セルになる。
 // ランナー目標の無い選言も機械に任せる。前は Disj の節点になり、左が成功すると右の枝へ戻らず、forall/2 は
 // Plain でない生成側を断った（レビュー M-49）。呼び手は , と ; の 2 引数の項だけを渡す。
-bool one_activation(const Heap& heap, Cell cell) {
-  std::vector<std::uint64_t> seen;
-  return mix_of(heap, cell, seen) != GoalMix::Runner;
-}
+bool one_activation(const Heap& heap, Cell cell) { return mix_of(heap, cell) != GoalMix::Runner; }
 
 // ランナー目標が無い -> は -1。機械の if-then に残し、条件のカットを移さない。
 int build_runner_if(Prog& prog, const Heap& heap, const OperatorTable& ops, Cell cell,
@@ -160,9 +154,8 @@ int build_node(Prog& prog, const Heap& heap, const OperatorTable& ops, Cell cell
 
 int build_runner_if(Prog& prog, const Heap& heap, const OperatorTable& ops, Cell cell,
                     const std::vector<VarName>& names) {
-  std::vector<std::uint64_t> seen;
   // 子にランナー目標が無い。条件のカットは機械の if-then に残す。
-  if (mix_of(heap, cell, seen) != GoalMix::Runner) return -1;
+  if (mix_of(heap, cell) != GoalMix::Runner) return -1;
   Node node;
   node.kind = NodeKind::If;
   node.left = build_node(prog, heap, ops, heap.arg(cell, 0), names);
@@ -205,10 +198,9 @@ int build_runner_soft(Prog& prog, const Heap& heap, const OperatorTable& ops, Ce
   if (arrow.tag() != Tag::Str || heap.functor_arity(arrow) != 2) return -1;
   const auto op = heap.atoms().name(heap.functor_atom(arrow));
   if (op != "->" && op != "*->") return -1;
-  std::vector<std::uint64_t> seen;
   // ランナー目標の無い選言は機械の query のままにする（one_activation）。
-  if (mix_of(heap, cell, seen) != GoalMix::Runner) return -1;
-  if (mix_of(heap, arrow, seen) != GoalMix::Runner) return build_pick(prog, heap, ops, cell, op, names);
+  if (mix_of(heap, cell) != GoalMix::Runner) return -1;
+  if (mix_of(heap, arrow) != GoalMix::Runner) return build_pick(prog, heap, ops, cell, op, names);
   // 条件か then にランナー目標がある *-> は、条件をやり直す節点が無い。前と同じく選言にする（open-items）。
   if (op != "->") return -1;
   Node node;
@@ -219,10 +211,7 @@ int build_runner_soft(Prog& prog, const Heap& heap, const OperatorTable& ops, Ce
   return add_node(prog, std::move(node));
 }
 
-bool runner_item(const Heap& heap, Cell cell) {
-  std::vector<std::uint64_t> seen;
-  return mix_of(heap, cell, seen) == GoalMix::Runner;
-}
+bool runner_item(const Heap& heap, Cell cell) { return mix_of(heap, cell) == GoalMix::Runner; }
 
 // 名前のある変数は本体の names で書くので、項ごとに書いて貼っても同じ変数のまま。名前の無い変数は _ で 1 度しか出ない。
 int plain_run(Prog& prog, const Heap& heap, const OperatorTable& ops, const std::vector<Cell>& items,
@@ -240,15 +229,18 @@ int plain_run(Prog& prog, const Heap& heap, const OperatorTable& ops, const std:
 // 分ける形と右へ入れ子の Conj は今のままにする。
 // 左に入れ子の連言も平らにする。(A, B), C のままだと外の連言が A の query のやり直しを持ち、B の assertion を次の解で
 // 動かし直さない（レビュー M-49）。連言は結合的で、括弧の中のカットも節のカットなので、並べ直しても意味は変わらない。
-void conj_items(const Heap& heap, Cell cell, std::vector<Cell>& items) {
-  cell = heap.deref(cell);
-  while (lgt_functor_is(heap, cell, ",", 2)) {
-    const Cell first = heap.deref(heap.arg(cell, 0));
-    if (lgt_functor_is(heap, first, ",", 2)) conj_items(heap, first, items);
-    else items.push_back(first);
-    cell = heap.deref(heap.arg(cell, 1));
+void conj_items(const Heap& heap, Cell root, std::vector<Cell>& items) {
+  std::vector<Cell> todo{root};
+  while (!todo.empty()) {
+    const Cell cell = heap.deref(todo.back());
+    todo.pop_back();
+    if (lgt_functor_is(heap, cell, ",", 2)) {
+      todo.push_back(heap.arg(cell, 1));
+      todo.push_back(heap.arg(cell, 0));
+    } else {
+      items.push_back(cell);
+    }
   }
-  items.push_back(cell);
 }
 
 int build_conj(Prog& prog, const Heap& heap, const OperatorTable& ops, Cell cell, const std::vector<VarName>& names) {

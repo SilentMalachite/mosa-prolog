@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -81,48 +82,59 @@ Cell parse_saved(Machine& machine, std::string_view text, bool& ok) {
   return parsed.term;
 }
 
-Cell swap_list(Machine& machine, Cell cell, const std::vector<VarName>& names, const std::vector<Saved>& saved,
-               std::vector<std::uint64_t>& stack);
-
-Cell swap_saved(Machine& machine, Cell cell, const std::vector<VarName>& names, const std::vector<Saved>& saved,
-                std::vector<std::uint64_t>& stack) {
-  Heap& heap = machine.heap();
-  cell = heap.deref(cell);
-  if (heap.unbound(cell)) {
-    for (const VarName& var : names) {
-      if (var.cell.raw() != cell.raw()) continue;
-      const Saved* slot = find_saved(saved, var.name);
-      if (slot == nullptr) return cell;
-      bool ok = false;
-      const Cell term = parse_saved(machine, slot->term, ok);
-      return ok ? term : cell;
+Cell swap_saved(Machine& machine, Cell root, const std::vector<VarName>& names, const std::vector<Saved>& saved) {
+  if (saved.empty() || names.empty()) return machine.heap().deref(root);
+  struct Frame { bool build; Cell cell; };
+  struct Out { Cell cell; bool changed; };
+  std::unordered_set<std::uint64_t> active;
+  std::vector<Frame> todo{{false, root}};
+  std::vector<Out> vals;
+  while (!todo.empty()) {
+    const auto [build, raw] = todo.back();
+    todo.pop_back();
+    Heap& heap = machine.heap();
+    if (build) {
+      active.erase(raw.raw());
+      const std::size_t arity = raw.tag() == Tag::Lis ? 2 : heap.functor_arity(raw);
+      const std::size_t base = vals.size() - arity;
+      bool ch = false;
+      for (std::size_t i = base; i < vals.size(); ++i) ch = ch || vals[i].changed;
+      Cell res = raw;
+      if (ch && raw.tag() == Tag::Lis) res = heap.list(vals[base].cell, vals[base + 1].cell);
+      else if (ch) {
+        std::vector<Cell> args;
+        args.reserve(arity);
+        for (std::size_t i = base; i < vals.size(); ++i) args.push_back(vals[i].cell);
+        res = heap.structure(heap.functor_atom(raw), args);
+      }
+      vals.resize(base);
+      vals.push_back(Out{res, ch});
+      continue;
     }
-    return cell;
+    const Cell cell = heap.deref(raw);
+    if (heap.unbound(cell)) {
+      const Saved* slot = nullptr;
+      for (const VarName& v : names) {
+        if (v.cell.raw() == cell.raw()) { slot = find_saved(saved, v.name); break; }
+      }
+      bool ok = false;
+      const Cell term = slot != nullptr ? parse_saved(machine, slot->term, ok) : cell;
+      vals.push_back(ok ? Out{term, true} : Out{cell, false});
+    } else if ((cell.tag() != Tag::Lis && cell.tag() != Tag::Str) || !active.insert(cell.raw()).second) {
+      vals.push_back(Out{cell, false});
+    } else {
+      todo.push_back(Frame{true, cell});
+      if (cell.tag() == Tag::Lis) {
+        todo.push_back(Frame{false, heap.list_tail(cell)});
+        todo.push_back(Frame{false, heap.list_head(cell)});
+      } else {
+        for (std::uint16_t i = heap.functor_arity(cell); i > 0; --i) {
+          todo.push_back(Frame{false, heap.arg(cell, static_cast<std::uint16_t>(i - 1))});
+        }
+      }
+    }
   }
-  if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) return cell;
-  for (const auto seen : stack) {
-    if (seen == cell.raw()) return cell;
-  }
-  stack.push_back(cell.raw());
-  const Cell built = cell.tag() == Tag::Lis ? swap_list(machine, cell, names, saved, stack)
-                                            : [&] {
-                                                std::vector<Cell> args;
-                                                args.reserve(heap.functor_arity(cell));
-                                                for (std::uint16_t index = 0; index < heap.functor_arity(cell); ++index) {
-                                                  args.push_back(swap_saved(machine, heap.arg(cell, index), names, saved, stack));
-                                                }
-                                                return heap.structure(heap.functor_atom(cell), args);
-                                              }();
-  stack.pop_back();
-  return built;
-}
-
-Cell swap_list(Machine& machine, Cell cell, const std::vector<VarName>& names, const std::vector<Saved>& saved,
-               std::vector<std::uint64_t>& stack) {
-  Heap& heap = machine.heap();
-  const Cell head = swap_saved(machine, heap.list_head(cell), names, saved, stack);
-  const Cell tail = swap_saved(machine, heap.list_tail(cell), names, saved, stack);
-  return heap.list(head, tail);
+  return vals.back().cell;
 }
 
 struct SavedText {
@@ -312,21 +324,25 @@ void exec_disj(Machine& machine, const Prog& prog, int index, Env& env) {
 
 // 節点の下に、束縛を作るか利用者とライブラリの述語を呼ぶ節点（query の字面、^^、forall/2 の生成側）があるか。
 // assertion/1,2 と variant/2 などの判定は、結果の成否だけを見る。
-bool may_bind(const Prog& prog, int index) {
-  if (index < 0 || static_cast<std::size_t>(index) >= prog.nodes.size()) return false;
-  const Node& node = prog.nodes[static_cast<std::size_t>(index)];
-  switch (node.kind) {
-    case NodeKind::Assert:
-    case NodeKind::Variant:
-    case NodeKind::Subsumes:
-    case NodeKind::Approx: return false;
-    case NodeKind::Conj:
-    case NodeKind::Disj:
-    case NodeKind::If:
-    case NodeKind::Soft:
-      return may_bind(prog, node.left) || may_bind(prog, node.right) || may_bind(prog, node.other);
-    default: return true;
+bool may_bind(const Prog& prog, int root) {
+  std::vector<int> todo{root};
+  while (!todo.empty()) {
+    const int index = todo.back();
+    todo.pop_back();
+    if (index < 0 || static_cast<std::size_t>(index) >= prog.nodes.size()) continue;
+    const Node& node = prog.nodes[static_cast<std::size_t>(index)];
+    if (node.kind == NodeKind::Assert || node.kind == NodeKind::Variant ||
+        node.kind == NodeKind::Subsumes || node.kind == NodeKind::Approx) continue;
+    if (node.kind == NodeKind::Conj || node.kind == NodeKind::Disj ||
+        node.kind == NodeKind::If || node.kind == NodeKind::Soft) {
+      todo.push_back(node.other);
+      todo.push_back(node.right);
+      todo.push_back(node.left);
+      continue;
+    }
+    return true;
   }
+  return false;
 }
 
 // 選択点を残すと then の失敗で親が条件をやり直す。成功した解だけで then を実行する。then が判定だけなら、外の
@@ -649,8 +665,7 @@ bool thrown_expected(Machine& machine, const Env& env, const LgtWant& want) {
   if (env.stop.kind != StopKind::Exception) return false;
   const LgtParsed parsed = lgt_parse_term(machine, want.detail);
   if (!parsed.ok) return false;
-  std::vector<std::uint64_t> stack;
-  const Cell expected = swap_saved(machine, parsed.term, parsed.names, env.saved, stack);
+  const Cell expected = swap_saved(machine, parsed.term, parsed.names, env.saved);
   const Heap& heap = machine.heap();
   if (want.kind == LgtKind::Ball) return lgt_subsumes(heap, expected, env.stop.exception);
   if (want.kind == LgtKind::Error) return error_ball(heap, env.stop.exception, expected);

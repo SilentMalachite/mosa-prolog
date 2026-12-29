@@ -56,27 +56,6 @@ Verdict ask_text(Machine& machine, std::string_view goal) {
   return Verdict::No;
 }
 
-// 呼び出しの位置だけ見る。普通の述語の引数はデータなので、旗があっても呼び出さない。
-bool calls_special(const Heap& heap, Cell cell) {
-  cell = heap.deref(cell);
-  if (cell.tag() != Tag::Str) return false;
-  const auto name = heap.atoms().name(heap.functor_atom(cell));
-  const auto arity = heap.functor_arity(cell);
-  if (name == "current_logtalk_flag" && arity == 2) return true;
-  if (name == "::" || name == "^^") return true;
-  if (name == "predicate_property" && arity == 2) return true;
-  if ((name == "," || name == ";" || name == "->" || name == "*->") && arity == 2) {
-    return calls_special(heap, heap.arg(cell, 0)) || calls_special(heap, heap.arg(cell, 1));
-  }
-  if ((name == "\\+" || name == "call" || name == "once" || name == "{}") && arity == 1) {
-    return calls_special(heap, heap.arg(cell, 0));
-  }
-  if (name == "catch" && arity == 3) {
-    return calls_special(heap, heap.arg(cell, 0)) || calls_special(heap, heap.arg(cell, 2));
-  }
-  return false;
-}
-
 Verdict property_cond(Machine& machine, const Heap& heap, Cell cell) {
   const Cell pred = heap.deref(heap.arg(cell, 0));
   const Cell prop = heap.deref(heap.arg(cell, 1));
@@ -112,17 +91,13 @@ Cell unsupported(Heap& heap) {
   return make(heap, "throw", std::array<Cell, 1>{heap.atom(heap.atoms().intern(unsupported_ball))});
 }
 
-Cell rewrite(Machine& machine, Heap& heap, Cell cell);
-
 // 印は変数の捕まえ手にも捕まえさせない。ほかの球は ISO の catch/3 のとおり捕まえ手と単一化し、合わなければ投げ直す。
 // 回復は call/1 で包み、元の catch/3 と同じく切りを外へ出さない。
-Cell guarded_catch(Machine& machine, Heap& heap, Cell cell) {
-  const Cell goal = rewrite(machine, heap, heap.arg(cell, 0));
-  const Cell recovery = rewrite(machine, heap, heap.arg(cell, 2));
+Cell guarded_catch(Heap& heap, Cell goal, Cell catcher, Cell recovery) {
   const Cell ball = heap.fresh_ref();
   const Cell marker = heap.atom(heap.atoms().intern(unsupported_ball));
   const Cell other = make(heap, "\\==", std::array<Cell, 2>{ball, marker});
-  const Cell caught = make(heap, "=", std::array<Cell, 2>{ball, heap.arg(cell, 1)});
+  const Cell caught = make(heap, "=", std::array<Cell, 2>{ball, catcher});
   const Cell test = make(heap, ",", std::array<Cell, 2>{other, caught});
   const Cell then = make(heap, "->", std::array<Cell, 2>{test, make(heap, "call", std::array<Cell, 1>{recovery})});
   const Cell choose = make(heap, ";", std::array<Cell, 2>{then, make(heap, "throw", std::array<Cell, 1>{ball})});
@@ -139,29 +114,83 @@ Cell rewrite_special(Machine& machine, Heap& heap, Cell cell, std::string_view n
   return unsupported(heap);
 }
 
-// 旗、:: と predicate_property/2 は実行せずに真偽を決め、true か fail か印を投げるゴールに置き換える。残りは
-// 一つの問いにする。部分ごとに問うと左の束縛が右に届かず、(C -> T ; E) は T の失敗で E へ進んだ（レビュー M-52）。
-Cell rewrite(Machine& machine, Heap& heap, Cell cell) {
-  cell = heap.deref(cell);
-  if (!calls_special(heap, cell)) return cell;
+struct CondTask {
+  bool build = false;
+  Cell cell{};
+};
+
+struct CondBuilt {
+  Cell cell{};
+  bool changed = false;
+};
+
+void build_cond_node(Heap& heap, Cell cell, std::vector<CondBuilt>& values) {
   const std::uint32_t functor = heap.functor_atom(cell);
   const std::string name{heap.atoms().name(functor)};
   const auto arity = heap.functor_arity(cell);
-  if ((name == "," || name == ";" || name == "->" || name == "*->") && arity == 2) {
-    const Cell left = rewrite(machine, heap, heap.arg(cell, 0));
-    const Cell right = rewrite(machine, heap, heap.arg(cell, 1));
-    return heap.structure(functor, std::array<Cell, 2>{left, right});
+  if (name == "catch" && arity == 3) {
+    const CondBuilt recovery = values.back();
+    values.pop_back();
+    const CondBuilt goal = values.back();
+    values.pop_back();
+    const bool changed = goal.changed || recovery.changed;
+    values.push_back(changed ? CondBuilt{guarded_catch(heap, goal.cell, heap.arg(cell, 1), recovery.cell), true}
+                             : CondBuilt{cell, false});
+  } else if (arity == 2) {
+    const CondBuilt right = values.back();
+    values.pop_back();
+    const CondBuilt left = values.back();
+    values.pop_back();
+    const bool changed = left.changed || right.changed;
+    values.push_back(changed ? CondBuilt{heap.structure(functor, std::array<Cell, 2>{left.cell, right.cell}), true}
+                             : CondBuilt{cell, false});
+  } else {
+    const CondBuilt inner = values.back();
+    values.pop_back();
+    if (!inner.changed) values.push_back(CondBuilt{cell, false});
+    else if (name == "{}") values.push_back(CondBuilt{make(heap, "call", std::array<Cell, 1>{inner.cell}), true});
+    else values.push_back(CondBuilt{heap.structure(functor, std::array<Cell, 1>{inner.cell}), true});
   }
-  if ((name == "\\+" || name == "call" || name == "once") && arity == 1) {
-    return heap.structure(functor, std::array<Cell, 1>{rewrite(machine, heap, heap.arg(cell, 0))});
+}
+
+// 旗、:: と predicate_property/2 をボトムアップで一度に置き換える。事前の calls_special を廃し、深い条件でも
+// O(N) 時間・定数 C++ スタックにする（レビュー M-52、ADR 0011）。
+Cell rewrite(Machine& machine, Heap& heap, Cell root) {
+  std::vector<CondTask> todo{{false, root}};
+  std::vector<CondBuilt> values;
+  while (!todo.empty()) {
+    const CondTask task = todo.back();
+    todo.pop_back();
+    if (task.build) {
+      build_cond_node(heap, task.cell, values);
+      continue;
+    }
+    const Cell cell = heap.deref(task.cell);
+    if (cell.tag() != Tag::Str) {
+      values.push_back(CondBuilt{cell, false});
+      continue;
+    }
+    const auto name = heap.atoms().name(heap.functor_atom(cell));
+    const auto arity = heap.functor_arity(cell);
+    if ((name == "current_logtalk_flag" && arity == 2) || name == "::" || name == "^^" ||
+        (name == "predicate_property" && arity == 2)) {
+      values.push_back(CondBuilt{rewrite_special(machine, heap, cell, name, arity), true});
+    } else if ((name == "," || name == ";" || name == "->" || name == "*->") && arity == 2) {
+      todo.push_back(CondTask{true, cell});
+      todo.push_back(CondTask{false, heap.arg(cell, 1)});
+      todo.push_back(CondTask{false, heap.arg(cell, 0)});
+    } else if ((name == "\\+" || name == "call" || name == "once" || name == "{}") && arity == 1) {
+      todo.push_back(CondTask{true, cell});
+      todo.push_back(CondTask{false, heap.arg(cell, 0)});
+    } else if (name == "catch" && arity == 3) {
+      todo.push_back(CondTask{true, cell});
+      todo.push_back(CondTask{false, heap.arg(cell, 2)});
+      todo.push_back(CondTask{false, heap.arg(cell, 0)});
+    } else {
+      values.push_back(CondBuilt{cell, false});
+    }
   }
-  // {Goal} は中を Prolog のゴールとして呼ぶ。ここでは call/1 に置き換えて切りを外へ出さない。前の評価も中を別の問い
-  // にしていたので、切りは外へ届かなかった。
-  if (name == "{}" && arity == 1) {
-    return make(heap, "call", std::array<Cell, 1>{rewrite(machine, heap, heap.arg(cell, 0))});
-  }
-  if (name == "catch" && arity == 3) return guarded_catch(machine, heap, cell);
-  return rewrite_special(machine, heap, cell, name, arity);
+  return values.back().cell;
 }
 
 Verdict eval_goal(Machine& machine, Heap& heap, const OperatorTable& ops, Cell cell) {

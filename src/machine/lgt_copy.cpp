@@ -9,18 +9,13 @@
 #include "internal.hpp"
 
 #include <array>
+#include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace mosa {
 namespace {
-
-const Cell* copied_seen(const std::vector<std::pair<std::uint64_t, Cell>>& seen, std::uint64_t raw) {
-  for (const auto& item : seen) {
-    if (item.first == raw) return &item.second;
-  }
-  return nullptr;
-}
 
 Cell copy_atom(Impl& dst, const Impl& src, Cell cell) {
   const auto name = src.atoms.name(static_cast<std::uint32_t>(cell.raw() >> 3));
@@ -33,46 +28,73 @@ Cell copy_number(Impl& dst, const Impl& src, Cell cell) {
   return dst.heap.integer(src.heap.integer_value(cell));
 }
 
-Cell copy_goal(Impl& src, Impl& dst, Cell cell, std::vector<std::pair<std::uint64_t, Cell>>& seen);
+struct CopyTask {
+  bool build = false;
+  Cell cell{};
+  Cell hole{};
+};
 
-Cell copy_compound(Impl& src, Impl& dst, Cell cell, std::vector<std::pair<std::uint64_t, Cell>>& seen) {
-  const Cell hole = dst.heap.fresh_ref();
-  seen.emplace_back(cell.raw(), hole);
+void build_copied(Impl& src, Impl& dst, const CopyTask& task, std::vector<Cell>& values) {
   Cell real;
-  if (cell.tag() == Tag::Lis) {
-    const Cell head = copy_goal(src, dst, src.heap.list_head(cell), seen);
-    const Cell tail = copy_goal(src, dst, src.heap.list_tail(cell), seen);
+  if (task.cell.tag() == Tag::Lis) {
+    const Cell tail = values.back();
+    values.pop_back();
+    const Cell head = values.back();
+    values.pop_back();
     real = dst.heap.list(head, tail);
   } else {
-    const auto arity = src.heap.functor_arity(cell);
-    std::vector<Cell> args;
-    args.reserve(arity);
-    for (std::uint16_t index = 0; index < arity; ++index) {
-      args.push_back(copy_goal(src, dst, src.heap.arg(cell, index), seen));
-    }
-    const auto name = src.atoms.name(src.heap.functor_atom(cell));
-    real = dst.heap.structure(dst.atoms.intern(name), args);
+    const auto arity = src.heap.functor_arity(task.cell);
+    const std::size_t base = values.size() - arity;
+    const auto name = src.atoms.name(src.heap.functor_atom(task.cell));
+    real = dst.heap.structure(dst.atoms.intern(name), std::span<const Cell>(values.data() + base, arity));
+    values.resize(base);
   }
-  dst.heap.bind(hole, real);
-  return hole;
+  dst.heap.bind(task.hole, real);
+  values.push_back(task.hole);
 }
 
-Cell copy_goal(Impl& src, Impl& dst, Cell cell, std::vector<std::pair<std::uint64_t, Cell>>& seen) {
-  cell = src.heap.deref(cell);
-  const bool share = src.heap.unbound(cell) || cell.tag() == Tag::Lis || cell.tag() == Tag::Str;
-  if (share) {
-    if (const Cell* found = copied_seen(seen, cell.raw())) return *found;
+// 1 MiB のスタックで深い項や長いリストを写せるよう明示的スタックで反復し、共有・循環も O(1) の表で辿る（ADR 0011）。
+Cell copy_goal(Impl& src, Impl& dst, Cell root, std::unordered_map<std::uint64_t, Cell>& seen) {
+  std::vector<CopyTask> todo{{false, root, {}}};
+  std::vector<Cell> values;
+  while (!todo.empty()) {
+    const CopyTask task = todo.back();
+    todo.pop_back();
+    if (task.build) {
+      build_copied(src, dst, task, values);
+      continue;
+    }
+    const Cell cell = src.heap.deref(task.cell);
+    if (src.heap.unbound(cell)) {
+      const auto [it, fresh] = seen.emplace(cell.raw(), Cell{});
+      if (fresh) it->second = dst.heap.fresh_ref();
+      values.push_back(it->second);
+    } else if (cell.tag() == Tag::Atom) {
+      values.push_back(copy_atom(dst, src, cell));
+    } else if (is_integer_tag(cell.tag()) || cell.tag() == Tag::Float) {
+      // Big を下の空のセルにすると、写した節とゴールが黙って別の項になる（ADR 0025）。
+      values.push_back(copy_number(dst, src, cell));
+    } else if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) {
+      values.push_back(Cell{});
+    } else {
+      const auto [it, fresh] = seen.emplace(cell.raw(), Cell{});
+      if (!fresh) {
+        values.push_back(it->second);
+        continue;
+      }
+      it->second = dst.heap.fresh_ref();
+      todo.push_back(CopyTask{true, cell, it->second});
+      if (cell.tag() == Tag::Lis) {
+        todo.push_back(CopyTask{false, src.heap.list_tail(cell), {}});
+        todo.push_back(CopyTask{false, src.heap.list_head(cell), {}});
+      } else {
+        for (std::uint16_t index = src.heap.functor_arity(cell); index > 0; --index) {
+          todo.push_back(CopyTask{false, src.heap.arg(cell, static_cast<std::uint16_t>(index - 1)), {}});
+        }
+      }
+    }
   }
-  if (src.heap.unbound(cell)) {
-    const Cell fresh = dst.heap.fresh_ref();
-    seen.emplace_back(cell.raw(), fresh);
-    return fresh;
-  }
-  if (cell.tag() == Tag::Atom) return copy_atom(dst, src, cell);
-  // Big を下の空のセルにすると、写した節とゴールが黙って別の項になる（ADR 0025）。
-  if (is_integer_tag(cell.tag()) || cell.tag() == Tag::Float) return copy_number(dst, src, cell);
-  if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) return {};
-  return copy_compound(src, dst, cell, seen);
+  return values.empty() ? Cell{} : values.back();
 }
 
 Stop copied_stop(Machine& scratch, Cell goal) {
@@ -119,7 +141,7 @@ bool compile_copied(Impl& src, Impl& dst, const Clause& clause, Clause& out) {
   std::vector<Cell> slots;
   const Cell head = ir_to_term(src, clause.head, slots, false, shared_terms(clause));
   const Cell body = ir_to_term(src, *clause.body, slots, true, shared_terms(clause));
-  std::vector<std::pair<std::uint64_t, Cell>> seen;
+  std::unordered_map<std::uint64_t, Cell> seen;
   const Cell copied_head = copy_goal(src, dst, head, seen);
   const Cell copied_body = copy_goal(src, dst, body, seen);
   const std::array<Cell, 2> args{copied_head, copied_body};
@@ -179,7 +201,7 @@ LgtScratch lgt_run_copied_goal(Machine& main, Machine& scratch, Cell goal) {
   Impl& src = engine_impl(main);
   Impl& dst = engine_impl(scratch);
   plant_user_clauses(src, dst);
-  std::vector<std::pair<std::uint64_t, Cell>> seen;
+  std::unordered_map<std::uint64_t, Cell> seen;
   const Cell copied = copy_goal(src, dst, goal, seen);
   return carried_back(main, scratch, copied_stop(scratch, copied));
 }

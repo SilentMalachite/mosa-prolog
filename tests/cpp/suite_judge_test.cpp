@@ -258,6 +258,31 @@ void check_scratch_flags(const std::filesystem::path& root) {
                "\ttest(rm16_trace_gc, all(current_prolog_flag(trace_gc, true))) :- set_prolog_flag(trace_gc, true).");
 }
 
+// BUG-12C: 長いリストと深い連言・入れ子リストでも lgt_* 経路が壊れずに全件通過する。
+void check_deep_terms(const std::filesystem::path& root) {
+  std::string list20k = "1";
+  for (int i = 1; i < 20000; ++i) list20k += ",1";
+  std::string rconj10k = "true";
+  for (int i = 1; i < 10000; ++i) rconj10k += ",true";
+  std::string lconj10k = std::string(9999, '(') + "true";
+  for (int i = 1; i < 10000; ++i) lconj10k += ",true)";
+  std::string nest5k = std::string(5000, '[') + "1.0" + std::string(5000, ']');
+  std::string clauses =
+      "\tbig_data([" + list20k + "]).\n"
+      "\ttest(deep_load_list, true) :- big_data(L), length(L, 20000), {user::true}.\n"
+      "\ttest(deep_copy_list, true) :- member(_M, [1, 2]), L = [" + list20k +
+      "], assertion(true), L == [" + list20k + "].\n"
+      "\ttest(deep_error_list, error(my_err([" + list20k + "]))) :- assertion(true), throw(error(my_err([" + list20k +
+      "]), _)).\n"
+      "\ttest(deep_right_conj, true) :- (" + rconj10k + "), {user::true}, assertion(true).\n"
+      "\ttest(deep_left_conj, true) :- (" + lconj10k + "), assertion(true).\n"
+      "\ttest(deep_check, true((" + rconj10k + ", X == 1))) :- X = 1.\n"
+      "\ttest(deep_cond, true, [condition((" + rconj10k + ", predicate_property(atom(_), built_in)))]) :- true.\n"
+      "\t:- uses(lgtunit, [op(700, xfx, =~=)]).\n"
+      "\ttest(deep_approx, true(L =~= L)) :- L = " + nest5k + ".\n";
+  check_passes(root, "deep_terms", clauses);
+}
+
 }  // namespace
 
 int main() {
@@ -274,6 +299,7 @@ int main() {
     check_comparisons(root);
     check_scratch_flags(root);
     check_bindings_after_runner(root);
+    check_deep_terms(root);
   }
   return mosa_test::failures();
 }

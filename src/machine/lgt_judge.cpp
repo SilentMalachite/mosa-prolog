@@ -21,6 +21,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -108,64 +110,103 @@ Parsed parse_term(Machine& machine, std::string_view text) {
   return parsed;
 }
 
-const Binding* find_binding(const std::vector<Binding>& bindings, std::string_view name) {
-  for (const Binding& binding : bindings) {
-    if (binding.name == name) return &binding;
-  }
-  return nullptr;
-}
+struct BuiltCell {
+  Cell cell{};
+  bool changed = false;
+  bool cyclic = false;
+};
 
-const VarName* find_var(const std::vector<VarName>& names, Cell cell) {
+struct ResolveTask {
+  bool build = false;
+  Cell cell{};
+};
+
+struct ResolveState {
+  std::unordered_map<std::uint64_t, Cell> vars;
+  std::unordered_set<std::uint64_t> active;
+  std::unordered_map<std::uint64_t, BuiltCell> memo;
+};
+
+std::unordered_map<std::uint64_t, Cell> build_resolve_vars(Heap& heap, const std::vector<VarName>& names,
+                                                           const std::vector<Binding>& bindings) {
+  std::unordered_map<std::string_view, Cell> bound;
+  bound.reserve(bindings.size());
+  for (const Binding& binding : bindings) bound.emplace(binding.name, binding.variable);
+  std::unordered_map<std::uint64_t, Cell> vars;
   for (const VarName& var : names) {
-    if (var.cell.raw() == cell.raw()) return &var;
+    if (const auto it = bound.find(var.name); it != bound.end()) vars.emplace(var.cell.raw(), heap.deref(it->second));
   }
-  return nullptr;
+  return vars;
 }
 
-bool on_stack(const std::vector<std::uint64_t>& stack, std::uint64_t raw) {
-  for (const auto seen : stack) {
-    if (seen == raw) return true;
-  }
-  return false;
-}
-
-Cell resolve_compound(Heap& heap, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
-                      std::vector<std::uint64_t>& stack);
-
-// クエリの変数と、結果の形を読み直した変数は別セル。名前で解のセルへ戻す。
-Cell resolve_term(Heap& heap, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
-                  std::vector<std::uint64_t>& stack) {
-  cell = heap.deref(cell);
-  if (heap.unbound(cell)) {
-    if (const VarName* var = find_var(names, cell)) {
-      if (const Binding* binding = find_binding(bindings, var->name)) return heap.deref(binding->variable);
-    }
-    return cell;
-  }
-  if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) return cell;
-  if (on_stack(stack, cell.raw())) return cell;
-  return resolve_compound(heap, cell, names, bindings, stack);
-}
-
-Cell resolve_compound(Heap& heap, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
-                      std::vector<std::uint64_t>& stack) {
-  stack.push_back(cell.raw());
-  Cell built;
+void build_resolved(Heap& heap, Cell cell, ResolveState& state, std::vector<BuiltCell>& values) {
+  state.active.erase(cell.raw());
+  BuiltCell result{cell, false, false};
   if (cell.tag() == Tag::Lis) {
-    const Cell head = resolve_term(heap, heap.list_head(cell), names, bindings, stack);
-    const Cell tail = resolve_term(heap, heap.list_tail(cell), names, bindings, stack);
-    built = heap.list(head, tail);
+    const BuiltCell tail = values.back();
+    values.pop_back();
+    const BuiltCell head = values.back();
+    values.pop_back();
+    result.changed = head.changed || tail.changed;
+    result.cyclic = head.cyclic || tail.cyclic;
+    if (result.changed) result.cell = heap.list(head.cell, tail.cell);
   } else {
     const auto arity = heap.functor_arity(cell);
-    std::vector<Cell> args;
-    args.reserve(arity);
-    for (std::uint16_t index = 0; index < arity; ++index) {
-      args.push_back(resolve_term(heap, heap.arg(cell, index), names, bindings, stack));
+    const std::size_t base = values.size() - arity;
+    for (std::size_t i = base; i < values.size(); ++i) {
+      result.changed = result.changed || values[i].changed;
+      result.cyclic = result.cyclic || values[i].cyclic;
     }
-    built = heap.structure(heap.functor_atom(cell), args);
+    if (result.changed) {
+      std::vector<Cell> args;
+      args.reserve(arity);
+      for (std::size_t i = base; i < values.size(); ++i) args.push_back(values[i].cell);
+      result.cell = heap.structure(heap.functor_atom(cell), args);
+    }
+    values.resize(base);
   }
-  stack.pop_back();
-  return built;
+  // 循環で打ち切った部分木を memo に置くと、別経路からの再展開結果を取り違えうる。
+  if (!result.cyclic) state.memo.emplace(cell.raw(), result);
+  values.push_back(result);
+}
+
+// クエリの変数と、結果の形を読み直した変数は別セル。名前で解のセルへ戻す（ADR 0011: 非再帰）。
+Cell resolve_term(Heap& heap, Cell root, const std::vector<VarName>& names, const std::vector<Binding>& bindings) {
+  ResolveState state;
+  state.vars = build_resolve_vars(heap, names, bindings);
+  if (state.vars.empty()) return heap.deref(root);
+  std::vector<ResolveTask> todo{{false, root}};
+  std::vector<BuiltCell> values;
+  while (!todo.empty()) {
+    const ResolveTask task = todo.back();
+    todo.pop_back();
+    if (task.build) {
+      build_resolved(heap, task.cell, state, values);
+      continue;
+    }
+    const Cell cell = heap.deref(task.cell);
+    if (heap.unbound(cell)) {
+      const auto it = state.vars.find(cell.raw());
+      values.push_back(it != state.vars.end() ? BuiltCell{it->second, true, false} : BuiltCell{cell, false, false});
+    } else if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) {
+      values.push_back(BuiltCell{cell, false, false});
+    } else if (const auto it = state.memo.find(cell.raw()); it != state.memo.end()) {
+      values.push_back(it->second);
+    } else if (!state.active.insert(cell.raw()).second) {
+      values.push_back(BuiltCell{cell, false, true});
+    } else {
+      todo.push_back(ResolveTask{true, cell});
+      if (cell.tag() == Tag::Lis) {
+        todo.push_back(ResolveTask{false, heap.list_tail(cell)});
+        todo.push_back(ResolveTask{false, heap.list_head(cell)});
+      } else {
+        for (std::uint16_t index = heap.functor_arity(cell); index > 0; --index) {
+          todo.push_back(ResolveTask{false, heap.arg(cell, static_cast<std::uint16_t>(index - 1))});
+        }
+      }
+    }
+  }
+  return values.back().cell;
 }
 
 struct Step {
@@ -231,24 +272,25 @@ bool special_call(const Heap& heap, Cell cell) {
   return name == "=~=" && arity == 2;
 }
 
-bool contains_special(const Heap& heap, Cell cell, std::vector<std::uint64_t>& stack) {
-  cell = heap.deref(cell);
-  if (special_call(heap, cell)) return true;
-  if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) return false;
-  if (on_stack(stack, cell.raw())) return false;
-  stack.push_back(cell.raw());
-  bool found = false;
-  if (cell.tag() == Tag::Lis) {
-    found = contains_special(heap, heap.list_head(cell), stack) ||
-            contains_special(heap, heap.list_tail(cell), stack);
-  } else {
-    const auto arity = heap.functor_arity(cell);
-    for (std::uint16_t index = 0; index < arity && !found; ++index) {
-      found = contains_special(heap, heap.arg(cell, index), stack);
+bool contains_special(const Heap& heap, Cell root) {
+  std::unordered_set<std::uint64_t> seen;
+  std::vector<Cell> todo{root};
+  while (!todo.empty()) {
+    const Cell cell = heap.deref(todo.back());
+    todo.pop_back();
+    if (special_call(heap, cell)) return true;
+    if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) continue;
+    if (!seen.insert(cell.raw()).second) continue;
+    if (cell.tag() == Tag::Lis) {
+      todo.push_back(heap.list_tail(cell));
+      todo.push_back(heap.list_head(cell));
+    } else {
+      for (std::uint16_t index = heap.functor_arity(cell); index > 0; --index) {
+        todo.push_back(heap.arg(cell, static_cast<std::uint16_t>(index - 1)));
+      }
     }
   }
-  stack.pop_back();
-  return found;
+  return false;
 }
 
 // 試験が変えた Prolog の旗をスクラッチの機械にも写す。前は既定の旗で始め、set_prolog_flag(unknown, fail) の後の
@@ -273,8 +315,7 @@ void copy_prolog_flags(const Machine& main, Machine& scratch) {
 LgtScratch scratch_run(Machine& main, std::string_view goal, const std::vector<Binding>& bindings) {
   const Parsed parsed = parse_term(main, goal);
   if (!parsed.ok) return {};
-  std::vector<std::uint64_t> stack;
-  const Cell resolved = resolve_term(main.heap(), parsed.term, parsed.names, bindings, stack);
+  const Cell resolved = resolve_term(main.heap(), parsed.term, parsed.names, bindings);
   auto scratch = Machine::create();
   for (const OpDef& op : main.operators().entries()) {
     if (scratch->operators().define(op.priority, op.specifier, op.name) != OpResult::Ok) continue;
@@ -484,8 +525,7 @@ LgtParsed lgt_parse_term(Machine& machine, std::string_view text) {
 }
 
 Cell lgt_resolve_term(Heap& heap, Cell cell, const std::vector<VarName>& names, const std::vector<Binding>& bindings) {
-  std::vector<std::uint64_t> stack;
-  return resolve_term(heap, cell, names, bindings, stack);
+  return resolve_term(heap, cell, names, bindings);
 }
 
 LgtScratch lgt_scratch_run(Machine& machine, std::string_view goal, const std::vector<Binding>& bindings) {
@@ -562,14 +602,10 @@ bool lgt_text_has_special(Machine& machine, std::string_view text) {
   if (text.empty()) return false;
   const Parsed parsed = parse_term(machine, text);
   if (!parsed.ok) return false;
-  std::vector<std::uint64_t> stack;
-  return contains_special(machine.heap(), parsed.term, stack);
+  return contains_special(machine.heap(), parsed.term);
 }
 
-bool lgt_has_special(const Heap& heap, Cell cell) {
-  std::vector<std::uint64_t> stack;
-  return contains_special(heap, cell, stack);
-}
+bool lgt_has_special(const Heap& heap, Cell cell) { return contains_special(heap, cell); }
 
 // (=~=)/2 は演算子だけを、このファイルの表に足す。述語としては登録しない。:- if の枝はまだ選ばれていないので、
 // 読みの表には枝を問わず足し（後ろの項を読むため）、機械に入れるかは枝が選ばれてから決める。

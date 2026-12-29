@@ -453,9 +453,35 @@ bool spied_name(const Impl& machine, std::uint32_t context, std::uint32_t name, 
 }
 
 void respell_spies(Impl& machine) {
+  // 失敗した読み込みで消えた新規モジュールのスパイポイントを残すと、nospy/1 が existence_error(module, M) で
+  // 外せなくなる。既存モジュール（user/system を含む）のスパイポイントは iso-notes のとおり残す。
+  std::erase_if(machine.debug.spies, [&](const SpyKey& placed) {
+    return placed.module != machine.user_module && placed.module != machine.system_module &&
+           find_module(machine, placed.module) == nullptr;
+  });
   for (SpyKey& placed : machine.debug.spies) {
     const SpyKey now = key_for(machine, placed.module, placed.name, placed.arity);
     placed.via = now.name == placed.name ? std::nullopt : std::optional<std::uint32_t>{now.name};
+  }
+}
+
+void restore_retargeted_spies(Impl& machine, const std::vector<SpyKey>& saved_spies,
+                              const std::vector<Module>& saved_modules) {
+  // ロード前からあった鍵が一時モジュールへ書き換えられたとき、モジュール表を戻す前に同じ述語を指す孤児から元の鍵を戻す。
+  const auto survived = [&](std::uint32_t mod) {
+    if (mod == machine.user_module || mod == machine.system_module) return true;
+    return std::any_of(saved_modules.begin(), saved_modules.end(), [&](const Module& m) { return m.name == mod; });
+  };
+  std::vector<SpyKey> orphans;
+  for (const SpyKey& placed : machine.debug.spies) {
+    if (!survived(placed.module)) orphans.push_back(placed);
+  }
+  if (orphans.empty()) return;
+  for (const SpyKey& old : saved_spies) {
+    if (!survived(old.module) || spied(machine, old.module, old.name, old.arity)) continue;
+    const bool moved = std::any_of(orphans.begin(), orphans.end(),
+                                   [&](const SpyKey& orphan) { return same_spy(machine, old, orphan); });
+    if (moved) machine.debug.spies.push_back(old);
   }
 }
 
