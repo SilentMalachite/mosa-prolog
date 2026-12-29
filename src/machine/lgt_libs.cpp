@@ -55,6 +55,8 @@ void import_library(Machine& machine, std::string_view name) {
 
 }  // namespace
 
+std::span<const std::string_view> lgt_suite_libraries() { return suite_libraries; }
+
 void lgt_import_libraries(Machine& machine) {
   for (const std::string_view name : suite_libraries) import_library(machine, name);
 }

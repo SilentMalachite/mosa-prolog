@@ -5,6 +5,7 @@
 #include "mosa/machine.hpp"
 
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,8 @@ void lgt_io_cleanup(const LgtIo& io);
 void lgt_arm_super(Machine& machine, const LgtIo& io);
 void lgt_disarm_super(Machine& machine);
 void lgt_load_tester(Machine& machine, const LgtIo& io);
+// テストの機械の user へ取り込む 6 ライブラリの一覧。lgt_libs.cpp。
+[[nodiscard]] std::span<const std::string_view> lgt_suite_libraries();
 // テストの機械の user へ lists、apply、between、format、strings、japanese を取り込む。lgt_libs.cpp。
 void lgt_import_libraries(Machine& machine);
 [[nodiscard]] LgtSuper lgt_run_super(Machine& machine, const LgtIo& io, std::string_view goal);

@@ -12,6 +12,7 @@
 #include "project.hpp"
 
 #include "../machine/diff.hpp"
+#include "../machine/lgt_io.hpp"
 #include "mosa/messages.hpp"
 #include "mosa/heap_option.hpp"
 #include "mosa/path_text.hpp"
@@ -170,6 +171,32 @@ bool catalog_libraries(std::vector<Library>& libraries, std::string& fatal, std:
   return true;
 }
 
+// .lgt スイートが組込として呼ぶ標準ライブラリ 6 本を、MOSA_LIB の有無によらず同梱する（H-7）。
+bool suite_libraries(std::vector<Library>& libraries, std::string& fatal, std::size_t heap_limit) {
+  TranslationLog log;  // 例外巻き戻しでも machine より長生きさせる
+  auto machine = Machine::create(heap_limit);
+  Impl& impl = engine_impl(*machine);
+  std::string directives;
+  for (const std::string_view name : lgt_suite_libraries()) {
+    directives += ":- use_module(library(" + std::string{name} + "), []).\n";
+  }
+  bool loaded = false;
+  {
+    TranslationScope scope(impl, log);
+    loaded = load_source(impl, directives).ok;
+  }
+  if (!loaded) {
+    fatal = message_text(impl, "mosac_catalog_missing", {std::string{machine->diagnostic()}});
+    return false;
+  }
+  if (log.files.empty()) return true;
+  const std::vector<std::string> keys = embed_keys(log);
+  for (std::size_t index = 0; index < log.files.size(); ++index) {
+    if (log.files[index].library) libraries.push_back(Library{library_name(keys[index]), log.files[index].text});
+  }
+  return true;
+}
+
 // 試験のファイル 1 つを翻訳する。どの機械でも読めない原文（source.loads が偽）は両方の側が同じに失敗するので、
 // 黙って単位の無い欄にする。組み立てられないか翻訳のときだけ読めなければ、単位の無い欄にして標準エラーに知らせる。
 Entry translate_one(const std::filesystem::path& file, std::size_t number, Project& project,
@@ -271,6 +298,9 @@ Project translate_units(std::string_view dir, const ProjectOptions& options) {
     std::vector<Library> libraries;
     std::string fatal;
     if (!catalog_libraries(libraries, fatal, options.heap_limit)) return fail_with(fatal);
+    const bool has_lgt = std::any_of(files.begin(), files.end(),
+                                     [](const std::filesystem::path& file) { return file.extension() == ".lgt"; });
+    if (has_lgt && !suite_libraries(libraries, fatal, options.heap_limit)) return fail_with(fatal);
     for (std::size_t number = 0; number < files.size(); ++number) {
       entries.push_back(translate_one(files[number], number, project, libraries, options.heap_limit));
     }
