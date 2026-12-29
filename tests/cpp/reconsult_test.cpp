@@ -327,6 +327,34 @@ void check_reconsult_running_edge_cases() {
                    "edge d: empty_r/1 and dead_r/1 removed");
 }
 
+// BUG-12A 二次レビュー修正: ensure_loaded の削除後に後続子ファイルが initialization 例外で load_kept を立てても、
+// 直接の選択点下では ensure_loaded 完了時点で predicate_running として即拒否・巻き戻しする。
+void check_reconsult_ensure_load_kept() {
+  const std::string t1 = tmp_path("reconsult_ek_throw.pl");
+  const std::string t2 = tmp_path("reconsult_ek_throw2.pl");
+  const std::string e1 = tmp_path("reconsult_ek_e1.pl");
+  const std::string parent = tmp_path("reconsult_ek_parent.pl");
+  write_file(t1, ":- initialization(throw(oops)).\n");
+  write_file(t2, ":- assertz(ek_ran_after).\n:- initialization(throw(oops)).\n");
+  write_file(e1, "se_k(1).\nse_k(2).\n:- consult('reconsult_ek_throw.pl').\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(!machine->consult(e1) && holds(*machine, "se_k(1), se_k(2)."),
+                   "ek initial consult keeps se_k/1 via load_kept");
+  write_file(e1, "x_ek.\n");
+  write_file(parent, ":- ensure_loaded('reconsult_ek_e1.pl').\n:- consult('reconsult_ek_throw2.pl').\n");
+  auto open = machine->query("se_k(X).");
+  mosa_test::check(open.kind == mosa::StopKind::Success && open.more, "ek open choice point");
+  mosa_test::check(!machine->consult(parent) && is_running_diag(machine->diagnostic()),
+                   "ek ensure_loaded delete + throwing child refused with predicate_running: " +
+                       std::string{machine->diagnostic()});
+  mosa_test::check(holds(*machine, "se_k(1), se_k(2).") && gone(*machine, "x_ek", "x_ek/0") &&
+                       gone(*machine, "ek_ran_after", "ek_ran_after/0"),
+                   "ek refusal keeps se_k/1 and skips later directives");
+  mosa_test::check(holds(*machine, "once(ensure_loaded('" + e1 + "')).") &&
+                       gone(*machine, "se_k(_)", "se_k/1") && holds(*machine, "x_ek."),
+                   "ek prepared rolled back so ensure_loaded succeeds after closing choice point");
+}
+
 // run_parked（Impl::parked）経由の再読込では論理的更新ビューが働き、残りの節を試してから述語が消える。
 // モジュールのファイルの読み直しも、もう定義しない局所の述語を消す。
 void check_reconsult_open_and_module() {
@@ -406,6 +434,7 @@ int main() {
   check_reconsult_parent_continues();
   check_reconsult_running_refused();
   check_reconsult_running_edge_cases();
+  check_reconsult_ensure_load_kept();
   check_reconsult_open_and_module();
   check_reconsult_meta_and_phases();
   return mosa_test::failures();

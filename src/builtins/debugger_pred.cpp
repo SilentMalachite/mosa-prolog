@@ -467,23 +467,27 @@ void respell_spies(Impl& machine) {
 
 namespace {
 
-// abolish 後に述語表から消えていても、取り込み表（alias -> from:name）を辿って孤児 spy と照合する（BUG-12B）。
-bool resolves_to_orphan(const Impl& machine, const SpyKey& old, const SpyKey& orphan) {
-  if (old.arity != orphan.arity) return false;
-  if (old.module == orphan.module && old.name == orphan.name) return true;
-  if (is_builtin_procedure(machine, old.name, old.arity)) return false;
+// abolish 後に述語表から消えていても、取り込み表（alias -> from:name）を辿って書き換え先 spy と照合する（BUG-12B）。
+bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& target) {
+  if (old.arity != target.arity) return false;
+  if (old.module == target.module && old.name == target.name) return true;
+  if (is_builtin_procedure(machine, old.name, old.arity)) {
+    return target.module == machine.system_module && target.name == old.name;
+  }
   std::uint32_t current = old.module;
   for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
     if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity});
         own != nullptr && !own->abolished) {
-      return own->module == orphan.module && own->name == orphan.name;
+      return own->module == target.module && own->name == target.name;
     }
     const Module* module = find_module(machine, current);
     if (module == nullptr) return false;
     for (const Import& item : module->imports) {
       if (item.alias != old.name || item.arity != old.arity) continue;
-      if (is_builtin_procedure(machine, item.name, old.arity)) return false;
-      return item.from == orphan.module && item.name == orphan.name;
+      if (is_builtin_procedure(machine, item.name, old.arity)) {
+        return target.module == machine.system_module && target.name == item.name;
+      }
+      return item.from == target.module && item.name == target.name;
     }
     if (module->default_import == current) return false;
     current = module->default_import;
@@ -493,23 +497,34 @@ bool resolves_to_orphan(const Impl& machine, const SpyKey& old, const SpyKey& or
 
 }  // namespace
 
-void restore_retargeted_spies(Impl& machine, const std::vector<SpyKey>& saved_spies,
-                              const std::vector<Module>& saved_modules) {
-  // ロード前からあった鍵が一時モジュールへ書き換えられたとき、モジュール表を戻す前に同じ述語を指す孤児から元の鍵を戻す。
+std::vector<RetargetedSpy> collect_retargeted_spies(
+    const Impl& machine, const std::vector<SpyKey>& saved_spies, const std::vector<Module>& saved_modules) {
+  // ロード前からあった鍵が別モジュールへ書き換えられた組を集め、生存モジュールの一時取り込み取消しにも備える。
   const auto survived = [&](std::uint32_t mod) {
     if (mod == machine.user_module || mod == machine.system_module) return true;
     return std::any_of(saved_modules.begin(), saved_modules.end(), [&](const Module& m) { return m.name == mod; });
   };
-  std::vector<SpyKey> orphans;
-  for (const SpyKey& placed : machine.debug.spies) {
-    if (!survived(placed.module)) orphans.push_back(placed);
-  }
-  if (orphans.empty()) return;
+  std::vector<RetargetedSpy> retargeted;
   for (const SpyKey& old : saved_spies) {
     if (!survived(old.module) || spied(machine, old.module, old.name, old.arity)) continue;
-    const bool moved = std::any_of(orphans.begin(), orphans.end(),
-                                   [&](const SpyKey& orphan) { return resolves_to_orphan(machine, old, orphan); });
-    if (moved) machine.debug.spies.push_back(old);
+    const auto found = std::find_if(machine.debug.spies.begin(), machine.debug.spies.end(),
+                                    [&](const SpyKey& placed) { return resolves_to_target(machine, old, placed); });
+    if (found != machine.debug.spies.end()) retargeted.push_back(RetargetedSpy{old, *found});
+  }
+  return retargeted;
+}
+
+void restore_retargeted_spies(Impl& machine, const std::vector<RetargetedSpy>& retargeted) {
+  for (const RetargetedSpy& item : retargeted) {
+    const bool target_alive = item.target.module == machine.user_module ||
+                              item.target.module == machine.system_module ||
+                              find_module(machine, item.target.module) != nullptr;
+    const bool still_covered = target_alive &&
+                               spied(machine, item.target.module, item.target.name, item.target.arity) &&
+                               resolves_to_target(machine, item.old, item.target);
+    if (!still_covered && !spied(machine, item.old.module, item.old.name, item.old.arity)) {
+      machine.debug.spies.push_back(item.old);
+    }
   }
 }
 

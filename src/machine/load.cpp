@@ -46,8 +46,8 @@ SavedLoad save_load(const Impl& machine) {
 }
 
 LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshots& snapshots, std::size_t heap_base) {
-  // モジュール表と述語表を戻す前に、一時モジュールへ書き換えられた事前 spy を元の鍵へ戻す（BUG-12B）。
-  restore_retargeted_spies(machine, saved.spies, saved.modules);
+  // モジュール表と述語表を戻す前に、別モジュールへ書き換えられた事前 spy の組を集めておく（BUG-12B）。
+  const std::vector<RetargetedSpy> retargeted = collect_retargeted_spies(machine, saved.spies, saved.modules);
   machine.operators = saved.ops.table;
   machine.set_aside_ops = saved.ops.aside;
   // 途中で作ったモジュールと取り込みを残さない。半分だけ登録されたモジュールが見えると解決が変わる。
@@ -56,6 +56,8 @@ LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshot
   machine.declared = saved.declared;
   machine.prepared = saved.prepared;
   rollback_preds(machine, snapshots, saved.serial);
+  // 消滅モジュールや一時取り込みが戻って元の鍵が別物を指すなら、respell_spies の前に元の鍵へ復元する。
+  restore_retargeted_spies(machine, retargeted);
   // スパイポイント自体は残す。別名の引き先だけ、戻した取り込みと定義に合わせ直す。
   respell_spies(machine);
   machine.heap.truncate(heap_base);
@@ -396,6 +398,12 @@ LoadStatus settle_load(Impl& machine, const SavedLoad& saved, LoadSnapshots& sna
                        const Read& read, LoadScan& scan) {
   if (!read_or_reject(machine, saved, snapshots, heap_base, read, scan)) {
     if (machine.load_kept) {
+      // 初期化例外で load_kept が立っていても、直接の選択点下で生きた旧節を消すなら巻き戻す（BUG-12A）。
+      if (has_running_stale(machine, snapshots)) {
+        machine.load_kept = false;
+        fail_load(machine, message_text(machine, "predicate_running"));
+        return reject_load(machine, saved, snapshots, heap_base);
+      }
       machine.heap.truncate(heap_base);
       // 初期化の例外で残した節も、成功した読み込みの節と同じく持ち主を付け、古い述語を消す（L11 の敵対的レビュー A3）。
       keep_notes(machine, parent, snapshots, started_at);

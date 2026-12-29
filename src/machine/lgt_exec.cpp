@@ -54,24 +54,28 @@ struct ExecFrame {
   std::unique_ptr<ExecSnap> snap;
 };
 
+const Node* node_at(const Prog& prog, int index) {
+  if (index < 0 || static_cast<std::size_t>(index) >= prog.nodes.size()) return nullptr;
+  return &prog.nodes[static_cast<std::size_t>(index)];
+}
+
 // 節点の下に、束縛を作るか利用者とライブラリの述語を呼ぶ節点（query の字面、^^、forall/2 の生成側）があるか。
 // assertion/1,2 と variant/2 などの判定は、結果の成否だけを見る。
 bool may_bind(const Prog& prog, int root) {
   std::vector<int> todo{root};
   while (!todo.empty()) {
-    const int index = todo.back();
+    const Node* node = node_at(prog, todo.back());
     todo.pop_back();
-    if (index < 0 || static_cast<std::size_t>(index) >= prog.nodes.size()) continue;
-    const Node& node = prog.nodes[static_cast<std::size_t>(index)];
-    if (node.kind == NodeKind::Assert || node.kind == NodeKind::Variant || node.kind == NodeKind::Subsumes ||
-        node.kind == NodeKind::Approx) {
+    if (node == nullptr) continue;
+    if (node->kind == NodeKind::Assert || node->kind == NodeKind::Variant || node->kind == NodeKind::Subsumes ||
+        node->kind == NodeKind::Approx) {
       continue;
     }
-    if (node.kind == NodeKind::Conj || node.kind == NodeKind::Disj || node.kind == NodeKind::If ||
-        node.kind == NodeKind::Soft) {
-      todo.push_back(node.other);
-      todo.push_back(node.right);
-      todo.push_back(node.left);
+    if (node->kind == NodeKind::Conj || node->kind == NodeKind::Disj || node->kind == NodeKind::If ||
+        node->kind == NodeKind::Soft) {
+      todo.push_back(node->other);
+      todo.push_back(node->right);
+      todo.push_back(node->left);
       continue;
     }
     return true;
@@ -155,7 +159,8 @@ void push_else(std::vector<ExecFrame>& frames, int right, Tri first, Env& env) {
 
 // 枝がまた選言なら、その枝も後ろと組にして試す。(A ; B ; C) は A ; (B ; C) で、後ろが失敗しても C を試す（R-M12）。
 void push_branch(std::vector<ExecFrame>& frames, const Prog& prog, int branch, int rest, bool owner) {
-  if (prog.nodes[static_cast<std::size_t>(branch)].kind == NodeKind::Disj) {
+  const Node* node = node_at(prog, branch);
+  if (node != nullptr && node->kind == NodeKind::Disj) {
     frames.push_back(ExecFrame{FrameKind::DisjThen, branch, rest, false, {}, {}});
     return;
   }
@@ -213,15 +218,14 @@ void advance_forall(Machine& machine, std::vector<ExecFrame>& frames, int action
 
 // forall/2 は \+ (Cond, \+ Action) なので、生成側は前の束縛を見て動き、終わったら前の束縛へ戻す。
 void start_forall(Machine& machine, std::vector<ExecFrame>& frames, const Prog& prog, const Node& node, Env& env) {
-  const int generator = node.left;
+  const Node* generator = node_at(prog, node.left);
   // ランナー目標を含む生成側は解を並べられない。前は失敗にしたので、false の試験が偽合格した（レビュー M-49）。
-  if (generator < 0 || prog.nodes[static_cast<std::size_t>(generator)].kind != NodeKind::Plain) {
+  if (generator == nullptr || generator->kind != NodeKind::Plain) {
     env.note = "unsupported";
     env.tri = Tri::Abort;
     return;
   }
-  const std::string text =
-      lgt_exec::goal_with_saved(machine, prog.nodes[static_cast<std::size_t>(generator)].text, env.saved);
+  const std::string text = lgt_exec::goal_with_saved(machine, generator->text, env.saved);
   lgt_exec::snapshot_bundle(machine, env);
   auto snap = std::make_unique<ExecSnap>(ExecSnap{false, env.bundle, env.bundle_names, {}});
   const LgtStep step = lgt_ask(machine, text + full_stop_after(text));
@@ -229,47 +233,51 @@ void start_forall(Machine& machine, std::vector<ExecFrame>& frames, const Prog& 
 }
 
 void step_exec(Machine& machine, std::vector<ExecFrame>& frames, const Prog& prog, int index, Env& env) {
-  if (index < 0 || static_cast<std::size_t>(index) >= prog.nodes.size()) {
+  const Node* node = node_at(prog, index);
+  if (node == nullptr) {
     env.tri = Tri::No;
     return;
   }
-  const Node& node = prog.nodes[static_cast<std::size_t>(index)];
-  switch (node.kind) {
-    case NodeKind::Plain: exec_plain(machine, node, env); return;
-    case NodeKind::Conj: push_branch(frames, prog, node.left, node.right, !env.live); return;
+  switch (node->kind) {
+    case NodeKind::Plain: exec_plain(machine, *node, env); return;
+    case NodeKind::Conj: push_branch(frames, prog, node->left, node->right, !env.live); return;
     case NodeKind::Disj:
-      frames.push_back(ExecFrame{FrameKind::AfterDisjLeft, -1, node.right, false, {}, {}});
-      frames.push_back(ExecFrame{FrameKind::Exec, node.left, -1, false, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::AfterDisjLeft, -1, node->right, false, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::Exec, node->left, -1, false, {}, {}});
       return;
     case NodeKind::If:
-      frames.push_back(ExecFrame{FrameKind::AfterIfCond, -1, node.right, env.live, {}, {}});
-      frames.push_back(ExecFrame{FrameKind::Exec, node.left, -1, false, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::AfterIfCond, -1, node->right, env.live, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::Exec, node->left, -1, false, {}, {}});
       return;
     case NodeKind::Soft:
-      frames.push_back(ExecFrame{FrameKind::AfterSoftCond, node.right, node.other, env.live, {}, {}});
-      frames.push_back(ExecFrame{FrameKind::Exec, node.left, -1, false, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::AfterSoftCond, node->right, node->other, env.live, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::Exec, node->left, -1, false, {}, {}});
       return;
-    case NodeKind::Pick: exec_pick(machine, frames, node, env); return;
+    case NodeKind::Pick: exec_pick(machine, frames, *node, env); return;
     case NodeKind::Assert:
-      frames.push_back(ExecFrame{FrameKind::AfterAssert, -1, -1, false, node.note, {}});
-      frames.push_back(ExecFrame{FrameKind::Exec, node.left, -1, false, {}, {}});
+      frames.push_back(ExecFrame{FrameKind::AfterAssert, -1, -1, false, node->note, {}});
+      frames.push_back(ExecFrame{FrameKind::Exec, node->left, -1, false, {}, {}});
       return;
-    case NodeKind::Forall: start_forall(machine, frames, prog, node, env); return;
-    case NodeKind::Super: exec_super(machine, node, env); return;
+    case NodeKind::Forall: start_forall(machine, frames, prog, *node, env); return;
+    case NodeKind::Super: exec_super(machine, *node, env); return;
     case NodeKind::Variant:
     case NodeKind::Subsumes:
-    case NodeKind::Approx: exec_check(machine, node, env); return;
+    case NodeKind::Approx: exec_check(machine, *node, env); return;
   }
 }
 
 void step_disj_then(Machine& machine, std::vector<ExecFrame>& frames, const Prog& prog, ExecFrame& frame, Env& env) {
   if (frame.kind == FrameKind::DisjThen) {
-    const Node& node = prog.nodes[static_cast<std::size_t>(frame.node)];
+    const Node* node = node_at(prog, frame.node);
+    if (node == nullptr) {
+      env.tri = Tri::No;
+      return;
+    }
     const bool live = env.live;
     lgt_exec::snapshot_bundle(machine, env);
     auto snap = std::make_unique<ExecSnap>(ExecSnap{live, env.bundle, env.bundle_names, env.saved});
-    frames.push_back(ExecFrame{FrameKind::AfterDisjThenLeft, node.right, frame.rest, !live, {}, std::move(snap)});
-    push_branch(frames, prog, node.left, frame.rest, !live);
+    frames.push_back(ExecFrame{FrameKind::AfterDisjThenLeft, node->right, frame.rest, !live, {}, std::move(snap)});
+    push_branch(frames, prog, node->left, frame.rest, !live);
     return;
   }
   if (frame.kind == FrameKind::AfterDisjThenLeft) {
@@ -318,6 +326,29 @@ void step_retry(Machine& machine, std::vector<ExecFrame>& frames, int rest, Env&
   frames.push_back(ExecFrame{FrameKind::Exec, rest, -1, false, {}, {}});
 }
 
+void step_after_else(ExecFrame& frame, Env& env) {
+  if (env.tri == Tri::Ok || env.tri == Tri::Dead || env.tri == Tri::Throw) return;
+  if (frame.flag || env.tri == Tri::Abort) {
+    env.tri = Tri::Abort;
+    if (env.note.empty()) env.note = std::move(frame.note);
+    return;
+  }
+  env.tri = Tri::No;
+}
+
+void step_after_forall(Machine& machine, std::vector<ExecFrame>& frames, ExecFrame& frame, Env& env) {
+  if (env.tri != Tri::Ok) {
+    if (env.tri == Tri::No || env.tri == Tri::Abort) {
+      env.live = false;
+      env.bundle = std::move(frame.snap->bundle);
+      env.bundle_names = std::move(frame.snap->names);
+      lgt_exec::rehydrate_bindings(machine, env);
+    }
+    return;
+  }
+  advance_forall(machine, frames, frame.node, lgt_again(machine), std::move(frame.snap), env);
+}
+
 void step_frame(Machine& machine, std::vector<ExecFrame>& frames, const Prog& prog, ExecFrame& frame, Env& env) {
   switch (frame.kind) {
     case FrameKind::Exec: step_exec(machine, frames, prog, frame.node, env); return;
@@ -331,15 +362,7 @@ void step_frame(Machine& machine, std::vector<ExecFrame>& frames, const Prog& pr
       if (env.tri == Tri::Ok || env.tri == Tri::Dead || env.tri == Tri::Throw) return;
       push_else(frames, frame.rest, env.tri, env);
       return;
-    case FrameKind::AfterElse:
-      if (env.tri == Tri::Ok || env.tri == Tri::Dead || env.tri == Tri::Throw) return;
-      if (frame.flag || env.tri == Tri::Abort) {
-        env.tri = Tri::Abort;
-        if (env.note.empty()) env.note = std::move(frame.note);
-        return;
-      }
-      env.tri = Tri::No;
-      return;
+    case FrameKind::AfterElse: step_after_else(frame, env); return;
     case FrameKind::AfterIfCond:
       if (env.tri != Tri::Ok) return;
       after_condition(prog, frame.rest, frame.flag, env);
@@ -364,18 +387,7 @@ void step_frame(Machine& machine, std::vector<ExecFrame>& frames, const Prog& pr
     case FrameKind::DisjThen:
     case FrameKind::AfterDisjThenLeft:
     case FrameKind::AfterDisjThenRight: step_disj_then(machine, frames, prog, frame, env); return;
-    case FrameKind::AfterForallStep:
-      if (env.tri != Tri::Ok) {
-        if (env.tri == Tri::No || env.tri == Tri::Abort) {
-          env.live = false;
-          env.bundle = std::move(frame.snap->bundle);
-          env.bundle_names = std::move(frame.snap->names);
-          lgt_exec::rehydrate_bindings(machine, env);
-        }
-        return;
-      }
-      advance_forall(machine, frames, frame.node, lgt_again(machine), std::move(frame.snap), env);
-      return;
+    case FrameKind::AfterForallStep: step_after_forall(machine, frames, frame, env); return;
   }
 }
 

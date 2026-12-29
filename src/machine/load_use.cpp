@@ -69,6 +69,12 @@ int open_prolog_file(Impl& machine, const std::filesystem::path& file, LoadScan&
   ++scan.opened;
   // 同じ走査に足す。別の load にすると、節の置き換えと初期化の区切りが変わる。
   if (!read_terms(machine, *text, utf8_from_path(file.parent_path()), utf8_from_path(file), scan, role)) return -1;
+  // 直接の選択点下で ensure_loaded / use_module が述語を削除・空化するときは、後続指令や load_kept へ進む前に断る（BUG-12A）。
+  if (role.owns && has_running_stale(machine, scan.snapshots)) {
+    machine.load_kept = false;
+    fail_load(machine, message_text(machine, "predicate_running"));
+    return -1;
+  }
   return 1;
 }
 
