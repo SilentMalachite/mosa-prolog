@@ -122,10 +122,11 @@ std::string format_answer(const Machine& machine, const Stop& stop) {
   names.reserve(stop.bindings.size());
   for (const Binding& binding : stop.bindings) names.push_back(VarName{binding.name, binding.variable});
   const Picked picked = pick_bindings(machine.heap(), stop.bindings, names);
-  // 答えは利用者が同じ旗のまま貼り直せるように書く（レビュー M8）。
+  // 答えは利用者が同じ旗のまま貼り直せるように書く（レビュー M8）。共有 DAG の展開もヒープ上限内に抑える（H-3 レビュー）。
   WriteOptions options;
   options.fullwidth = engine_impl(machine).japanese_punct;
   options.operand_priority = value_priority(machine.operators());
+  options.max_bytes = heap_byte_budget(machine.heap().limit());
   // 束縛ごとに write_term を呼ぶと、作る名前が束縛ごとに _G1 から始まり、違う変数が同じ名前になる（レビュー M22）。
   const std::vector<std::string> texts =
       write_terms(machine.heap(), machine.operators(), picked.values, options, names);

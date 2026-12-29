@@ -105,6 +105,7 @@ class Printer final : public WriteHeld {
   void push_clear(std::size_t id);
   void push_comma(std::size_t id);
   void append_out(std::string_view text);
+  void note_node();
   void emit(std::string_view text);
   void await(Space kind, std::size_t id);
   [[nodiscard]] bool left_glue(std::size_t mark, std::string_view next) const;
@@ -141,6 +142,9 @@ class Printer final : public WriteHeld {
   std::vector<Work> work_;
   std::string out_;
   std::size_t written_before_ = 0;
+  std::size_t node_steps_ = 0;
+  std::size_t collect_steps_ = 0;
+  std::size_t print_calls_ = 0;
   Pending pending_;
   std::size_t next_id_ = 1;
   std::size_t zero_end_ = std::string::npos;  // 最後に書いた整数 0 の終わりの out_ の長さ

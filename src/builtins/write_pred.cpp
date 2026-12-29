@@ -528,10 +528,12 @@ bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term,
     // ADR 0028 の決定 A）。halt でも誤りにせず書かずに止まり、halt_now が残りを止める。
     if (!machine.streams.is_open(index)) {
       if (!hook.halted) raise_exists(machine, goal, stream_handle(machine, index));
+      else hook.halt_committed = true;
       return false;
     }
     // halt で止まったときは、portray の分までの字面を書いてから止まる。halt_now が残りのゴールを止める。
     emit_text(machine, index, text);
+    if (hook.halted) hook.halt_committed = true;
     return !hook.stop;
   }
   emit_text(machine, index, write_term_budgeted(machine, index, view, term, options, names));

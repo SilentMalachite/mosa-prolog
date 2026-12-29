@@ -21,6 +21,8 @@ Stop drop_on_throw(Impl& machine, Run run) {
     return run();
   } catch (...) {
     drop_run(machine);
+    // ResourceLimit 等で中断した問い合わせ途中の halt_now を次回へ持ち越さない（Wave 3 レビュー）。
+    machine.halt_now = false;
     throw;
   }
 }

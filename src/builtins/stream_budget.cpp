@@ -111,7 +111,7 @@ std::size_t stream_byte_budget(const Impl& machine) {
   return used >= total ? 0 : total - used;
 }
 
-// 対象が追記ストリームで未保存先頭を自己回収できるとき、その回収後の残余予算を副作用なしで返す（H-3）。
+// 対象が追記ストリームで保存済み先頭を自己回収できるとき、その回収後の残余予算を副作用なしで返す（H-3）。
 std::size_t stream_append_self_budget(const Impl& machine, const Stream& stream) {
   if (stream.mode != Stream::Mode::Append || !reclaimable_prefix(stream) || stream.cursor >= stream.on_disk) {
     return stream_byte_budget(machine);

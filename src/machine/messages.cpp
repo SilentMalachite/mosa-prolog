@@ -22,16 +22,20 @@
 namespace mosa {
 namespace {
 
-// カタログが無い、鍵が無い、書式が失敗したときの形。引数は writeq で書く。
+// カタログが無い、鍵が無い、書式が失敗したときの形。引数は writeq で書く。共有 DAG 展開も上限内に抑える（H-3 レビュー）。
 std::string fallback_text(Machine& machine, std::string_view key, std::span<const Cell> args) {
   WriteOptions options;
   options.numbervars = true;
   options.fullwidth = engine_impl(machine).japanese_punct;
+  std::size_t remaining = heap_byte_budget(machine.heap().limit());
   std::string text{key};
   text += ':';
   for (const Cell arg : args) {
+    options.max_bytes = remaining;
+    const std::string piece = write_term(machine.heap(), machine.operators(), arg, options, {});
+    remaining -= piece.size();
     text += ' ';
-    text += write_term(machine.heap(), machine.operators(), arg, options, {});
+    text += piece;
   }
   return text;
 }
@@ -149,8 +153,8 @@ Cell carry_term(Impl& from, Impl& to, Cell term) {
 }
 
 // 文面の表を machine に読み、そこで format/3 を動かす。machine は render_only の機械である。
-std::string render_here(Machine& machine, std::string_view key, std::span<const Cell> args) {
-  const std::string fallback = fallback_text(machine, key, args);
+// フォールバック文面の生成は呼び出し元の未破壊な機械へ遅延し、通常時の二重書き出しと共有 DAG 爆発を防ぐ（H-3 レビュー）。
+std::optional<std::string> render_here(Machine& machine, std::string_view key, std::span<const Cell> args) {
   const ConversionPause pause(engine_impl(machine).char_conv);
   const DebugPause quiet(engine_impl(machine));
   try {
@@ -163,22 +167,22 @@ std::string render_here(Machine& machine, std::string_view key, std::span<const 
     // ファイルとして ISO の核で読む（レビュー L19、ADR 0006 の改訂 1）。
     {
       CoreOperatorScope core(engine_impl(machine));
-      if (!machine.load_program(":- use_module(library(" + catalog_module(machine) + ")).\n").ok) return fallback;
+      if (!machine.load_program(":- use_module(library(" + catalog_module(machine) + ")).\n").ok) return std::nullopt;
       core.finish();
     }
     const Stop stop = query_exported(machine, goal.goal, goal.names);
-    if (stop.kind != StopKind::Success) return fallback;
+    if (stop.kind != StopKind::Success) return std::nullopt;
     for (const Binding& binding : stop.bindings) {
       if (binding.name != "MosaText") continue;
       const Cell text = machine.heap().deref(binding.variable);
-      if (text.tag() != Tag::Atom) return fallback;
+      if (text.tag() != Tag::Atom) return std::nullopt;
       return std::string{machine.atoms().name(static_cast<std::uint32_t>(text.raw() >> 3))};
     }
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
     // 小さいヒープでカタログが読めなくても、表示は落とさない。
   }
-  return fallback;
+  return std::nullopt;
 }
 
 }  // namespace
@@ -188,7 +192,11 @@ std::string render_here(Machine& machine, std::string_view key, std::span<const 
 // 新しい render_only の機械に、書き出しが見る演算子の表と旗 japanese_punctuation を写すので、文面は前と変わらない。
 std::string render_message(Machine& machine, std::string_view key, std::span<const Cell> args) {
   Impl& impl = engine_impl(machine);
-  if (impl.render_only) return render_here(machine, key, args);
+  if (impl.render_only) {
+    const std::string fallback = fallback_text(machine, key, args);
+    if (std::optional<std::string> rendered = render_here(machine, key, args)) return std::move(*rendered);
+    return fallback;
+  }
   try {
     // ヒープの上限は利用者の機械と同じにする。引数の項は利用者の上限の中で作られたので、写して書くのにも同じ上限を使い、
     // --heap-max を越えない（Muse のレビュー）。原子だけの文面（message_text）は小さいので、既定の上限の機械で作る。
@@ -205,11 +213,11 @@ std::string render_message(Machine& machine, std::string_view key, std::span<con
     std::vector<Cell> cells;
     cells.reserve(args.size());
     for (const Cell arg : args) cells.push_back(carry_term(impl, other, arg));
-    return render_here(*renderer, key, cells);
+    if (std::optional<std::string> rendered = render_here(*renderer, key, cells)) return std::move(*rendered);
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
-    return fallback_text(machine, key, args);
   }
+  return fallback_text(machine, key, args);
 }
 
 std::string render_message_fresh(MessageLanguage language, std::string_view key, std::span<const std::string> args) {
@@ -220,11 +228,11 @@ std::string render_message_fresh(MessageLanguage language, std::string_view key,
     impl.render_only = true;
     std::vector<Cell> cells;
     for (const std::string& arg : args) cells.push_back(impl.heap.atom(impl.atoms.intern(arg)));
-    return render_message(*machine, key, cells);
+    if (std::optional<std::string> rendered = render_here(*machine, key, cells)) return std::move(*rendered);
   } catch (...) {
     if (!is_heap_exhaustion()) throw;
-    return plain_text(key, args);
   }
+  return plain_text(key, args);
 }
 
 std::string heap_limit_text(const Impl& machine) {

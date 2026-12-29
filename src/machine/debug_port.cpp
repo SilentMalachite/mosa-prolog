@@ -71,6 +71,8 @@ std::string goal_text(Impl& machine, std::size_t box_index, const Cell* ball, in
   options.numbervars = true;
   options.max_depth = depth;
   options.fullwidth = machine.japanese_punct;
+  // w コマンド（深さ無制限）や高アリティ共有 DAG でも --heap-max を超えて膨張しないようにする（H-3 レビュー）。
+  options.max_bytes = heap_byte_budget(machine.heap.limit());
   const Module* found = goal.module == machine.user_module ? nullptr : find_module(machine, goal.module);
   const OperatorTable local = found == nullptr ? OperatorTable{} : found->ops;
   const OperatorView view = found == nullptr ? OperatorView{machine.operators} : OperatorView{machine.operators, &local};
@@ -79,7 +81,13 @@ std::string goal_text(Impl& machine, std::size_t box_index, const Cell* ball, in
   const std::size_t mark = machine.heap.size();
   std::vector<Cell> terms{goal_term(machine, goal)};
   if (ball != nullptr) terms.push_back(*ball);
-  const std::vector<std::string> texts = write_terms(machine.heap, view, terms, options, {});
+  std::vector<std::string> texts;
+  try {
+    texts = write_terms(machine.heap, view, terms, options, {});
+  } catch (...) {
+    if (machine.heap.size() >= mark) machine.heap.truncate(mark);
+    throw;
+  }
   if (machine.heap.size() >= mark) machine.heap.truncate(mark);
   std::string text = texts.front();
   if (texts.size() > 1) text += " " + texts[1];

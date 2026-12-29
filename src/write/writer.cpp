@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,6 +34,16 @@ bool is_prefix(Specifier specifier) { return specifier == Specifier::Fx || speci
 bool is_postfix(Specifier specifier) { return specifier == Specifier::Xf || specifier == Specifier::Yf; }
 
 std::string made_name(int number) { return "_G" + std::to_string(number); }
+
+std::size_t saturating_add(std::size_t a, std::size_t b) noexcept {
+  const std::size_t room = std::numeric_limits<std::size_t>::max() - a;
+  return b > room ? std::numeric_limits<std::size_t>::max() : a + b;
+}
+
+std::size_t saturating_mul(std::size_t a, std::size_t b) noexcept {
+  if (b != 0 && a > std::numeric_limits<std::size_t>::max() / b) return std::numeric_limits<std::size_t>::max();
+  return a * b;
+}
 
 }  // namespace
 
@@ -79,6 +90,12 @@ void Printer::settle() {
 
 void Printer::collect(Cell root) {
   // 2 番目は「祖先から外す」の印。名前のある REF は束縛を追わない。答えの X = [X] がここで止まらないようにする。
+  // max_bytes 設定時は共有 DAG での 2^N 経路走査も print と同じ尺度で打ち切る（H-3 レビュー）。
+  const std::size_t limit =
+      options_.max_bytes
+          ? saturating_add(saturating_mul(*options_.max_bytes, 4),
+                           saturating_add(saturating_mul(heap_.size(), 4), 4096))
+          : 0;
   std::vector<std::pair<Cell, bool>> stack{{root, false}};
   while (!stack.empty()) {
     auto [term, leave] = stack.back();
@@ -87,6 +104,7 @@ void Printer::collect(Cell root) {
       open_.erase(term.raw());
       continue;
     }
+    if (options_.max_bytes && ++collect_steps_ > limit) throw ResourceLimit("heap_limit");
     if (term.tag() == Tag::Ref && var_name(term) != nullptr) continue;
     term = heap_.deref(term);
     if (heap_.unbound(term)) {
@@ -109,6 +127,7 @@ void Printer::collect(Cell root) {
 std::string Printer::print(Cell term) {
   // write_terms は同じ Printer で続けて書く。作った名前の表（assigned_、next_number_）は次の項へ持ち越し、
   // 空白の待ちと直前の 0 の位置は前の項の字面のものなので捨てる。
+  ++print_calls_;
   out_.clear();
   pending_ = Pending{};
   zero_end_ = std::string::npos;
@@ -129,7 +148,10 @@ std::string Printer::print(Cell term) {
 void Printer::run(Work& item) {
   depth_ = item.depth;
   switch (item.step) {
-    case Step::Term: render(item); return;
+    case Step::Term:
+      note_node();
+      render(item);
+      return;
     case Step::Text:
       emit(item.text);
       if (item.then != Space::None) await(item.then, item.id);
@@ -148,12 +170,28 @@ void Printer::run(Work& item) {
       emit("|");
       await(Space::Glue, item.id);
       return;
-    case Step::ListRest: list_rest(item); return;
+    case Step::ListRest:
+      note_node();
+      list_rest(item);
+      return;
     case Step::Clear:
       if (pending_.active && pending_.id == item.id) pending_.active = false;
       return;
     case Step::Leave: open_.erase(item.term.raw()); return;
   }
+}
+
+// 空アトム演算子や無出力 portray を含む共有 DAG が 0 バイト進行のまま 2^N 節点を辿るのを防ぐ（H-3 レビュー）。
+// 出力済みバイト数とヒープ語数に比例した余裕を取るため、非共有項や通常の出力を誤拒否しない。
+void Printer::note_node() {
+  if (!options_.max_bytes) return;
+  ++node_steps_;
+  const std::size_t emitted = written_before_ + out_.size();
+  const std::size_t limit =
+      saturating_add(saturating_mul(emitted, 4),
+                     saturating_add(saturating_mul(heap_.size(), 4),
+                                    saturating_add(saturating_mul(print_calls_, 4), 4096)));
+  if (node_steps_ > limit) throw ResourceLimit("heap_limit");
 }
 
 void Printer::append_out(std::string_view text) {

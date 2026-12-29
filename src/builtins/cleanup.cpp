@@ -305,6 +305,7 @@ Stop close_query(Impl& machine) {
   } catch (...) {
     // ヒープの上限で抜けたら Machine::query と同じく選択点を残さない。残すと次の問い合わせが古い Entry を閉じに行く。
     drop_run(machine);
+    machine.halt_now = false;
     throw;
   }
 }

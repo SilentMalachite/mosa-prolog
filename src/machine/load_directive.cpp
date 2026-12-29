@@ -392,7 +392,9 @@ std::string formal_text(Impl& machine, Cell ball) {
       machine.atoms.name(machine.heap.functor_atom(term)) == "error") {
     term = machine.heap.arg(term, 0);
   }
-  return write_term(machine.heap, machine.operators, term, {}, {});
+  WriteOptions options;
+  options.max_bytes = heap_byte_budget(machine.heap.limit());
+  return write_term(machine.heap, machine.operators, term, options, {});
 }
 
 bool initialization_argument(Impl& machine, Cell directive, Cell& arg) {

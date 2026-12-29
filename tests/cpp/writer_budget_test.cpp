@@ -1,5 +1,5 @@
-// Writer のバイト予算上限（H-3）、portray/1 の括弧遅延付与（L-6）、same_term の変数名 deref（L-8）を検証する。
-// 既存の 750 行超テストファイルに追記しないため新設した。
+// Writer のバイト予算上限（H-3）、portray/1 の括弧遅延付与（L-6）、term_to_atom/2 の EOF 終端（L-7）、
+// same_term の変数名 deref（L-8）を検証する。既存の 750 行超テストファイルに追記しないため新設した。
 
 #include "harness.hpp"
 #include "machine/internal.hpp"
@@ -334,6 +334,134 @@ void check_term_to_atom_trailing_backslash() {
   mosa_test::check(machine->query(conv_goal).kind == mosa::StopKind::Success, "l7 char_conversion newline");
 }
 
+// H-3 レビュー: 空アトム演算子・無出力 portray の 0 バイト共有 DAG と collect(underscore_once) が時間バイパスしない。
+void check_zero_byte_dag_and_collect() {
+  {
+    const std::string program =
+        ":- op(500, yfx, '').\n"
+        ":- dynamic(portray/1).\n"
+        "edag(0, '').\n"
+        "edag(N, X) :- N > 0, M is N - 1, edag(M, T), X =.. ['', T, T].\n"
+        "portray(no_match) :- true.\n";
+    // Debug+ASan 環境でも 2 バイト/節点の portray 連打が CTest 上限に余裕を持って収まるよう 128 KiB 制限で検証する。
+    constexpr std::size_t kLimit128KiB = std::size_t{1} << 14;
+    auto machine = mosa::Machine::create(kLimit128KiB);
+    mosa_test::check(machine->load_program(program).ok, "zero-byte dag program loads");
+    mosa_test::check(
+        machine->query("edag(6, T), with_output_to(atom(A), write(T)), atom_length(A, L), L > 0.").kind ==
+            mosa::StopKind::Success,
+        "small empty-op dag succeeds");
+    check_hits_heap_limit_query(*machine, "edag(30, T), write(T).", "empty-op dag write");
+    check_hits_heap_limit_query(*machine, "edag(30, T), print(T).", "empty-op dag print");
+    mosa_test::check(machine->query("assertz((portray('') :- true)).").kind == mosa::StopKind::Success,
+                     "assert empty portray");
+    mosa_test::check(
+        machine->query("X =.. ['', '', ''], with_output_to(atom(A), print(X)), A == ''.").kind ==
+            mosa::StopKind::Success,
+        "silent portray zero-byte print succeeds");
+    check_hits_heap_limit_query(*machine, "edag(30, T), print(T).", "empty-op dag silent portray");
+  }
+  {
+    mosa::AtomTable atoms;
+    mosa::Heap heap(atoms);
+    const auto ops = mosa::OperatorTable::iso_core();
+    const auto f = atoms.intern("f");
+    mosa::Cell cur = heap.fresh_ref();
+    for (int depth = 0; depth < 30; ++depth) cur = heap.structure(f, std::array<mosa::Cell, 2>{cur, cur});
+    mosa::WriteOptions opt;
+    opt.underscore_once = true;
+    opt.max_bytes = 64;
+    bool threw_one = false;
+    try {
+      (void)mosa::write_term(heap, ops, cur, opt, {});
+    } catch (const mosa::ResourceLimit& error) {
+      threw_one = std::string_view{error.what()} == "heap_limit";
+    }
+    mosa_test::check(threw_one, "collect with underscore_once and max_bytes stops dag");
+    bool threw_many = false;
+    try {
+      (void)mosa::write_terms(heap, ops, std::array<mosa::Cell, 1>{cur}, opt, {});
+    } catch (const mosa::ResourceLimit& error) {
+      threw_many = std::string_view{error.what()} == "heap_limit";
+    }
+    mosa_test::check(threw_many, "write_terms collect with underscore_once and max_bytes stops dag");
+  }
+}
+
+// H-3 レビュー: トップレベル応答・未捕捉例外・読み込み指令例外・デバッガ w コマンドの共有 DAG が上限内で止まる。
+void check_session_and_debugger_dag_limits() {
+  const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp";
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path dag_path = dir / "writer-budget-session-dag.pl";
+  const std::filesystem::path directive_path = dir / "writer-budget-directive-dag.pl";
+  const std::string dag_defs =
+      "dag(0, a).\n"
+      "dag(N, f(T, T)) :- N > 0, M is N - 1, dag(M, T).\n"
+      "use_dag(_).\n";
+  {
+    std::ofstream out(dag_path, std::ios::binary | std::ios::trunc);
+    out << dag_defs;
+  }
+  {
+    std::ofstream out(directive_path, std::ios::binary | std::ios::trunc);
+    out << dag_defs << ":- dag(30, T), throw(T).\n";
+  }
+  const std::string dag_utf8 = mosa::utf8_from_path(dag_path);
+  const std::string dir_utf8 = mosa::utf8_from_path(directive_path);
+  const std::array<std::string_view, 3> goals{"dag(30, T)", "dag(30, T), throw(T)", "dag(30, T), atom_length(T, _)"};
+  for (const std::string_view goal : goals) {
+    const std::array<std::string_view, 4> args{"mosa", dag_utf8, "-g", goal};
+    const auto started = std::chrono::steady_clock::now();
+    const mosa::SessionResult result = mosa::run_session(args, "", false, kLimit1MiB);
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+    mosa_test::check(result.code == 2 && !result.err.empty(), "session dag limit exit 2: " + std::string{goal});
+    mosa_test::check(took.count() < 30.0, "session dag stops quickly: " + std::string{goal});
+  }
+  {
+    const std::array<std::string_view, 2> args{"mosa", dir_utf8};
+    const mosa::SessionResult result = mosa::run_session(args, "", false, kLimit1MiB);
+    mosa_test::check(result.code == 2 && !result.err.empty(), "directive throw dag limit exit 2");
+  }
+  {
+    auto machine = mosa::Machine::create(kLimit1MiB);
+    mosa_test::check(machine->load_program(dag_defs).ok, "debugger dag program loads");
+    auto& impl = mosa::engine_impl(*machine);
+    bool sent_w = false;
+    mosa::DebugConsole console;
+    console.write = [](std::string_view) {};
+    console.read_line = [&sent_w](std::string& line) {
+      if (!sent_w) {
+        sent_w = true;
+        line = "w";
+        return true;
+      }
+      line = "n";
+      return true;
+    };
+    impl.debug.console = std::move(console);
+    check_hits_heap_limit_query(*machine, "spy(use_dag/1), debug, dag(30, T), use_dag(T).", "debugger w dag");
+  }
+  std::error_code ec;
+  std::filesystem::remove(dag_path, ec);
+  std::filesystem::remove(directive_path, ec);
+}
+
+// Wave 3 レビュー: portray/1 内の halt 直後に ResourceLimit で中断しても machine.halt_now が残留しない。
+void check_portray_halt_limit_clears_halt_now() {
+  auto machine = mosa::Machine::create(kLimit1MiB);
+  const std::string prefix(800 * 1024, 'a');
+  const std::string tail(300 * 1024, 'b');
+  const std::string program = "portray(h6) :- write('" + tail + "'), halt(6).\n";
+  mosa_test::check(machine->load_program(program).ok, "portray halt limit program loads");
+  check_hits_heap_limit_query(*machine, "print(f('" + prefix + "', h6)).", "portray halt hits max_bytes");
+  mosa_test::check(!mosa::engine_impl(*machine).halt_now, "halt_now cleared after ResourceLimit");
+  mosa_test::check(machine->next().kind == mosa::StopKind::Failure, "next does not return stale Halt");
+  mosa_test::check(!machine->load_program(":- fail.").ok && !mosa::engine_impl(*machine).halt_now,
+                   "failing directive after ResourceLimit sees clean halt_now");
+  mosa_test::check(machine->query("X = ok, X == ok.").kind == mosa::StopKind::Success,
+                   "machine stays usable after portray halt ResourceLimit");
+}
+
 }  // namespace
 
 int main() {
@@ -345,5 +473,8 @@ int main() {
   check_same_term_var_names(2, "linear");
   check_same_term_var_names(40, "indexed");
   check_term_to_atom_trailing_backslash();
+  check_zero_byte_dag_and_collect();
+  check_session_and_debugger_dag_limits();
+  check_portray_halt_limit_clears_halt_now();
   return mosa_test::failures();
 }

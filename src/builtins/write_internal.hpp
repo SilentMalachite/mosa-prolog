@@ -60,6 +60,8 @@ struct PortrayHook {
   bool have_scratch = false;
   bool stop = false;
   bool halted = false;
+  // portray の halt 完了前に ResourceLimit 等で巻き戻されたとき、不成立の halt_now を残さない（Wave 3 レビュー）。
+  bool halt_committed = false;
   // portray が下書きの流れ（print の間の現在出力）を閉じた。print は書かずに誤りで止まる（レビュー M-31）。
   bool scratch_closed = false;
 
@@ -68,7 +70,9 @@ struct PortrayHook {
   PortrayHook& operator=(const PortrayHook&) = delete;
 
   ~PortrayHook() {
-    if (have_scratch && machine != nullptr) machine->streams.erase_unaliased(scratch);
+    if (machine == nullptr) return;
+    if (have_scratch) machine->streams.erase_unaliased(scratch);
+    if (halted && !halt_committed) machine->halt_now = false;
   }
 };
 
