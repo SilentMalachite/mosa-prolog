@@ -160,6 +160,8 @@ struct Machine::Impl {
   std::uint64_t effect_clock = 0;
   // 0 が stdin、1 が stdout、2 が stderr。読み書きそのものは get と put が行う。
   StreamTable streams;
+  // portray/1 実行中に親の Printer::out_ が保持している書き出し途中バイト数（Wave 3 再レビュー）。
+  std::size_t active_write_bytes = 0;
   std::size_t current_in = 0;
   std::size_t current_out = 1;
   Trail trail;

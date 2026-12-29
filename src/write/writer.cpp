@@ -5,6 +5,7 @@
 #include "printer.hpp"
 #include "spelling.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -187,10 +188,10 @@ void Printer::note_node() {
   if (!options_.max_bytes) return;
   ++node_steps_;
   const std::size_t emitted = written_before_ + out_.size();
+  const std::size_t base = std::max(*options_.max_bytes, saturating_mul(emitted, 4));
   const std::size_t limit =
-      saturating_add(saturating_mul(emitted, 4),
-                     saturating_add(saturating_mul(heap_.size(), 4),
-                                    saturating_add(saturating_mul(print_calls_, 4), 4096)));
+      saturating_add(base, saturating_add(saturating_mul(heap_.size(), 4),
+                                          saturating_add(saturating_mul(print_calls_, 4), 4096)));
   if (node_steps_ > limit) throw ResourceLimit("heap_limit");
 }
 

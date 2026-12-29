@@ -93,13 +93,12 @@ void apply_restored_prefix(Stream& stream, std::string& full, std::size_t restor
 
 }  // namespace
 
-// 今のヒープ（バイト換算）と開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
+// 今のヒープ（バイト換算）・進行中の write 出力・開いた流れの中身の合計。数えるときはあふれないよう飽和させる。
 std::size_t stream_bytes_used(const Impl& machine) {
-  std::size_t used = heap_byte_budget(machine.heap.size());
+  std::size_t used = saturating_add(heap_byte_budget(machine.heap.size()), machine.active_write_bytes);
   for (const auto& [id, stream] : machine.streams) {
     (void)id;
-    const std::size_t room = std::numeric_limits<std::size_t>::max() - used;
-    used += std::min(room, stream.bytes.size());
+    used = saturating_add(used, stream.bytes.size());
   }
   return used;
 }
@@ -117,7 +116,7 @@ std::size_t stream_append_self_budget(const Impl& machine, const Stream& stream)
     return stream_byte_budget(machine);
   }
   const std::size_t total = heap_byte_budget(machine.heap.limit());
-  std::size_t used = heap_byte_budget(machine.heap.size());
+  std::size_t used = saturating_add(heap_byte_budget(machine.heap.size()), machine.active_write_bytes);
   for (const auto& [id, item] : machine.streams) {
     (void)id;
     const std::size_t drop = &item == &stream ? std::min(item.on_disk, item.bytes.size()) : std::size_t{0};
@@ -129,7 +128,7 @@ std::size_t stream_append_self_budget(const Impl& machine, const Stream& stream)
 // portray ありの print/1,2（リトライ不可）向けに、全回収可能分と上書き相殺分を見込んだ予算上限を返す（H-3）。
 std::size_t stream_potential_write_budget(const Impl& machine, const Stream& target) {
   const std::size_t total = heap_byte_budget(machine.heap.limit());
-  std::size_t used = heap_byte_budget(machine.heap.size());
+  std::size_t used = saturating_add(heap_byte_budget(machine.heap.size()), machine.active_write_bytes);
   for (const auto& [id, item] : machine.streams) {
     (void)id;
     const bool can_drop =

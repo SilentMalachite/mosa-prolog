@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -64,7 +65,8 @@ Cell goal_term(Impl& machine, const Goal& goal) {
 // portray/1 は呼ばない。ポートの中で利用者のゴールを動かさないため。演算子はゴールの文脈モジュールの見え方で書く
 // （emit_written と同じ、ADR 0006）。ゴールと投げられた項は 1 つの番号付けで書くが、投げられた項は複写なので、
 // ゴール側と同じ変数でも _G の番号は分かれる（q(_G1) ball(_G2) のように）。
-std::string goal_text(Impl& machine, std::size_t box_index, const Cell* ball, int depth) {
+std::string goal_text(Impl& machine, std::size_t box_index, const Cell* ball, int depth,
+                      std::optional<std::size_t> budget = std::nullopt) {
   const Goal goal = read_goal(machine, machine.stack[box_index].redo_goal);
   WriteOptions options;
   options.quoted = true;
@@ -72,7 +74,7 @@ std::string goal_text(Impl& machine, std::size_t box_index, const Cell* ball, in
   options.max_depth = depth;
   options.fullwidth = machine.japanese_punct;
   // w コマンド（深さ無制限）や高アリティ共有 DAG でも --heap-max を超えて膨張しないようにする（H-3 レビュー）。
-  options.max_bytes = heap_byte_budget(machine.heap.limit());
+  options.max_bytes = budget.value_or(heap_byte_budget(machine.heap.limit()));
   const Module* found = goal.module == machine.user_module ? nullptr : find_module(machine, goal.module);
   const OperatorTable local = found == nullptr ? OperatorTable{} : found->ops;
   const OperatorView view = found == nullptr ? OperatorView{machine.operators} : OperatorView{machine.operators, &local};
@@ -124,13 +126,22 @@ void write_text(const Impl& machine, std::string_view text) {
 // g。box_index から下の開いている箱を内側から、深さとゴールだけのポートの行の形で書く（設計のコマンドの表）。
 void write_goals(Impl& machine, std::size_t box_index) {
   std::size_t depth = box_depth(machine, box_index);
+  std::size_t remaining = heap_byte_budget(machine.heap.limit());
   std::string text;
   for (std::size_t index = box_index + 1; index-- > 0 && depth > 0;) {
     const Entry& entry = machine.stack[index];
     if (entry.pick != Pick::DebugBox) continue;
     assert(entry.aux != nullptr);
     if (!entry.aux->armed) continue;
-    text += " (" + std::to_string(depth) + ") " + goal_text(machine, index, nullptr, kPortDepth) + "\n";
+    const std::string prefix = " (" + std::to_string(depth) + ") ";
+    if (prefix.size() + 1 > remaining) throw ResourceLimit("heap_limit");
+    remaining -= prefix.size() + 1;
+    const std::string piece = goal_text(machine, index, nullptr, kPortDepth, remaining);
+    if (piece.size() > remaining) throw ResourceLimit("heap_limit");
+    remaining -= piece.size();
+    text += prefix;
+    text += piece;
+    text.push_back('\n');
     --depth;
   }
   write_text(machine, text);

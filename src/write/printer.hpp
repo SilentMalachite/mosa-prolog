@@ -86,6 +86,7 @@ class Printer final : public WriteHeld {
   void collect(Cell term);
   [[nodiscard]] std::string print(Cell term);
   void visit(WriteRoots& roots) override;
+  [[nodiscard]] std::size_t buffered_bytes() const noexcept override { return written_before_ + out_.size(); }
 
  private:
   void run(Work& item);

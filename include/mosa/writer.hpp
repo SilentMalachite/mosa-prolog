@@ -63,6 +63,8 @@ class WriteRoots {
 class WriteHeld {
  public:
   virtual void visit(WriteRoots& roots) = 0;
+  // 書き出し途中の蓄積バイト数。portray/1 の入れ子実行で進行中の出力をストリーム予算へ計上する（Wave 3 再レビュー）。
+  [[nodiscard]] virtual std::size_t buffered_bytes() const noexcept = 0;
 
  protected:
   WriteHeld() = default;

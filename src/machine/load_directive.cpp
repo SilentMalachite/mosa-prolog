@@ -543,7 +543,8 @@ StopKind run_parked(Impl& machine, Cell goal) {
     // 脇に置いた実行は、C++ の例外で抜けても戻してから投げ直す。前は戻さず、指示の実行のスタックと後始末が残り、
     // 脇に置いた問い合わせは失われて、埋め込み側の next() が指示の中へ戻った（フェーズ12 の Muse レビュー Major 1、
     // 0.2.2 から）。
-    unpark_exec(machine, saved, true);
+    // 例外中断した指令の未確定 halt_now を外へ持ち越さない（Wave 3 再レビュー）。
+    unpark_exec(machine, saved, false);
     throw;
   }
   unpark_exec(machine, saved, true);

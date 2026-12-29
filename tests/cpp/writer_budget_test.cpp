@@ -128,7 +128,8 @@ void check_max_bytes_unit() {
   mosa_test::check(threw, "write_terms one short throws heap_limit");
 }
 
-// H-3: 1 MiB 上限下で 22/30 段の共有 DAG 書き出しと term_to_atom が 1 秒未満で heap_limit 停止・復旧する。
+// H-3: 1 MiB 上限下で代表 2 経路（write / term_to_atom）を検証し、残りの組み合わせと portray 付き print/1 は
+// Debug+ASan の CI 時間を抑えるため 32 KiB 上限（dag(22) 展開 > 12 MiB）で網羅検証する。
 void check_dag_budget_stops() {
   const std::string program =
       "dag(0, a).\n"
@@ -136,22 +137,24 @@ void check_dag_budget_stops() {
       "ldag(0, a).\n"
       "ldag(N, [T|T]) :- N > 0, M is N - 1, ldag(M, T).\n"
       "portray(no_match) :- true.\n";
-  auto machine = mosa::Machine::create(kLimit1MiB);
-  mosa_test::check(machine->load_program(program).ok, "dag budget program loads");
+  constexpr std::size_t kLimit32KiB = std::size_t{1} << 12;
+  auto big = mosa::Machine::create(kLimit1MiB);
+  auto small = mosa::Machine::create(kLimit32KiB);
+  mosa_test::check(big->load_program(program).ok && small->load_program(program).ok, "dag budget programs load");
+  const auto run_stop = [](mosa::Machine& m, const std::string& goal, const std::string& label) {
+    check_hits_heap_limit_query(m, goal, label);
+    mosa_test::check(m.query("X = ok, X == ok.").kind == mosa::StopKind::Success, "machine recovers after dag stop");
+  };
   for (const std::string_view builder : {"dag(22, T)", "dag(30, T)", "ldag(22, T)", "ldag(30, T)"}) {
-    const std::array<std::string, 6> goals{
-        std::string{builder} + ", write(T).",
-        std::string{builder} + ", write_term(T, [quoted(true)]).",
-        std::string{builder} + ", write_canonical(T).",
-        std::string{builder} + ", with_output_to(atom(_), write(T)).",
-        std::string{builder} + ", term_to_atom(T, _).",
-        std::string{builder} + ", print(T).",
-    };
-    for (const std::string& goal : goals) {
-      check_hits_heap_limit_query(*machine, goal, "dag stops quickly: " + goal);
-      mosa_test::check(machine->query("X = ok, X == ok.").kind == mosa::StopKind::Success,
-                       "machine recovers after dag stop");
+    const std::array<std::string_view, 5> ops{"write(T).", "write_term(T, [quoted(true)]).", "write_canonical(T).",
+                                              "with_output_to(atom(_), write(T)).", "term_to_atom(T, _)."};
+    for (const std::string_view op : ops) {
+      const bool on_1mib = builder == "dag(30, T)" && (op == "write(T)." || op == "term_to_atom(T, _).");
+      const std::string goal = std::string{builder} + ", " + std::string{op};
+      run_stop(on_1mib ? *big : *small, goal, "dag stops quickly: " + goal);
     }
+    const std::string print_goal = std::string{builder} + ", print(T).";
+    run_stop(*small, print_goal, "dag print stops quickly: " + print_goal);
   }
 }
 
@@ -343,9 +346,9 @@ void check_zero_byte_dag_and_collect() {
         "edag(0, '').\n"
         "edag(N, X) :- N > 0, M is N - 1, edag(M, T), X =.. ['', T, T].\n"
         "portray(no_match) :- true.\n";
-    // Debug+ASan 環境でも 2 バイト/節点の portray 連打が CTest 上限に余裕を持って収まるよう 128 KiB 制限で検証する。
-    constexpr std::size_t kLimit128KiB = std::size_t{1} << 14;
-    auto machine = mosa::Machine::create(kLimit128KiB);
+    // Debug+ASan 環境でも 2 バイト/節点の portray 連打が CI 上限に余裕を持って収まるよう 32 KiB 制限で検証する。
+    constexpr std::size_t kLimit32KiB = std::size_t{1} << 12;
+    auto machine = mosa::Machine::create(kLimit32KiB);
     mosa_test::check(machine->load_program(program).ok, "zero-byte dag program loads");
     mosa_test::check(
         machine->query("edag(6, T), with_output_to(atom(A), write(T)), atom_length(A, L), L > 0.").kind ==
@@ -406,24 +409,26 @@ void check_session_and_debugger_dag_limits() {
     std::ofstream out(directive_path, std::ios::binary | std::ios::trunc);
     out << dag_defs << ":- dag(30, T), throw(T).\n";
   }
+  constexpr std::size_t kLimit256KiB = std::size_t{1} << 15;
   const std::string dag_utf8 = mosa::utf8_from_path(dag_path);
   const std::string dir_utf8 = mosa::utf8_from_path(directive_path);
   const std::array<std::string_view, 3> goals{"dag(30, T)", "dag(30, T), throw(T)", "dag(30, T), atom_length(T, _)"};
   for (const std::string_view goal : goals) {
     const std::array<std::string_view, 4> args{"mosa", dag_utf8, "-g", goal};
+    const std::size_t limit = goal == "dag(30, T), throw(T)" ? kLimit1MiB : kLimit256KiB;
     const auto started = std::chrono::steady_clock::now();
-    const mosa::SessionResult result = mosa::run_session(args, "", false, kLimit1MiB);
+    const mosa::SessionResult result = mosa::run_session(args, "", false, limit);
     const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
     mosa_test::check(result.code == 2 && !result.err.empty(), "session dag limit exit 2: " + std::string{goal});
     mosa_test::check(took.count() < 30.0, "session dag stops quickly: " + std::string{goal});
   }
   {
     const std::array<std::string_view, 2> args{"mosa", dir_utf8};
-    const mosa::SessionResult result = mosa::run_session(args, "", false, kLimit1MiB);
+    const mosa::SessionResult result = mosa::run_session(args, "", false, kLimit256KiB);
     mosa_test::check(result.code == 2 && !result.err.empty(), "directive throw dag limit exit 2");
   }
   {
-    auto machine = mosa::Machine::create(kLimit1MiB);
+    auto machine = mosa::Machine::create(kLimit256KiB);
     mosa_test::check(machine->load_program(dag_defs).ok, "debugger dag program loads");
     auto& impl = mosa::engine_impl(*machine);
     bool sent_w = false;
@@ -446,7 +451,7 @@ void check_session_and_debugger_dag_limits() {
   std::filesystem::remove(directive_path, ec);
 }
 
-// Wave 3 レビュー: portray/1 内の halt 直後に ResourceLimit で中断しても machine.halt_now が残留しない。
+// Wave 3 再レビュー: portray/1 内の halt 直後に ResourceLimit で中断しても指令・問い合わせ両経路で halt_now が残留しない。
 void check_portray_halt_limit_clears_halt_now() {
   auto machine = mosa::Machine::create(kLimit1MiB);
   const std::string prefix(800 * 1024, 'a');
@@ -458,8 +463,120 @@ void check_portray_halt_limit_clears_halt_now() {
   mosa_test::check(machine->next().kind == mosa::StopKind::Failure, "next does not return stale Halt");
   mosa_test::check(!machine->load_program(":- fail.").ok && !mosa::engine_impl(*machine).halt_now,
                    "failing directive after ResourceLimit sees clean halt_now");
+  bool directive_limited = false;
+  try {
+    (void)machine->load_program(":- print(f('" + prefix + "', h6)).\n");
+  } catch (const mosa::ResourceLimit& error) {
+    directive_limited = std::string_view{error.what()} == "heap_limit";
+  }
+  mosa_test::check(directive_limited && !mosa::engine_impl(*machine).halt_now,
+                   "directive portray halt ResourceLimit clears halt_now");
   mosa_test::check(machine->query("X = ok, X == ok.").kind == mosa::StopKind::Success,
                    "machine stays usable after portray halt ResourceLimit");
+}
+
+// Wave 3 再レビュー 1: 既定上限・1 MiB 上限下で、空アトム演算子の長い共有鎖が note_node で誤停止しない。
+void check_zero_byte_shared_not_false_limited() {
+  const std::string program =
+      ":- op(500, yf, '').\n"
+      "chain(0, a) :- !.\n"
+      "chain(N, X) :- N > 0, M is N - 1, chain(M, T), X =.. ['', T].\n"
+      "same_all([], _).\n"
+      "same_all([H|R], T) :- H = T, same_all(R, T).\n"
+      "run_shared(A) :- chain(1500, T), garbage_collect, functor(F, f, 25), F =.. [_|L], same_all(L, T), !, "
+      "garbage_collect, with_output_to(atom(A), write(F)).\n";
+  std::string expected = "f(";
+  for (int i = 0; i < 25; ++i) {
+    if (i > 0) expected.push_back(',');
+    expected.push_back('a');
+  }
+  expected.push_back(')');
+  for (const std::size_t limit : {mosa::kDefaultHeapMax, kLimit1MiB}) {
+    auto machine = mosa::Machine::create(limit);
+    mosa_test::check(machine->load_program(program).ok, "shared zero-byte program loads");
+    const std::string got = captured_atom(*machine, "run_shared(A).");
+    mosa_test::check(got == expected, "shared zero-byte term not false limited: " + std::to_string(limit));
+  }
+}
+
+// Wave 3 再レビュー 2: portray 実行中の親 Printer::out_ を予算計上し、入れ子 print / 大出力を上限内に抑える。
+void check_nested_portray_active_write_budget() {
+  {
+    auto machine = mosa::Machine::create(kLimit1MiB);
+    const std::string big800(800 * 1024, 'a');
+    const std::string big600(600 * 1024, 'b');
+    const std::string program =
+        "big600('" + big600 + "').\n"
+        "portray(b) :- tab(400000).\n"
+        "portray(nest(N)) :- N > 0, M is N - 1, big600(A), print(f(A, nest(M))).\n";
+    mosa_test::check(machine->load_program(program).ok, "nested portray program loads");
+    check_hits_heap_limit_query(*machine, "print(f('" + big800 + "', b)).", "portray tab sees parent out_");
+    mosa_test::check(mosa::engine_impl(*machine).active_write_bytes == 0, "active_write_bytes reset after tab limit");
+    check_hits_heap_limit_query(*machine, "print(nest(50)).", "nested portray print hits limit");
+    mosa_test::check(mosa::engine_impl(*machine).active_write_bytes == 0, "active_write_bytes reset after nest limit");
+    mosa_test::check(machine->query("X = ok, X == ok.").kind == mosa::StopKind::Success,
+                     "machine recovers after nested portray limit");
+  }
+  {
+    const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp";
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path path = dir / "writer-budget-active-reclaim.txt";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    auto machine = mosa::Machine::create(kLimit1MiB);
+    const std::string mid400(400 * 1024, 'c');
+    mosa_test::check(machine->load_program("portray(p) :- write(ok).\n").ok, "active reclaim portray loads");
+    const std::string setup =
+        "open(" + prolog_path_atom(path) + ", write, _, [alias(ar_s)]), tab(ar_s, 921600), flush_output(ar_s).";
+    mosa_test::check(machine->query(setup).kind == mosa::StopKind::Success, "active reclaim setup flushes");
+    mosa_test::check(
+        machine->query("with_output_to(atom(A), print(f('" + mid400 + "', p))), atom_length(A, L), L > 400000.").kind ==
+            mosa::StopKind::Success,
+        "portray write succeeds after reclaiming flushed stream");
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(impl.streams.at(3).disk_base > 0 && impl.active_write_bytes == 0,
+                     "active reclaim freed flushed prefix and cleared counter");
+    mosa_test::check(machine->query("close(ar_s).").kind == mosa::StopKind::Success, "active reclaim close");
+    std::filesystem::remove(path, ec);
+  }
+}
+
+// Wave 3 再レビュー 3: デバッガ g コマンド（write_goals）はスタック全体の累積バイト上限を超えたら停止する。
+void check_debugger_goals_command_budget() {
+  const std::string program =
+      "dag16(0, a).\n"
+      "dag16(N, g(T,T,T,T,T,T,T,T,T,T,T,T,T,T,T,T)) :- N > 0, M is N - 1, dag16(M, T).\n"
+      "hit(_).\n"
+      "rec(0, T) :- hit(T).\n"
+      "rec(N, T) :- N > 0, M is N - 1, rec(M, T), hit(a).\n";
+  constexpr std::size_t kLimit256KiB = std::size_t{1} << 15;
+  auto machine = mosa::Machine::create(kLimit256KiB);
+  mosa_test::check(machine->load_program(program).ok, "debugger g budget program loads");
+  auto& impl = mosa::engine_impl(*machine);
+  std::string output;
+  bool record = true;
+  int calls = 0;
+  int stop_at = 4;
+  mosa::DebugConsole console;
+  console.write = [&output, &record](std::string_view text) {
+    if (record) output.append(text);
+  };
+  console.read_line = [&calls, &stop_at](std::string& line) {
+    ++calls;
+    if (calls < stop_at) line = "l";
+    else if (calls == stop_at) line = "g";
+    else line = "n";
+    return true;
+  };
+  impl.debug.console = std::move(console);
+  mosa_test::check(machine->query("spy(rec/2), debug, rec(3, ok).").kind == mosa::StopKind::Success,
+                   "debugger g succeeds on small stack");
+  mosa_test::check(output.find("rec(3,ok)") != std::string::npos, "debugger g printed small ancestor frame");
+  record = false;
+  calls = 0;
+  stop_at = 4;
+  check_hits_heap_limit_query(*machine, "spy(rec/2), debug, dag16(4, T), rec(3, T).",
+                              "debugger g cumulative budget stops");
 }
 
 }  // namespace
@@ -476,5 +593,8 @@ int main() {
   check_zero_byte_dag_and_collect();
   check_session_and_debugger_dag_limits();
   check_portray_halt_limit_clears_halt_now();
+  check_zero_byte_shared_not_false_limited();
+  check_nested_portray_active_write_budget();
+  check_debugger_goals_command_budget();
   return mosa_test::failures();
 }

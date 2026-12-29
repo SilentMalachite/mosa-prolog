@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -52,13 +53,31 @@ StreamSpot spot_of(const Stream& stream) {
 }
 
 void rewind_spot(Stream& stream, const StreamSpot& spot) {
-  stream.bytes.resize(spot.bytes);
+  if (spot.bytes == 0 && stream.bytes.capacity() > 4096) std::string{}.swap(stream.bytes);
+  else stream.bytes.resize(spot.bytes);
   stream.cursor = spot.cursor;
   stream.char_no = spot.char_no;
   stream.line = spot.line;
   stream.line_pos = spot.line_pos;
   stream.past_end = spot.past_end;
 }
+
+// portray/1 実行中だけ親 Printer の蓄積出力バイト数を機械の予算計算へ加算し、例外脱出でも必ず戻す（Wave 3 再レビュー）。
+class ActiveWriteScope {
+ public:
+  ActiveWriteScope(Impl& machine, std::size_t bytes) noexcept : machine_(machine) {
+    const std::size_t room = std::numeric_limits<std::size_t>::max() - machine.active_write_bytes;
+    added_ = bytes > room ? room : bytes;
+    machine.active_write_bytes += added_;
+  }
+  ActiveWriteScope(const ActiveWriteScope&) = delete;
+  ActiveWriteScope& operator=(const ActiveWriteScope&) = delete;
+  ~ActiveWriteScope() { machine_.active_write_bytes -= added_; }
+
+ private:
+  Impl& machine_;
+  std::size_t added_ = 0;
+};
 
 IrTerm portray_call(std::uint32_t name) {
   // 引数は変数スロットのまま渡す。data に通すと単項のマイナスが数に畳まれる。
@@ -261,14 +280,16 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
   });
   // print/1 は何も束縛しない（@term）ので、portray/1 の束縛は字面を取った後に戻す（レビュー 2026-11-20 の H-25）。
   // 残すと、portray/1 に合った束縛済みの項の中の変数まで呼び手の側で束縛された。
+  const ActiveWriteScope active_write(machine, held.buffered_bytes());
   const Ran ran = run_goal(machine, make_run_goal(machine.heap, portray_call(hook->name)),
                            make_env(machine.heap, {term}), hook->scratch);
+  // substr 等が bad_alloc を投げても ~PortrayHook が未確定の halt_now を清掃できるよう直後に記録する（Wave 3 再レビュー）。
+  if (ran == Ran::Halted) hook->halted = true;
   // 下書きを閉じたら、print を止める。続けると次の portray の write/1 が閉じた流れを名指し、閉じた後の書き出しが
   // print の字面より先に出た（レビュー M-31）。閉じた流れの中身は読まない。例外と halt は今までどおり止める。
   Stream* stream_ptr = machine.streams.find(hook->scratch);
   if (stream_ptr == nullptr) {
     hook->stop = true;
-    hook->halted = ran == Ran::Halted;
     hook->scratch_closed = ran == Ran::Ok || ran == Ran::Fail;
     if (hook->scratch_closed) machine.failed = false;
     return hook->halted ? WriteCut::Last : WriteCut::Stop;
@@ -285,7 +306,6 @@ WriteCut apply_portray(void* raw, Cell term, std::string& out, WriteHeld& held) 
     return WriteCut::Keep;
   }
   hook->stop = true;
-  hook->halted = ran == Ran::Halted;
   return hook->halted ? WriteCut::Last : WriteCut::Stop;
 }
 
