@@ -61,12 +61,12 @@ std::string prolog_path(const std::filesystem::path& path) {
   return out;
 }
 
-// M-3: 再試行が繰り返し起きる入力（リスト要素数千個 + 終止符前の不正トークン複数）でも死んだ部分項セルが累積せず、
-// 小さなヒープ上限内で syntax_error を返して完了する。
+// M-3: 1._ % .\n を 30 回含め、Reader::next() が毎回 ~4,000 語の構造体セルを確保して再試行する入力でも
+// 死んだ部分項セルが累積せず、小さなヒープ上限内で syntax_error を返して完了する。
 void check_intake_term_truncates_retries() {
   std::string input = "[";
-  for (int i = 0; i < 2000; ++i) input += "1,";
-  for (int i = 0; i < 12; ++i) input += "0x ";
+  for (int i = 0; i < 1000; ++i) input += "f(1,2,3),";
+  for (int i = 0; i < 30; ++i) input += "1._ % .\n";
   input += "].\n";
   std::stringstream feed(input);
   StdinScope scope(*feed.rdbuf());
@@ -85,57 +85,84 @@ void check_intake_term_truncates_retries() {
                    "m3: dead partial cells were reclaimed on retry");
 }
 
-// M-4a: remaining == 0 のときに user_input への push_back や入力消費をせず ResourceLimit を投げる。
+// M-4a: 厳密に used == total（remaining == 0）の状態で pull_stream(user_input) を直接呼び、
+// 回収不可なら消費前に ResourceLimit、回収可能ならフラッシュ済み先頭を回収して継続することを検証する。
 void check_stdin_pull_checks_budget_before_get(const std::filesystem::path& fill_path) {
-  std::stringstream feed("z");
-  StdinScope scope(*feed.rdbuf());
-  auto machine = mosa::Machine::create(16384);
-  const auto opened = machine->query("open(" + prolog_path(fill_path) + ", write, _, [alias(m4_fill)]).");
-  mosa_test::check(opened.kind == mosa::StopKind::Success, "m4a: open fill stream");
-  auto& impl = mosa::engine_impl(*machine);
-  const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
-  impl.streams.at(3).bytes.assign(total, ' ');
-  impl.streams.at(3).unsaved = true;
-  mosa_test::check(mosa::stream_byte_budget(impl) == 0, "m4a: budget saturated to 0");
-  bool limited = false;
-  try {
-    (void)machine->query("get_char(user_input, _).");
-  } catch (const mosa::ResourceLimit&) {
-    limited = true;
+  {
+    std::stringstream feed("z");
+    StdinScope scope(*feed.rdbuf());
+    auto machine = mosa::Machine::create(16384);
+    const auto opened = machine->query("open(" + prolog_path(fill_path) + ", write, _, [alias(m4_fill)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "m4a: open fill stream");
+    auto& impl = mosa::engine_impl(*machine);
+    const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
+    const std::size_t heap_used = mosa::heap_byte_budget(impl.heap.size());
+    impl.streams.at(3).bytes.assign(total - heap_used, ' ');
+    impl.streams.at(3).unsaved = true;
+    mosa_test::check(mosa::stream_bytes_used(impl) == total, "m4a: exact budget saturation (remaining == 0)");
+    bool limited = false;
+    try {
+      (void)mosa::pull_stream(impl, impl.streams.at(0));
+    } catch (const mosa::ResourceLimit&) {
+      limited = true;
+    }
+    mosa_test::check(limited, "m4a: pull_stream(user_input) throws ResourceLimit when remaining == 0");
+    mosa_test::check(impl.streams.at(0).bytes.empty(), "m4a: no byte pushed past budget");
+    mosa_test::check(mosa::standard_input_get() == 'z', "m4a: input byte was not lost");
+    impl.streams.at(3).bytes.clear();
+    impl.streams.at(3).unsaved = false;
+    mosa_test::check(machine->query("close(m4_fill).").kind == mosa::StopKind::Success, "m4a: cleanup fill stream");
   }
-  mosa_test::check(limited, "m4a: get_char(user_input) throws ResourceLimit when remaining == 0");
-  mosa_test::check(impl.streams.at(0).bytes.empty(), "m4a: no byte pushed past budget");
-  mosa_test::check(mosa::standard_input_get() == 'z', "m4a: input byte was not lost");
-  impl.streams.at(3).bytes.clear();
-  impl.streams.at(3).unsaved = false;
-  mosa_test::check(machine->query("close(m4_fill).").kind == mosa::StopKind::Success, "m4a: cleanup fill stream");
+  {
+    std::stringstream feed("z");
+    StdinScope scope(*feed.rdbuf());
+    auto machine = mosa::Machine::create(16384);
+    const std::string flushed(4096, 'f');
+    const auto opened = machine->query(
+        "open(" + prolog_path(fill_path) + ", write, _, [alias(m4_rec)]), "
+        "write(m4_rec, '" + flushed + "'), flush_output(m4_rec), open_string(x, _).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "m4a reclaim: prepare flushed output and holder");
+    auto& impl = mosa::engine_impl(*machine);
+    const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
+    const std::size_t base_used = mosa::heap_byte_budget(impl.heap.size()) + impl.streams.at(3).bytes.size();
+    impl.streams.at(4).bytes.assign(total - base_used, ' ');
+    mosa_test::check(mosa::stream_bytes_used(impl) == total, "m4a reclaim: exact budget saturation (remaining == 0)");
+    const auto status = mosa::pull_stream(impl, impl.streams.at(0));
+    mosa_test::check(status == mosa::PullStatus::More, "m4a reclaim: pull_stream succeeds after reclaiming");
+    mosa_test::check(impl.streams.at(0).bytes == "z", "m4a reclaim: pulled exact byte");
+    mosa_test::check(impl.streams.at(3).disk_base > 0, "m4a reclaim: flushed prefix was reclaimed");
+    impl.streams.at(4).bytes.clear();
+    mosa_test::check(machine->query("close(m4_rec), close('$stream'(4)).").kind == mosa::StopKind::Success,
+                     "m4a reclaim: cleanup streams");
+  }
 }
 
 // M-4b: user_input の未終端巨大項で ResourceLimit が出たあと、未消費バッファを破棄して予算と次クエリを復旧する。
 void check_stdin_limit_discards_unconsumed() {
   {
-    std::stringstream feed("'" + std::string(160000, 'a'));
-    StdinScope scope(*feed.rdbuf());
     auto machine = mosa::Machine::create(16384);
-    bool limited = false;
-    try {
-      (void)machine->query("read(_).");
-    } catch (const mosa::ResourceLimit&) {
-      limited = true;
+    {
+      std::stringstream feed("'" + std::string(160000, 'a'));
+      StdinScope scope(*feed.rdbuf());
+      bool limited = false;
+      try {
+        (void)machine->query("read(_).");
+      } catch (const mosa::ResourceLimit&) {
+        limited = true;
+      }
+      mosa_test::check(limited, "m4b: huge unterminated stdin term hits ResourceLimit");
+      mosa_test::check(mosa::engine_impl(*machine).streams.at(0).bytes.empty(),
+                       "m4b: unconsumed stdin buffer discarded on ResourceLimit");
+      const auto small = machine->query("open_string(hello, S), get_char(S, C), C == h, close(S).");
+      mosa_test::check(small.kind == mosa::StopKind::Success, "m4b: budget recovered for subsequent query");
     }
-    mosa_test::check(limited, "m4b: huge unterminated stdin term hits ResourceLimit");
-    mosa_test::check(mosa::engine_impl(*machine).streams.at(0).bytes.empty(),
-                     "m4b: unconsumed stdin buffer discarded on ResourceLimit");
-    const auto small = machine->query("open_string(hello, S), get_char(S, C), C == h, close(S).");
-    mosa_test::check(small.kind == mosa::StopKind::Success, "m4b: budget recovered for subsequent query");
-  }
-  // 後続入力が新しい read で正しく読めること。
-  {
-    std::stringstream feed("ok.\n");
-    StdinScope scope(*feed.rdbuf());
-    auto machine = mosa::Machine::create(16384);
-    const auto next = machine->query("read(X), X == ok.");
-    mosa_test::check(next.kind == mosa::StopKind::Success, "m4b: next stdin query reads ok cleanly");
+    // 同じ Machine インスタンスで後続入力が新しい read で正しく読めること。
+    {
+      std::stringstream next_feed("ok.\n");
+      StdinScope next_scope(*next_feed.rdbuf());
+      const auto next = machine->query("read(X), X == ok.");
+      mosa_test::check(next.kind == mosa::StopKind::Success, "m4b: same machine reads ok cleanly");
+    }
   }
   // peek_char で 1 文字先読み済み（had == 1）の状態で ResourceLimit が起きても先読み分だけ残ること。
   {

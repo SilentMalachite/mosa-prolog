@@ -228,15 +228,10 @@ bool reject_property(Impl& machine, const Goal& goal, Cell prop, int& kind) {
   return false;
 }
 
-std::size_t pack_hit(std::size_t stream, int prop) {
-  return stream * static_cast<std::size_t>(Count) + static_cast<std::size_t>(prop);
-}
-
 enum class HitResult { Matched, Mismatch, IoError };
 
-HitResult bind_hit(Impl& machine, const Goal& goal, std::size_t packed) {
-  const auto id = packed / static_cast<std::size_t>(Count);
-  const auto prop = static_cast<int>(packed % static_cast<std::size_t>(Count));
+// 32-bit 環境でも StreamTable::next_id_ と掛け算で桁あふれしないよう (id, prop) の 2 要素組で保持する。
+HitResult bind_hit(Impl& machine, const Goal& goal, std::size_t id, int prop) {
   // 集めた後で閉じた流れは表から消えるので、やり直しでどの性質も返さない（8.11.8、レビュー M-29）。
   Stream* stream = machine.streams.find(id);
   if (stream == nullptr || !has_prop(*stream, prop)) return HitResult::Mismatch;
@@ -265,13 +260,13 @@ void push_gen(Impl& machine, const Goal& goal, std::span<const std::size_t> hits
 }
 
 bool prove_props(Impl& machine, const Goal& goal, std::span<const std::size_t> hits, std::size_t begin) {
-  for (std::size_t index = begin; index < hits.size(); ++index) {
+  for (std::size_t index = begin; index + 1 < hits.size(); index += 2) {
     const auto heap_mark = machine.heap.size();
     const auto trail_mark = machine.trail.slots.size();
     const auto extras_mark = machine.extras.size();
-    const bool more = index + 1 < hits.size();
-    if (more) push_gen(machine, goal, hits, index + 1, heap_mark, trail_mark);
-    const HitResult result = bind_hit(machine, goal, hits[index]);
+    const bool more = index + 2 < hits.size();
+    if (more) push_gen(machine, goal, hits, index + 2, heap_mark, trail_mark);
+    const HitResult result = bind_hit(machine, goal, hits[index], static_cast<int>(hits[index + 1]));
     if (result == HitResult::Matched) {
       machine.ip = goal.cont;
       return true;
@@ -294,7 +289,8 @@ std::vector<std::size_t> collect_hits(const Impl& machine, bool one, std::size_t
     for (int prop = 0; prop < Count; ++prop) {
       if (kind >= 0 && prop != kind) continue;
       if (!has_prop(*stream, prop)) continue;
-      hits.push_back(pack_hit(only, prop));
+      hits.push_back(only);
+      hits.push_back(static_cast<std::size_t>(prop));
     }
     return hits;
   }
@@ -302,7 +298,8 @@ std::vector<std::size_t> collect_hits(const Impl& machine, bool one, std::size_t
     for (int prop = 0; prop < Count; ++prop) {
       if (kind >= 0 && prop != kind) continue;
       if (!has_prop(stream, prop)) continue;
-      hits.push_back(pack_hit(index, prop));
+      hits.push_back(index);
+      hits.push_back(static_cast<std::size_t>(prop));
     }
   }
   return hits;

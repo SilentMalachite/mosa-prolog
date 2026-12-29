@@ -9,6 +9,8 @@
 
 #if !defined(_WIN32)
 #include <cerrno>
+#include <csignal>
+#include <ctime>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -161,12 +163,61 @@ bool write_all_fd(int fd, std::string_view data) {
     const std::size_t step = left < kPosixChunk ? left : kPosixChunk;
     ssize_t put = 0;
     do {
+      errno = 0;
       put = ::write(fd, data.data() + written, step);
     } while (put < 0 && errno == EINTR);
     if (put <= 0) return false;
     written += static_cast<std::size_t>(put);
   }
   return true;
+}
+
+bool is_fifo_path(const std::filesystem::path& path) noexcept {
+  struct stat st{};
+  return ::stat(path.c_str(), &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
+bool is_fifo_fd(int fd) noexcept {
+  struct stat st{};
+  return ::fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
+void enable_nosigpipe(int fd) noexcept {
+#if defined(F_SETNOSIGPIPE)
+  (void)::fcntl(fd, F_SETNOSIGPIPE, 1);
+#else
+  (void)fd;
+#endif
+}
+
+// 非通常ファイル書込時の SIGPIPE によるプロセス終了を抑止し、EPIPE を呼び出し元の system_error へ変換する。
+bool write_all_nosigpipe(int fd, std::string_view data) {
+#if defined(F_SETNOSIGPIPE)
+  return write_all_fd(fd, data);
+#else
+  sigset_t pipe_set;
+  sigemptyset(&pipe_set);
+  sigaddset(&pipe_set, SIGPIPE);
+  sigset_t pending;
+  sigemptyset(&pending);
+  const bool was_pending = ::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+  sigset_t old_mask;
+  const bool masked = ::pthread_sigmask(SIG_BLOCK, &pipe_set, &old_mask) == 0;
+  const bool ok = write_all_fd(fd, data);
+  const int saved_errno = errno;
+  if (masked) {
+    if (!ok && saved_errno == EPIPE && !was_pending) {
+      const struct timespec zero{0, 0};
+      int rc = 0;
+      do {
+        rc = ::sigtimedwait(&pipe_set, nullptr, &zero);
+      } while (rc < 0 && errno == EINTR);
+    }
+    (void)::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr);
+  }
+  errno = saved_errno;
+  return ok;
+#endif
 }
 
 // 共有 fd に O_APPEND を一時付与してカーネル原子的末尾追記を行い、後続の pwrite（write_all）を妨げない。
@@ -302,15 +353,24 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
 
 WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
   bool created_new = false;
-  bool can_read = true;
-  // 回収済み先頭の読み戻し（BUG-11 レビュー H1/H2）のため O_RDWR|O_NONBLOCK を優先し、
+  // FIFO は最初から O_WRONLY で開き、O_RDWR の自己読込による EPIPE 抑止・偽 EOF・満杯デッドロックを防ぐ。
+  bool can_read = !is_fifo_path(path);
+  // 回収済み先頭の読み戻し（BUG-11 レビュー H1/H2）のため通常ファイル等は O_RDWR|O_NONBLOCK を優先し、
   // 書き込み専用ファイルや非通常デバイスで開けないときだけ O_WRONLY へ戻す。
-  int fd = open_creating_fd(path, O_RDWR | O_NONBLOCK, created_new);
-  if (fd < 0 && should_fallback_wronly(errno)) {
+  int fd = open_creating_fd(path, can_read ? (O_RDWR | O_NONBLOCK) : O_WRONLY, created_new);
+  if (fd < 0 && can_read && should_fallback_wronly(errno)) {
     can_read = false;
     fd = open_creating_fd(path, O_WRONLY, created_new);
   }
   if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
+  // stat と open の間で FIFO へ差し替わった場合も O_WRONLY で開き直す。
+  if (can_read && is_fifo_fd(fd)) {
+    ::close(fd);
+    can_read = false;
+    created_new = false;
+    fd = open_creating_fd(path, O_WRONLY, created_new);
+    if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
+  }
   const ProbeResult probed = probe_fd(fd);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
     ::close(fd);
@@ -321,8 +381,10 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   // 通常・非通常を問わず、確認後に O_NONBLOCK を解除して FIFO 等の書込時 EAGAIN を防ぐ（H-2）。
   clear_nonblock(fd);
   const bool is_regular = probed.status == IdentityProbeStatus::Regular;
+  if (!is_regular) enable_nosigpipe(fd);
   const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
-  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, created_new, is_regular && can_read}};
+  return {OpenWriteStatus::Ok,
+          WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, is_regular && created_new, is_regular && can_read}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {
@@ -361,7 +423,7 @@ bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span
 
 bool WriteTargetHandle::write_stream(std::string_view delta) {
   if (!open_ || identity_.has_value()) return false;
-  return write_all_fd(to_fd(raw_), delta);
+  return write_all_nosigpipe(to_fd(raw_), delta);
 }
 
 void WriteTargetHandle::finish_append_open() noexcept { created_new_ = false; }

@@ -145,13 +145,46 @@ std::filesystem::path volume_root_from_final_path(std::wstring_view final_path) 
 }
 
 std::filesystem::path final_volume_root(HANDLE handle) {
-  std::wstring path = query_final_path(handle, VOLUME_NAME_GUID);
+  // 親ディレクトリの列挙権限が無い場合でも解決できるよう FILE_NAME_OPENED を優先する。
+  std::wstring path = query_final_path(handle, VOLUME_NAME_GUID | FILE_NAME_OPENED);
+  if (path.empty()) path = query_final_path(handle, VOLUME_NAME_DOS | FILE_NAME_OPENED);
+  if (path.empty()) path = query_final_path(handle, VOLUME_NAME_GUID);
   if (path.empty()) path = query_final_path(handle, VOLUME_NAME_DOS);
   return volume_root_from_final_path(path);
 }
 
 bool should_fallback_win_wronly(DWORD err) noexcept {
   return err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION;
+}
+
+HANDLE open_write_handle_win(const std::filesystem::path& path, bool& can_read, bool& created_new) {
+  can_read = true;
+  created_new = false;
+  // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。読み戻し可能な権限を優先し、書込専用や非通常デバイスでは書込専用へ戻す（M-13）。
+  HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle != INVALID_HANDLE_VALUE) {
+    created_new = GetLastError() != ERROR_ALREADY_EXISTS;
+    return handle;
+  }
+  if (!should_fallback_win_wronly(GetLastError())) return INVALID_HANDLE_VALUE;
+  can_read = false;
+  handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_ALWAYS,
+                       FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle != INVALID_HANDLE_VALUE) {
+    created_new = GetLastError() != ERROR_ALREADY_EXISTS;
+    return handle;
+  }
+  const DWORD err = GetLastError();
+  // 名前付きパイプ（\\.\pipe\...）等は OPEN_ALWAYS を拒むため OPEN_EXISTING で再試行する。
+  if (err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED) return INVALID_HANDLE_VALUE;
+  handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
+    handle = CreateFileW(path.c_str(), GENERIC_WRITE, kWinShare, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  }
+  return handle;
 }
 
 // 実ボリュームルートがあれば優先して開き、無ければ親ディレクトリが改名・削除されていても同一ボリューム上の既存祖先を hVolumeHint に使う（P2-08・M-13）。
@@ -289,17 +322,10 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
-  // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。読み戻し可能な権限を優先し、書込専用や非通常デバイスでは書込専用へ戻す（M-13）。
   bool can_read = true;
-  HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
-                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (handle == INVALID_HANDLE_VALUE && should_fallback_win_wronly(GetLastError())) {
-    can_read = false;
-    handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
-  }
+  bool created_new = false;
+  const HANDLE handle = open_write_handle_win(path, can_read, created_new);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
-  const bool created_new = GetLastError() != ERROR_ALREADY_EXISTS;
   const ProbeResult probed = probe_handle(handle);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
     CloseHandle(handle);
@@ -310,8 +336,9 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   const bool is_regular = probed.status == IdentityProbeStatus::Regular;
   const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
   std::filesystem::path volume_root = is_regular ? final_volume_root(handle) : std::filesystem::path{};
-  return {OpenWriteStatus::Ok,
-          WriteTargetHandle{from_handle(handle), id, created_new, is_regular && can_read, std::move(volume_root)}};
+  // NUL 等の非通常デバイスでは OPEN_ALWAYS が新規作成扱いになるため通常ファイルのみ created_new を保持する。
+  return {OpenWriteStatus::Ok, WriteTargetHandle{from_handle(handle), id, is_regular && created_new,
+                                                 is_regular && can_read, std::move(volume_root)}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {

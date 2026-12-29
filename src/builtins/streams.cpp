@@ -68,7 +68,7 @@ using streams::raise_type;
 struct OpenChoice {
   Stream::Mode mode = Stream::Mode::Read;
   Stream::Data data = Stream::Data::Text;
-  bool reposition = true;
+  std::optional<bool> reposition;
   Stream::EofAction eof = Stream::EofAction::EofCode;
   std::optional<bool> bom;
   std::string alias;
@@ -417,6 +417,12 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   std::vector<StagedWriter> staged_writers;
   std::size_t staged_bytes = 0;
   const FileIdentity* target_id = target.identity() ? &(*target.identity()) : nullptr;
+  // 非通常ファイルは位置を持たないため、明示的な reposition(true) は ISO 8.11.5.3 k で拒否する。
+  if (target_id == nullptr && choice.reposition.value_or(false)) {
+    machine.heap.truncate(heap_mark);
+    return refuse_file(machine, goal, source);
+  }
+  made.reposition = target_id != nullptr ? choice.reposition.value_or(true) : false;
   if (target_id != nullptr &&
       (!stage_open_readers(machine, *target_id, staged_readers, staged_bytes) ||
        !stage_reclaimed_writers(machine, machine.streams.next_id(), *target_id, false, staged_writers, staged_bytes))) {
@@ -520,12 +526,19 @@ void finish_open(Impl& machine, const Goal& goal, Cell source, Cell slot, const 
   made.data = choice.data;
   made.mode = choice.mode;
   made.eof_action = choice.eof;
-  made.reposition = choice.reposition;
+  made.reposition = choice.reposition.value_or(true);
   made.path = std::string{atom_text(machine, source)};
   if (choice.has_alias) made.alias = choice.alias;
   const auto path = path_from_utf8(made.path);
   if (choice.mode == Stream::Mode::Read) {
     if (fill_read(machine, goal, source, path, made) || take_alias(machine, goal, choice)) return;
+    if (!made.file_id) {
+      if (choice.reposition.value_or(false)) {
+        refuse_file(machine, goal, source);
+        return;
+      }
+      made.reposition = false;
+    }
     if (!prepare_bom(machine, choice, made)) {
       raise_formal(machine, formal_system(machine), goal.name, goal.arity);
       return;

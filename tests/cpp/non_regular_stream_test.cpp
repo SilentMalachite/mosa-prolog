@@ -72,6 +72,31 @@ void check_null_device_dual_and_bom() {
                    "h2: flush n2 with bom and close both");
 }
 
+void check_null_device_reposition() {
+  const std::string dev = prolog_path(mosa::path_from_utf8(kNullDevice));
+  auto machine = mosa::Machine::create(16384);
+  const auto w_default = machine->query(
+      "open(" + dev + ", write, W), stream_property(W, reposition(false)), "
+      "\\+ stream_property(W, position(_)), "
+      "catch(set_stream_position(W, stream_position(0, 1, 1)), error(E, _), true), "
+      "E == permission_error(reposition, stream, W), close(W).");
+  mosa_test::check(w_default.kind == mosa::StopKind::Success, "h2: null device write defaults to reposition(false)");
+  const auto w_true = machine->query(
+      "catch(open(" + dev + ", write, _, [reposition(true)]), error(E, _), true), "
+      "E == permission_error(open, source_sink, " + dev + ").");
+  mosa_test::check(w_true.kind == mosa::StopKind::Success, "h2: null device write rejects explicit reposition(true)");
+  const auto w_false = machine->query(
+      "open(" + dev + ", write, W, [reposition(false)]), stream_property(W, reposition(false)), close(W).");
+  mosa_test::check(w_false.kind == mosa::StopKind::Success, "h2: null device write accepts reposition(false)");
+  const auto r_default = machine->query(
+      "open(" + dev + ", read, R), stream_property(R, reposition(false)), close(R).");
+  mosa_test::check(r_default.kind == mosa::StopKind::Success, "h2: null device read defaults to reposition(false)");
+  const auto r_true = machine->query(
+      "catch(open(" + dev + ", read, _, [reposition(true)]), error(E, _), true), "
+      "E == permission_error(open, source_sink, " + dev + ").");
+  mosa_test::check(r_true.kind == mosa::StopKind::Success, "h2: null device read rejects explicit reposition(true)");
+}
+
 void check_write_only_regular_skips_reclaim(const std::filesystem::path& path,
                                             const std::filesystem::path& peer_path) {
   FileCleanup guard_target{path};
@@ -124,6 +149,7 @@ int main() {
   std::filesystem::create_directories(dir);
   check_null_device_sink_and_reclaim();
   check_null_device_dual_and_bom();
+  check_null_device_reposition();
   check_write_only_regular_skips_reclaim(dir / "m13_write_only.txt", dir / "m13_peer.txt");
   return mosa_test::failures();
 }
