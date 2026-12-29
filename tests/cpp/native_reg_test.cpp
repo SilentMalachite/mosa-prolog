@@ -407,7 +407,7 @@ void check_zero_heap_frame_on_deterministic_calls() {
   impl.debug_on = true;
   impl.debug.mode = mosa::DebugMode::Leap;
   run_zero_call(impl, regs, 1, std::span{&ok, 1}, rt::kFrameHead + 1, false, "debugger active heap fallback");
-  check(g_zero.entry_frame != rt::kRegFrame && g_zero.args_ok, "debugger active heap frame");
+  check(g_zero.entry_frame == 0 && g_zero.args_ok, "debugger active bypasses native to IR");
   impl.debug_on = false;
   impl.debug.console.reset();
 }

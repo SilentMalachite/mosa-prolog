@@ -507,10 +507,21 @@ void check_tail_loop_yields_to_debugger_boxes() {
   const auto stop = machine->query("(trace, tl_len([a, b], [], N), N == [x, x]).");
   check(stop.kind == mosa::StopKind::Success && mosa::format_answer(*machine, stop) == "N = [x,x]",
         "traced tl_len succeeds with expected answer");
-  check(g_dbg_tail_entries == 3, "tl_len exited tail loop on every recursive call under trace");
+  check(g_dbg_tail_entries == 0, "traced tl_len bypasses native to IR (M-10)");
   check(count_substring(ports, "tl_len(") >= 6 && ports.find("tl_len([b]") != std::string::npos &&
             ports.find("tl_len([]") != std::string::npos,
         "traced tl_len emits Call/Exit boxes for every recursive step: " + ports);
+  // 実行途中で debug_on が立った場合の脱出ガード（can_tail_loop == false、native_next == nullptr）も直接確かめる。
+  rt::Regs regs = rt::regs(impl, kDbgTailTag);
+  regs.tail_budget = rt::kTailLoopBudget;
+  impl.debug_on = true;
+  check(!rt::can_tail_loop(impl, regs, &tl_len_3, 0), "can_tail_loop returns false when debug_on");
+  const std::array<Cell, 3> call_args{impl.heap.atom(impl.atoms.intern("[]")),
+                                      impl.heap.atom(impl.atoms.intern("[]")), impl.heap.fresh_ref()};
+  rt::call_goal(impl, regs, 0, call_args, mosa::kNoFrame, 0);
+  check(impl.native_next == nullptr && !impl.native_reg_active, "call_goal disables direct native_next when debug_on");
+  impl.debug_on = false;
+  mosa::drop_run(impl);
 }
 
 }  // namespace

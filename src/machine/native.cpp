@@ -493,7 +493,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   // アタッチ済み・常に選択点を作らない・16 引数以下・アリティ一致・デバッガ非アクティブ・後始末なしの呼び出しは
   // ヒープを確保せずレジスタ渡しにする。
   if (callee.proc != nullptr && !callee.prefers_heap && args.size() <= kMaxRegArgs && args.size() == callee.arity &&
-      !(machine.debug_on && machine.debug.console) && machine.pending_cleanups.empty()) {
+      !machine.debug_on && machine.pending_cleanups.empty()) {
     for (std::size_t index = 0; index < args.size(); ++index) machine.native_args[index] = args[index];
     machine.native_arity = callee.arity;
     machine.native_name = callee.name;
@@ -519,8 +519,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   machine.ip = at;
   // 外した述語・取り込んだ述語・実引数と callee.arity が食い違う手書き呼び出し、およびデバッガ有効時は
   // native_next による直接呼び出しを抑止し、通常のゴール枠として step → enter_user に委ねる。
-  const bool direct = callee.proc != nullptr && args.size() == callee.arity &&
-                      !(machine.debug_on && machine.debug.console);
+  const bool direct = callee.proc != nullptr && args.size() == callee.arity && !machine.debug_on;
   machine.native_next = direct ? callee.proc : nullptr;
   machine.native_next_unit = direct ? callee.unit : nullptr;
   machine.native_next_pred = direct ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};
@@ -530,7 +529,7 @@ bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uin
   if (regs.tail_budget == 0) return false;
   if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) return false;
   if (machine.halt_now || machine.abort_now || !machine.pending_cleanups.empty()) return false;
-  if (machine.debug_on && machine.debug.console) return false;
+  if (machine.debug_on) return false;
   if (self == nullptr || regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
   const NativeCall& call = regs.unit->calls[callee];
   // 節の途中ゴールで別定義や別翻訳単位へ再アタッチされた場合（リンカ ICF で同一番地になった異単位を含む）は

@@ -556,12 +556,14 @@ void check_bundled_library_hides_internal_ports() {
   g_dbg_lib_hits = 0;
   check(answers(*native, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "native dbg_lib_x answer");
   check(answers(*interp, "(trace, dbg_lib_x:dl_top(X)).") == "X = ok.", "interp dbg_lib_x answer");
-  check(g_dbg_lib_hits == 2, "dbg_lib_x top and inner ran natively");
+  check(g_dbg_lib_hits == 0, "dbg_lib_x bypasses native under trace (M-10)");
   check(n_out == i_out && n_out.find("dl_top(") != std::string::npos && n_out.find("dl_inner") == std::string::npos,
         "bundled library hides internal native call ports: " + n_out);
+  check(answers(*native, "(nodebug, dbg_lib_x:dl_top(X)).") == "X = ok." && g_dbg_lib_hits == 2,
+        "dbg_lib_x resumes native execution after nodebug");
 }
 
-// PB-I01: デバッガ有効時の rt::call_goal が native_next で open_box を素通りしないこと。
+// M-10: デバッガ有効時は翻訳済み関数をバイパスして IR 実行し、nodebug 後にネイティブ実行へ戻る。
 void check_native_debugger_boxes() {
   auto native = native_list_machine();
   auto interp = interp_machine(native_units::kListSource);
@@ -575,7 +577,7 @@ void check_native_debugger_boxes() {
   check(n_out == i_out && !n_out.empty() && n_out.find("nrev([b]") != std::string::npos &&
             n_out.find("app(") != std::string::npos,
         "creep native_out == interp_out with inner nrev/app ports");
-  check(hits().nrev == 5 && hits().app == 3, "creep nrev and app ran natively");
+  check(hits().nrev == 0 && hits().app == 0, "creep nrev and app bypass native to IR (M-10)");
 
   n_out.clear();
   i_out.clear();
@@ -585,7 +587,9 @@ void check_native_debugger_boxes() {
   check(n_out == i_out && !n_out.empty() && n_out.find("app(") != std::string::npos &&
             n_out.find("nrev(") == std::string::npos,
         "spy leap opens app/3 boxes only and matches interpreter");
-  check(hits().nrev == 5 && hits().app == 3, "spy leap nrev and app ran natively");
+  check(hits().nrev == 0 && hits().app == 0, "spy leap nrev and app bypass native to IR (M-10)");
+  check(answers(*native, "(nodebug, nrev([a, b], R)).") == "R = [b,a]." && hits().nrev == 5 && hits().app == 3,
+        "nrev and app resume native execution after nodebug");
 
   n_out.clear();
   i_out.clear();

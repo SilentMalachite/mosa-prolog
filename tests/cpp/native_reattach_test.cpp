@@ -262,20 +262,30 @@ void check_failed_install_unit_and_resume_frame_cut() {
   check(second.kind == mosa::StopKind::Success && !second.more && mosa::format_answer(*machine, second) == "K = b, V = ok",
         "open choice point continues cleanly with intact UnitState and resume frame_cut");
 
-  // デバッガ有効時（Leap・スパイなし）はヒープゴール枠経路を通る。同じ inst_p(K, V) が同じ 2 解を返すこと。
-  impl.debug.console.emplace();
-  impl.debug_on = true;
-  impl.debug.mode = mosa::DebugMode::Leap;
-  const auto heap1 = machine->query("inst_p(K, V).");
+  // enter_user 経由のヒープゴール枠経路（選択点あり・なし双方）でも Ctrl::Native 再開枠の frame_cut が通ること。
+  const auto heap1 = machine->query("(K = a ; K = b), inst_leaf(V).");
   const std::string heap1_s = mosa::format_answer(*machine, heap1);
   const auto heap2 = machine->next();
   const std::string heap2_s = mosa::format_answer(*machine, heap2);
-  impl.debug_on = false;
-  impl.debug.console.reset();
   check(heap1.kind == mosa::StopKind::Success && heap1.more && heap1_s == "K = a, V = ok" &&
             heap2.kind == mosa::StopKind::Success && !heap2.more && heap2_s == "K = b, V = ok" &&
             g_inst_leaf_resumes == 4,
         "heap goal frame path returns same two solutions and verifies resume frame_cut");
+
+  // デバッガ有効時（Leap・スパイなし）は IR バイパスとなり、同じ 2 解を返しつつネイティブ再入しない（M-10）。
+  impl.debug.console.emplace();
+  impl.debug_on = true;
+  impl.debug.mode = mosa::DebugMode::Leap;
+  const auto dbg1 = machine->query("inst_p(K, V).");
+  const std::string dbg1_s = mosa::format_answer(*machine, dbg1);
+  const auto dbg2 = machine->next();
+  const std::string dbg2_s = mosa::format_answer(*machine, dbg2);
+  impl.debug_on = false;
+  impl.debug.console.reset();
+  check(dbg1.kind == mosa::StopKind::Success && dbg1.more && dbg1_s == "K = a, V = ok" &&
+            dbg2.kind == mosa::StopKind::Success && !dbg2.more && dbg2_s == "K = b, V = ok" &&
+            g_inst_leaf_resumes == 4,
+        "debugger active bypasses native to IR while returning same two solutions");
 }
 
 constexpr std::string_view kIcfOverASrc =

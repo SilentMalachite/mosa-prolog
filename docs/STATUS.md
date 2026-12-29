@@ -2,14 +2,14 @@
 
 - **Phase:** 0–14 done (all planned phases complete).
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
-- **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%); diff 7491/7491 (100.0%).
+- **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%); diff 7495/7495 (100.0%).
 - **In progress:** none.
-- **Last done:** Wave 3 re-review fixes (note_node, active_write, g cap, halt_now, ASan speed).
+- **Last done:** Review 0.5.9 Wave 4 (H-5, M-7, M-8, M-10, L-1).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
-- **Verified:** Release 19/19 (writer_budget 0.79s, diff 7491/7491); conformance unchanged.
-- **Sanitizers:** Debug ASan/UBSan 11/11 pass (writer_budget 27.49s, writer/msg/dbg/stream/lexer).
-- **GC stress:** 7/7 pass (writer_budget 2.20s, stream/output_stop/portray_halt/msg/dbg_abort).
+- **Verified:** Release 62/62 (dbg/tombstone/native/prolog_tests/diff 7495/7495); conformance unchanged.
+- **Sanitizers:** Debug ASan/UBSan 15/15 pass (tombstone/dbg/reconsult/module/native/choice_slim).
+- **GC stress:** 9/9 pass (tombstone/dbg/wave4/reconsult/native/tail/reattach).
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.
 - **Unsure:** none (all 7 benchmarks emit identical code paths before and after `ADR32-08`/`11`).
-- **Next:** Review 0.5.9 Wave 4 (H-5, M-7, M-8, M-10, L-1).
-- **Split first:** stream_budget/native_reg (772), file_flush (766), manual_check (757), native (750)+.
+- **Next:** Review 0.5.9 Wave 5 (M-5, M-6, L-5, M-9, L-4).
+- **Split first:** stream_budget/native_reg (772), file_flush (766), manual_check (757), native (754).

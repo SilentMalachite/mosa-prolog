@@ -25,6 +25,16 @@ class HaltSetAside {
       : machine_(machine), saved_(machine.halt_now), saved_abort_(machine.abort_now) {
     machine.halt_now = false;
     machine.abort_now = false;
+    if (saved_ || saved_abort_) {
+      // 終了済み問い合わせの選択点は二度と再開されない。残すと後続の consult/load_program の
+      // 述語置換・削除が predicate_running で誤失敗するため、後始末を動かさずに破棄する（M-7）。
+      machine.stack.clear();
+      machine.catch_log.clear();
+      machine.scan_log.clear();
+      machine.debug.open_boxes.clear();
+      end_skip(machine.debug);
+      count_vectors(machine);
+    }
   }
   ~HaltSetAside() {
     machine_.halt_now = machine_.halt_now || saved_;

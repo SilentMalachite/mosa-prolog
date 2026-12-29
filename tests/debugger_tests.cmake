@@ -88,10 +88,24 @@ target_include_directories(debugger_abort_test PRIVATE tests/cpp src)
 target_compile_definitions(debugger_abort_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(debugger_abort_test PRIVATE mosa_lib)
 add_test(NAME debugger_abort COMMAND $<TARGET_FILE:debugger_abort_test>)
+# Review 0.5.9 Wave 4 (M-7, M-8, M-10): halt/abort 後選択点破棄・未定義/abolished 別名 spy・デバッグ時 IR バイパス。
+set(dbg_native_unit_cpp "${CMAKE_BINARY_DIR}/test_units/dbg_native.cpp")
+add_custom_command(OUTPUT "${dbg_native_unit_cpp}"
+  COMMAND "${CMAKE_COMMAND}" -E env "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib"
+    "$<TARGET_FILE:mosac>" emit --library "${CMAKE_SOURCE_DIR}/tests/cpp/data/dbg_native.pl"
+    -o "${CMAKE_BINARY_DIR}/test_units"
+  DEPENDS mosac "${CMAKE_SOURCE_DIR}/tests/cpp/data/dbg_native.pl"
+  COMMENT "mosac emit --library dbg_native.pl"
+  VERBATIM)
+add_executable(debugger_wave4_test tests/cpp/debugger_wave4_test.cpp "${dbg_native_unit_cpp}")
+target_include_directories(debugger_wave4_test PRIVATE tests/cpp src)
+target_compile_definitions(debugger_wave4_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(debugger_wave4_test PRIVATE mosa_pl_lists mosa_lib)
+add_test(NAME debugger_wave4 COMMAND $<TARGET_FILE:debugger_wave4_test>)
 # PR #4 の敵対的レビュー。トレースの時間が回数に比例する範囲に収まる。ほかの scale と同じくひとりで走らせる。
 add_executable(debugger_scale_test tests/cpp/debugger_scale_test.cpp)
 target_include_directories(debugger_scale_test PRIVATE tests/cpp src)
 target_link_libraries(debugger_scale_test PRIVATE mosa_lib)
 add_test(NAME debugger_scale COMMAND $<TARGET_FILE:debugger_scale_test>)
 set_tests_properties(debugger_scale PROPERTIES RUN_SERIAL TRUE)
-set_tests_properties(debugger debugger_rollback debugger_abort PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+set_tests_properties(debugger debugger_rollback debugger_abort debugger_wave4 PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")

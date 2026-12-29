@@ -16,7 +16,7 @@ true.
 [debug] ?- nospyall.
 true.
 [debug] ?- spy(alias2_c:q/1), alias2_m2:assertz(p(1)), debugging.
-% Spy point on alias2_c:q/1
+% Spy point on alias2_m2:p/1
 % Debug mode: on (leap)
 % Spy points: alias2_m2:p/1
 % Leashed ports: call exit redo fail exception

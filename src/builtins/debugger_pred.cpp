@@ -57,12 +57,36 @@ void say(Impl& machine, std::string_view key, std::initializer_list<std::string_
   say_line(machine, message_text(machine, key, args));
 }
 
-// 組込は system、定義がある述語は定義したモジュールとそこでの名前、無ければ文脈のモジュールに置く。as の別名で
-// 取り込んだ述語も定義の名前で持つ（レビュー H-14）。前は別名の名前で持ち、定義したモジュールの同じ名前の別の述語を指した。
-SpyKey key_for(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
-  const auto [found, builtin] = resolve_pred(machine, context, name, arity);
-  if (builtin) return SpyKey{machine.system_module, *builtin, arity, std::nullopt};
-  if (found != nullptr && !found->abolished) return SpyKey{found->module, found->name, arity, std::nullopt};
+// 組込は system、定義がある述語は定義したモジュールとそこでの名前、未定義・abolished でも明示 import が
+// あれば取り込み元と元の名前で持つ（M-8）。as の別名で取り込んだ述語も定義の名前で持つ（レビュー H-14）。
+SpyKey key_for(const Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
+  if (is_builtin_procedure(machine, name, arity)) {
+    return SpyKey{machine.system_module, name, arity, std::nullopt};
+  }
+  std::uint32_t current = context;
+  for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
+    if (const Predicate* own = find_pred(machine, PredKey{current, name, arity});
+        own != nullptr && !own->abolished) {
+      return SpyKey{own->module, own->name, arity, std::nullopt};
+    }
+    const Module* module = find_module(machine, current);
+    if (module == nullptr) break;
+    for (const Import& item : module->imports) {
+      if (item.alias != name || item.arity != arity) continue;
+      if (is_builtin_procedure(machine, item.name, arity)) {
+        return SpyKey{machine.system_module, item.name, arity, std::nullopt};
+      }
+      return SpyKey{item.from, item.name, arity, std::nullopt};
+    }
+    // 自モジュール定義として公開している未定義述語は、default_import の同名述語へ落とさない（M-8）。
+    for (const Export& entry : module->exports) {
+      if (entry.from == current && entry.from_name == name && entry.arity == arity) {
+        return SpyKey{current, name, arity, std::nullopt};
+      }
+    }
+    if (module->default_import == current) break;
+    current = module->default_import;
+  }
   return SpyKey{context, name, arity, std::nullopt};
 }
 
@@ -470,32 +494,12 @@ void respell_spies(Impl& machine) {
 
 namespace {
 
-// resolve_user と同じく、abolished 墓標は未存在として扱い探索を止めない（H-5）。
+// resolve_user と同じく abolished 墓標を未存在として扱い、key_for で書き換え先 spy と照合する（H-5, M-8）。
 bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& target) {
   if (old.arity != target.arity) return false;
   if (old.module == target.module && old.name == target.name) return true;
-  if (is_builtin_procedure(machine, old.name, old.arity)) {
-    return target.module == machine.system_module && target.name == old.name;
-  }
-  std::uint32_t current = old.module;
-  for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
-    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity});
-        own != nullptr && !own->abolished) {
-      return own->module == target.module && own->name == target.name;
-    }
-    const Module* module = find_module(machine, current);
-    if (module == nullptr) return false;
-    for (const Import& item : module->imports) {
-      if (item.alias != old.name || item.arity != old.arity) continue;
-      if (is_builtin_procedure(machine, item.name, old.arity)) {
-        return target.module == machine.system_module && target.name == item.name;
-      }
-      return item.from == target.module && item.name == target.name;
-    }
-    if (module->default_import == current) return false;
-    current = module->default_import;
-  }
-  return false;
+  const SpyKey now = key_for(machine, old.module, old.name, old.arity);
+  return now.module == target.module && now.name == target.name;
 }
 
 // 明示 nospy で付け替え先の鍵が外されたら、連鎖した付け替え履歴も論理削除し、後の失敗ロードで元鍵を復活させない。
