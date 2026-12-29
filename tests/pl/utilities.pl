@@ -110,6 +110,10 @@ test(term_to_atom_empty, term_to_atom(_, ''), error(syntax_error(incomplete_term
 test(term_to_atom_blank, term_to_atom(_, '  '), error(syntax_error(incomplete_term))).
 test(term_to_atom_open, term_to_atom(_, 'f('), error(syntax_error(incomplete_term))).
 test(term_to_atom_bad, term_to_atom(_, 'f(a b)'), error(syntax_error(_))).
+test(l7_term_to_atom_trailing_backslash, term_to_atom(_, '\'abc\\'), error(syntax_error(bad_escape))).
+test(l7_term_to_atom_trailing_backslash_dquote, term_to_atom(_, '"abc\\'), error(syntax_error(bad_escape))).
+test(l7_term_to_atom_unterminated_quote, term_to_atom(_, '\'abc'), error(syntax_error(unterminated_quoted))).
+test(l7_term_to_atom_line_continuation, term_to_atom(T, '\'abc\\\n\''), solutions([T = abc])).
 % 誤りが利用者の字面の中なら incomplete_term にしない。行でなくバイトの位置で決めるので、CR だけの改行と、
 % char_conversion で改行になる字でもずれない（レビュー R-L09）。字面の終わりで切れた項は前と同じ incomplete_term。
 test(rl09_cr, (atom_codes(A, [0'f, 0'(, 0'a, 13, 0'), 0'b]), catch(term_to_atom(_, A), error(syntax_error(R), _), true), R \== incomplete_term), true).

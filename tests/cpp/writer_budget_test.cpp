@@ -305,6 +305,35 @@ void check_same_term_var_names(std::size_t pad_count, std::string_view label) {
                    std::string{label} + " bound atom name ignored");
 }
 
+// L-7: term_to_atom/2 が合成の "\n. " を足さず EOF 終端で読むため、末尾の \ が行継続へ化けない。
+void check_term_to_atom_trailing_backslash() {
+  auto machine = mosa::Machine::create();
+  const std::vector<std::pair<std::string, std::string>> syntax_cases{
+      {R"(catch(term_to_atom(_, '\'abc\\'), error(syntax_error(bad_escape), _), true).)", "l7 single quote \\"},
+      {R"(catch(term_to_atom(_, '"abc\\'), error(syntax_error(bad_escape), _), true).)", "l7 double quote \\"},
+      {R"(catch(term_to_atom(_, '\'abc'), error(syntax_error(unterminated_quoted), _), true).)", "l7 unterminated"},
+      {R"(term_to_atom(T, '\'abc\\\n\''), T == abc.)", "l7 valid line continuation"},
+      {R"(term_to_atom(T, 'foo % c'), T == foo.)", "l7 trailing line comment"},
+      {R"(term_to_atom(T, 'foo. bar'), T == foo.)", "l7 term before rest"},
+      {R"(catch(term_to_atom(_, ''), error(syntax_error(incomplete_term), _), true).)", "l7 empty"},
+      {R"(catch(term_to_atom(_, 'a -'), error(syntax_error(incomplete_term), _), true).)", "l7 dangling operator"},
+      {R"(term_to_atom(T, '+.'), T == '+.'.)", "l7 graphic dot atom"},
+  };
+  for (const auto& [goal, label] : syntax_cases) {
+    mosa_test::check(machine->query(goal).kind == mosa::StopKind::Success, label);
+  }
+  const std::string fw_goal =
+      R"(setup_call_cleanup(set_prolog_flag(japanese_punctuation, true),
+           catch(term_to_atom(_, '「abc\\'), error(syntax_error(bad_escape), _), true),
+           set_prolog_flag(japanese_punctuation, false)).)";
+  mosa_test::check(machine->query(fw_goal).kind == mosa::StopKind::Success, "l7 fullwidth bracket \\");
+  const std::string conv_goal =
+      R"(setup_call_cleanup((set_prolog_flag(char_conversion, on), char_conversion('\n', b)),
+           (term_to_atom(T, a), T == a),
+           (char_conversion('\n', '\n'), set_prolog_flag(char_conversion, off))).)";
+  mosa_test::check(machine->query(conv_goal).kind == mosa::StopKind::Success, "l7 char_conversion newline");
+}
+
 }  // namespace
 
 int main() {
@@ -315,5 +344,6 @@ int main() {
   check_portray_wrap_behavior();
   check_same_term_var_names(2, "linear");
   check_same_term_var_names(40, "indexed");
+  check_term_to_atom_trailing_backslash();
   return mosa_test::failures();
 }

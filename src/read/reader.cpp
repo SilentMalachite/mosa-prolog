@@ -371,7 +371,7 @@ ReadOutcome Reader::next() {
     absorb_full_stop(end);
     return outcome;
   }
-  if (end.token.kind != TokenKind::EndFullStop) {
+  if (end.token.kind != TokenKind::EndFullStop && !(allow_eof_end_ && end.token.kind == TokenKind::End)) {
     ReadOutcome outcome;
     outcome.failure = bad_token(end.token).failure;
     absorb_full_stop(end);

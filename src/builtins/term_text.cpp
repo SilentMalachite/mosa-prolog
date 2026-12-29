@@ -92,23 +92,15 @@ std::optional<std::string> source_text(Impl& machine, const Goal& goal, Cell sou
   return std::nullopt;
 }
 
-// 終止符を足して 1 項を読む。改行を挟むのは、字面の終わりの % の注釈に終止符を飲ませないため。誤りが足した
-// 行にあれば、字面は項が閉じる前に終わった。
+// 合成の改行・終止符を足すと未閉鎖引用末尾の \ が行継続へ化ける（L-7）ため、EOF 終端許容で原文をそのまま読む。
 void read_text(Impl& machine, const Goal& goal, std::string_view text) {
-  const std::string source = std::string{text} + "\n. ";
-  Reader reader(source, machine.heap, op_view(machine, goal.module), current_double_quotes(machine),
+  Reader reader(text, machine.heap, op_view(machine, goal.module), current_double_quotes(machine),
                 &machine.char_conv);
   reader.set_fullwidth(machine.japanese_punct);
-  // 足した改行と終止符は利用者の字面ではないので、char_conversion をかけない。前は改行や . や空白の写しが足した
-  // 字を変え、項に字が付くか incomplete_term になった（レビュー M-28）。利用者の字面には今までどおりかける。
-  reader.set_conversion_end(text.size());
+  reader.set_allow_eof_end(true);
   const ReadOutcome outcome = reader.next();
   if (!outcome.term) {
-    // 誤りが利用者の字面の中ならその理由、足した改行と終止符の所なら incomplete_term。行でなくバイトの位置で比べる。
-    // 行で比べると、CR だけの改行と char_conversion で改行になる字で読み手の行がずれ、字面の中の誤りを
-    // incomplete_term にした（レビュー R-L09）。
-    SyntaxReason reason = SyntaxReason::IncompleteTerm;
-    if (outcome.failure && outcome.failure->byte < text.size()) reason = outcome.failure->reason;
+    const SyntaxReason reason = outcome.failure ? outcome.failure->reason : SyntaxReason::IncompleteTerm;
     return raise(machine, goal, formal_syntax(machine, machine.heap.atom(machine.atoms.intern(syntax_key(reason)))));
   }
   if (do_unify(machine, goal.arg(machine, 0), outcome.term->term)) machine.ip = goal.cont;

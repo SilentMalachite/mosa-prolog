@@ -55,6 +55,8 @@ class Reader {
   void set_fullwidth(bool on) { lexer_.set_fullwidth(on); }
   void set_skip_bom(bool on) { lexer_.set_skip_bom(on); }
   void set_conversion_end(std::size_t byte) { lexer_.set_conversion_end(byte); }
+  // 真なら終止符なしで入力末尾（EOF）に達した項も受理する（term_to_atom/2 が合成の改行・終止符を足さずに読むため、L-7）。
+  void set_allow_eof_end(bool on) { allow_eof_end_ = on; }
   // 読み込み中に module/2 で文脈が替わる。次の項から、その見え方で読む。
   void set_operators(OperatorView operators) { operators_ = operators; }
 
@@ -140,6 +142,7 @@ class Reader {
   std::unordered_map<std::string, std::size_t> var_index_;
   std::vector<Cell> occurrences_;
   std::vector<Frame> frames_;
+  bool allow_eof_end_ = false;
 };
 
 }
