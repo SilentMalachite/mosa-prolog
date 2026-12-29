@@ -125,7 +125,7 @@ test(writeq_minus_float_pow, minus_round(-(1.5^2), '- (1.5^2)'), true).
 test(writeq_minus_chain, minus_round(-(1^a^b), '- (1^a^b)'), true).
 test(writeq_minus_code, minus_round(-(0'a^2), '- (97^2)'), true).
 test(writeq_minus_exp, minus_round(-(1.0e10^2), '- (1.0e+10^2)'), true).
-test(writeq_minus_postfix, (op(200, xf, '~~'), (minus_round(-('~~'(1)), A) -> R = A ; R = no), op(0, xf, '~~'), R == '- (1~~)'), true).
+test(writeq_minus_postfix, setup_call_cleanup(op(200, xf, '~~'), (minus_round(-('~~'(1)), A), A == '- (1~~)'), op(0, xf, '~~')), true).
 % 左端が数でなければ今までどおり。括弧に入る被演算子、負の数、名前は字面を変えない。
 test(writeq_minus_name_pow, minus_round(-(a^b), '-a^b'), true).
 test(writeq_minus_paren_left, minus_round(-((1^2)^3), '- (1^2)^3'), true).
