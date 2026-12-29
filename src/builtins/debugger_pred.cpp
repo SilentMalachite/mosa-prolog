@@ -465,6 +465,34 @@ void respell_spies(Impl& machine) {
   }
 }
 
+namespace {
+
+// abolish 後に述語表から消えていても、取り込み表（alias -> from:name）を辿って孤児 spy と照合する（BUG-12B）。
+bool resolves_to_orphan(const Impl& machine, const SpyKey& old, const SpyKey& orphan) {
+  if (old.arity != orphan.arity) return false;
+  if (old.module == orphan.module && old.name == orphan.name) return true;
+  if (is_builtin_procedure(machine, old.name, old.arity)) return false;
+  std::uint32_t current = old.module;
+  for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
+    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity});
+        own != nullptr && !own->abolished) {
+      return own->module == orphan.module && own->name == orphan.name;
+    }
+    const Module* module = find_module(machine, current);
+    if (module == nullptr) return false;
+    for (const Import& item : module->imports) {
+      if (item.alias != old.name || item.arity != old.arity) continue;
+      if (is_builtin_procedure(machine, item.name, old.arity)) return false;
+      return item.from == orphan.module && item.name == orphan.name;
+    }
+    if (module->default_import == current) return false;
+    current = module->default_import;
+  }
+  return false;
+}
+
+}  // namespace
+
 void restore_retargeted_spies(Impl& machine, const std::vector<SpyKey>& saved_spies,
                               const std::vector<Module>& saved_modules) {
   // ロード前からあった鍵が一時モジュールへ書き換えられたとき、モジュール表を戻す前に同じ述語を指す孤児から元の鍵を戻す。
@@ -480,7 +508,7 @@ void restore_retargeted_spies(Impl& machine, const std::vector<SpyKey>& saved_sp
   for (const SpyKey& old : saved_spies) {
     if (!survived(old.module) || spied(machine, old.module, old.name, old.arity)) continue;
     const bool moved = std::any_of(orphans.begin(), orphans.end(),
-                                   [&](const SpyKey& orphan) { return same_spy(machine, old, orphan); });
+                                   [&](const SpyKey& orphan) { return resolves_to_orphan(machine, old, orphan); });
     if (moved) machine.debug.spies.push_back(old);
   }
 }

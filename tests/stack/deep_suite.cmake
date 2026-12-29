@@ -14,6 +14,12 @@ set(lconj30k "${lconj_open}true${lconj_close}")
 string(REPEAT "[" 20000 nest_open)
 string(REPEAT "]" 20000 nest_close)
 set(nest20k "${nest_open}1.0${nest_close}")
+string(REPEAT "assertion(true)," 14999 aconj_head)
+set(aconj15k "${aconj_head}assertion(true)")
+string(REPEAT "fail;" 9999 disj_head)
+set(disj10k "${disj_head}assertion(true)")
+string(REPEAT "true->" 9999 if_head)
+set(if10k "${if_head}assertion(true)")
 
 file(WRITE "${WORK}/suite/logtalk/prolog/predicates/atom_1/tests.lgt"
 ":- object(tests, extends(lgtunit)).
@@ -27,6 +33,9 @@ file(WRITE "${WORK}/suite/logtalk/prolog/predicates/atom_1/tests.lgt"
 \ttest(deep_check, true((${rconj30k}, X == 1))) :- X = 1.
 \ttest(deep_cond, true, [condition((${rconj30k}, predicate_property(atom(_), built_in)))]) :- true.
 \ttest(deep_approx, true(L =~= L)) :- L = ${nest20k}.
+\ttest(deep_assert_conj, true) :- ${aconj15k}.
+\ttest(deep_assert_disj, true) :- ${disj10k}.
+\ttest(deep_assert_if, true) :- ${if10k}.
 :- end_object.
 ")
 file(WRITE "${WORK}/expected" "")
@@ -36,6 +45,6 @@ include("${SMALL_STACK}")
 
 file(READ "${WORK}/report.md" report)
 string(REPLACE "\r\n" "\n" report "${report}")
-if(NOT report MATCHES "合格数: 8\n" OR NOT report MATCHES "不合格:\n別欄:\n")
+if(NOT report MATCHES "合格数: 11\n" OR NOT report MATCHES "不合格:\n別欄:\n")
   message(FATAL_ERROR "deep_suite: unexpected report:\n${report}")
 endif()

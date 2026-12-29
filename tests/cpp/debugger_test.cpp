@@ -9,11 +9,8 @@
 #include "debugger_support.hpp"
 
 #include "mosa/machine.hpp"
-#include "mosa/path_text.hpp"
 
 #include <array>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -690,54 +687,6 @@ void check_call_dot_and_wide_heap_invariants() {
   }
 }
 
-// BUG-12B: 失敗ロードで消滅した新規モジュールの孤児 spy を除去し、既存モジュールおよび一時モジュールへ
-// 書き換えられた事前 spy は保持・復元する。
-void check_failed_module_spy_rollback() {
-  const std::string bad_mod = ":- module(temp_mod, [secret/0]).\n:- spy(secret/0).\nsecret.\nbroken(\n";
-  const auto load_quiet = [](mosa::Machine& m, std::string_view src) {
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-    const bool ok = m.load_program(src).ok;
-    std::cerr.rdbuf(saved);
-    return ok;
-  };
-  auto fresh = make_machine();
-  auto& fresh_impl = mosa::engine_impl(*fresh);
-  mosa_test::check(!load_quiet(*fresh, bad_mod), "spy rollback: bad module load fails");
-  mosa_test::check(fresh_impl.debug.spies.empty() && !fresh_impl.debug_on,
-                   "spy rollback: orphan spy removed and debug stays off");
-  std::ostringstream err;
-  std::streambuf* saved_err = std::cerr.rdbuf(err.rdbuf());
-  const bool dbg_ok = fresh->query("debugging.").kind == mosa::StopKind::Success;
-  std::cerr.rdbuf(saved_err);
-  mosa_test::check(dbg_ok && err.str().find("temp_mod") == std::string::npos,
-                   "spy rollback: debugging omits vanished module, got [" + err.str() + "]");
-  auto kept = make_machine();
-  auto& kept_impl = mosa::engine_impl(*kept);
-  mosa_test::check(kept->query("spy(keep_me/0).").kind == mosa::StopKind::Success, "spy rollback: spy keep_me");
-  mosa_test::check(!load_quiet(*kept, bad_mod), "spy rollback: bad module load fails with existing spy");
-  mosa_test::check(kept_impl.debug.spies.size() == 1 && kept_impl.debug.spies[0].module == kept_impl.user_module &&
-                       kept_impl.debug.spies[0].name == kept_impl.atoms.intern("keep_me"),
-                   "spy rollback: surviving module spy is kept");
-  const auto mod_file = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "spy_rollback_mod.pl";
-  std::filesystem::create_directories(mod_file.parent_path());
-  { std::ofstream out(mod_file, std::ios::binary); out << ":- module(temp_mod2, [early_p/0]).\nearly_p.\n"; }
-  auto retarget = make_machine();
-  auto& rt_impl = mosa::engine_impl(*retarget);
-  mosa_test::check(retarget->query("spy(early_p/0).").kind == mosa::StopKind::Success, "spy rollback: spy early_p");
-  const std::string use_bad =
-      ":- use_module('" + mosa::utf8_from_path(mod_file) + "').\n:- spy(early_p/0).\nbroken(\n";
-  mosa_test::check(!load_quiet(*retarget, use_bad), "spy rollback: retargeted bad load fails");
-  std::error_code ec;
-  std::filesystem::remove(mod_file, ec);
-  mosa_test::check(rt_impl.debug.spies.size() == 1 && rt_impl.debug.spies[0].module == rt_impl.user_module &&
-                       rt_impl.debug.spies[0].name == rt_impl.atoms.intern("early_p"),
-                   "spy rollback: retargeted spy restored to user:early_p/0");
-  mosa_test::check(retarget->query("nospy(early_p/0).").kind == mosa::StopKind::Success &&
-                       rt_impl.debug.spies.empty(),
-                   "spy rollback: nospy removes restored early_p/0");
-}
-
 }  // namespace
 
 int main() {
@@ -767,6 +716,5 @@ int main() {
   check_dot_goal_ports();
   check_defined_dot_goal_ports();
   check_call_dot_and_wide_heap_invariants();
-  check_failed_module_spy_rollback();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

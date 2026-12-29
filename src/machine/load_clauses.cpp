@@ -283,6 +283,20 @@ std::vector<PredKey> sorted_keys(const FileNotes& notes, bool clauses_only) {
   return keys;
 }
 
+// chain があれば祖先鎖の defined もまとめて集める。入れ子 consult で親が定義し直した述語を
+// 子が削除・空化と誤認しないため（BUG-12A）。
+std::vector<PredKey> sorted_chain_keys(const LoadSnapshots* chain, const FileNotes& notes, bool clauses_only) {
+  if (chain == nullptr) return sorted_keys(notes, clauses_only);
+  std::vector<PredKey> keys;
+  for (const LoadSnapshots* cur = chain; cur != nullptr; cur = cur->parent()) {
+    for (const FileDef& item : cur->notes().defined) {
+      if (!clauses_only || item.clauses) keys.push_back(item.key);
+    }
+  }
+  std::sort(keys.begin(), keys.end(), key_less);
+  return keys;
+}
+
 // 読み終えたファイルの述語で、この読み込みのテキストが節を与えなかったもの。テキストが宣言しただけか、読み込みの
 // ゴールが節を足し消ししたものは、述語を残して読み込みの前からの節だけを消す（emptied）。新しい中身を初めて読んだのと
 // 同じになる（L11 の敵対的レビュー A1 と A2）。ほかは述語ごと消す（removed）。multifile の述語は、ほかのファイルが
@@ -292,7 +306,8 @@ struct StalePreds {
   std::vector<PredKey> emptied;
 };
 
-StalePreds stale_preds(const Impl& machine, const FileNotes& notes, std::uint64_t started_at, bool running_only = false) {
+StalePreds stale_preds(const Impl& machine, const FileNotes& notes, std::uint64_t started_at,
+                       const LoadSnapshots* chain = nullptr, bool running_only = false) {
   if (notes.files.empty()) return {};
   std::vector<std::uint32_t> files;
   files.reserve(notes.files.size());
@@ -301,8 +316,8 @@ StalePreds stale_preds(const Impl& machine, const FileNotes& notes, std::uint64_
   }
   if (files.empty()) return {};
   std::sort(files.begin(), files.end());
-  const std::vector<PredKey> given = sorted_keys(notes, true);
-  const std::vector<PredKey> named = sorted_keys(notes, false);
+  const std::vector<PredKey> given = sorted_chain_keys(chain, notes, true);
+  const std::vector<PredKey> named = sorted_chain_keys(chain, notes, false);
   // 述語ごとに machine.declared をなめると、multifile の述語の数の 2 乗になる（4 度目の Codex レビュー P2）。
   std::vector<PredKey> shared;
   for (const SharedPred& item : machine.declared) {
@@ -345,15 +360,19 @@ bool has_live_older_clause(const Predicate& predicate, std::uint64_t started_at)
 
 }  // namespace
 
-bool has_running_stale(const Impl& machine, const FileNotes& notes, std::uint64_t started_at) {
+bool has_running_stale(const Impl& machine, const LoadSnapshots& snapshots) {
   if (!has_running_choice_point(machine)) return false;
-  const StalePreds stale = stale_preds(machine, notes, started_at, true);
-  if (!stale.removed.empty()) return true;
-  for (const PredKey key : stale.emptied) {
-    const Predicate* predicate = find_pred(machine, key);
-    if (predicate != nullptr && has_live_older_clause(*predicate, started_at)) return true;
-  }
-  return false;
+  const std::uint64_t started_at = snapshots.root_started_at();
+  const StalePreds stale = stale_preds(machine, snapshots.notes(), started_at, &snapshots, true);
+  // removed も emptied も生きた旧節を消す場合のみ拒否し、0 生節述語を take_over と対称に許可する。
+  const auto has_old = [&](const std::vector<PredKey>& keys) {
+    for (const PredKey key : keys) {
+      const Predicate* predicate = find_pred(machine, key);
+      if (predicate != nullptr && has_live_older_clause(*predicate, started_at)) return true;
+    }
+    return false;
+  };
+  return has_old(stale.removed) || has_old(stale.emptied);
 }
 
 // 定義した述語の持ち主は、書き留めた順に付け替えるので、最後に定義したファイルになる。

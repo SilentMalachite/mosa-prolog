@@ -230,17 +230,21 @@ bool is_running_diag(std::string_view msg) {
 // 最初から節の無い空の dynamic 述語の再読込と、once/1 下の再読込は許可する。
 void check_reconsult_running_refused() {
   const std::string f = tmp_path("reconsult_open.pl");
+  const std::string fn = tmp_path("reconsult_open_nested.pl");
   const std::string d = tmp_path("reconsult_open_empty.pl");
   const std::string e = tmp_path("reconsult_empty_dyn.pl");
   const std::string p = tmp_path("reconsult_open_parent.pl");
   write_file(f, "s(1).\ns(2).\n");
+  write_file(fn, "sn(1).\nsn(2).\n");
   write_file(d, ":- dynamic(d/1).\nd(1).\nd(2).\n");
   write_file(e, ":- dynamic(empty_d/1).\n");
   auto machine = mosa::Machine::create();
-  mosa_test::check(machine->consult(f) && machine->consult(d) && machine->consult(e), "running load");
+  mosa_test::check(machine->consult(f) && machine->consult(fn) && machine->consult(d) && machine->consult(e),
+                   "running load");
   write_file(f, "x.\n:- initialization(assertz(ran_init)).\n");
+  write_file(fn, "xn.\n:- initialization(assertz(ran_nested_init)).\n");
   write_file(d, ":- dynamic(d/1).\n");
-  write_file(p, ":- consult('" + f + "').\n");
+  write_file(p, ":- consult('" + fn + "').\n");
   auto open_s = machine->query("s(X).");
   mosa_test::check(open_s.kind == mosa::StopKind::Success && open_s.more, "s/1 leaves choice point");
   mosa_test::check(!machine->consult(f) && is_running_diag(machine->diagnostic()),
@@ -248,8 +252,10 @@ void check_reconsult_running_refused() {
   mosa_test::check(!machine->consult(p) && is_running_diag(machine->diagnostic()),
                    "nested delete reconsult refused under direct choice point: " + std::string{machine->diagnostic()});
   mosa_test::check(machine->consult(e), "already-empty dynamic reconsult allowed under choice point");
-  mosa_test::check(holds(*machine, "s(1), s(2).") && gone(*machine, "x", "x/0") &&
-                       gone(*machine, "ran_init", "ran_init/0"),
+  mosa_test::check(holds(*machine, "s(1), s(2).") && holds(*machine, "sn(1), sn(2).") &&
+                       gone(*machine, "x", "x/0") && gone(*machine, "xn", "xn/0") &&
+                       gone(*machine, "ran_init", "ran_init/0") &&
+                       gone(*machine, "ran_nested_init", "ran_nested_init/0"),
                    "refused delete reconsult rolls back completely");
   auto open_d = machine->query("d(X).");
   mosa_test::check(open_d.kind == mosa::StopKind::Success && open_d.more, "d/1 leaves choice point");
@@ -269,6 +275,56 @@ void check_reconsult_running_refused() {
   mosa_test::check(holds(*machine, "once(consult('" + f + "')).") && gone(*machine, "s(_)", "s/1") &&
                        holds(*machine, "x.") && holds(*machine, "ran_init."),
                    "once/1 allows delete reconsult when no choice point remains");
+}
+
+// BUG-12A の入れ子・0 生節エッジケース:
+// 親の assertz 後の子再読込、0 生節述語の子→親移動、0 生節述語の削除（置換と対称）を検証する。
+void check_reconsult_running_edge_cases() {
+  const std::string fs = tmp_path("reconsult_edge_s.pl");
+  const std::string c1 = tmp_path("reconsult_edge_c1.pl");
+  const std::string p1 = tmp_path("reconsult_edge_p1.pl");
+  const std::string c2 = tmp_path("reconsult_edge_c2.pl");
+  const std::string p2 = tmp_path("reconsult_edge_p2.pl");
+  const std::string c3 = tmp_path("reconsult_edge_c3.pl");
+  const std::string p3 = tmp_path("reconsult_edge_p3.pl");
+  const std::string f4 = tmp_path("reconsult_edge_f4.pl");
+  write_file(fs, "se(1).\nse(2).\n");
+  write_file(c1, ":- dynamic(d1/1).\n");
+  write_file(c2, ":- dynamic(d2/1).\nd2(1).\n");
+  write_file(c3, ":- dynamic(mv/1).\n");
+  write_file(f4, ":- dynamic(empty_r/1).\n:- dynamic(dead_r/1).\ndead_r(1).\n");
+  auto machine = mosa::Machine::create();
+  mosa_test::check(machine->consult(fs) && machine->consult(c1) && machine->consult(c2) &&
+                       machine->consult(c3) && machine->consult(f4),
+                   "edge case initial load");
+  write_file(c1, "x1.\n");
+  write_file(p1, ":- assertz(d1(2)).\n:- consult('reconsult_edge_c1.pl').\n");
+  auto open_a = machine->query("se(X).");
+  mosa_test::check(open_a.kind == mosa::StopKind::Success && open_a.more, "edge a open");
+  mosa_test::check(machine->consult(p1), "edge a: parent assertz + child 0-live reconsult allowed");
+  mosa_test::check(holds(*machine, "d1(2), x1."), "edge a: d1(2) and x1 exist");
+  write_file(c2, "x2.\n");
+  write_file(p2, ":- assertz(d2(2)).\n:- consult('reconsult_edge_c2.pl').\n");
+  auto open_b = machine->query("se(X).");
+  mosa_test::check(open_b.kind == mosa::StopKind::Success && open_b.more, "edge b open");
+  mosa_test::check(!machine->consult(p2) && is_running_diag(machine->diagnostic()),
+                   "edge b: parent assertz + child live old clause refused");
+  mosa_test::check(holds(*machine, "d2(1).") && gone(*machine, "x2", "x2/0"),
+                   "edge b: d2(1) kept and x2 rolled back");
+  write_file(c3, "x3.\n");
+  write_file(p3, ":- dynamic(mv/1).\nmv(1).\n:- consult('reconsult_edge_c3.pl').\n");
+  auto open_c = machine->query("se(X).");
+  mosa_test::check(open_c.kind == mosa::StopKind::Success && open_c.more, "edge c open");
+  mosa_test::check(machine->consult(p3), "edge c: moving 0-live predicate from child to parent allowed");
+  mosa_test::check(holds(*machine, "mv(1), x3."), "edge c: mv(1) and x3 exist");
+  mosa_test::check(holds(*machine, "retractall(dead_r(_))."), "edge d retract dead_r");
+  write_file(f4, "x4.\n");
+  auto open_d = machine->query("se(X).");
+  mosa_test::check(open_d.kind == mosa::StopKind::Success && open_d.more, "edge d open");
+  mosa_test::check(machine->consult(f4), "edge d: deleting 0-live predicates allowed under choice point");
+  mosa_test::check(holds(*machine, "x4.") && gone(*machine, "empty_r(_)", "empty_r/1") &&
+                       gone(*machine, "dead_r(_)", "dead_r/1"),
+                   "edge d: empty_r/1 and dead_r/1 removed");
 }
 
 // run_parked（Impl::parked）経由の再読込では論理的更新ビューが働き、残りの節を試してから述語が消える。
@@ -349,6 +405,7 @@ int main() {
   check_reconsult_init_raises();
   check_reconsult_parent_continues();
   check_reconsult_running_refused();
+  check_reconsult_running_edge_cases();
   check_reconsult_open_and_module();
   check_reconsult_meta_and_phases();
   return mosa_test::failures();

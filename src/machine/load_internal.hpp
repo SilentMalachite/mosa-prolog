@@ -95,6 +95,12 @@ class LoadSnapshots {
   [[nodiscard]] std::size_t earlier(std::size_t at) const { return earlier_[at]; }
   void push_back(Snapshot shot);
   [[nodiscard]] FileNotes& notes() { return notes_; }
+  [[nodiscard]] const FileNotes& notes() const { return notes_; }
+  // 入れ子の読み込みが親の defined と一番外の db_generation を参照するために持つ（BUG-12A）。
+  void set_parent(const LoadSnapshots* parent) { parent_ = parent; }
+  [[nodiscard]] const LoadSnapshots* parent() const { return parent_; }
+  void set_root_started_at(std::uint64_t started_at) { root_started_at_ = started_at; }
+  [[nodiscard]] std::uint64_t root_started_at() const { return root_started_at_; }
   // この読み込みが開いているファイルの積み。入れ子の読み込みが親の積みを継ぐために持つ（レビュー C-01）。
   void set_opening(std::vector<std::string>& opening) { opening_ = &opening; }
   [[nodiscard]] std::vector<std::string>* opening() const { return opening_; }
@@ -105,6 +111,8 @@ class LoadSnapshots {
  private:
   std::vector<Snapshot> shots_;
   FileNotes notes_;
+  const LoadSnapshots* parent_ = nullptr;
+  std::uint64_t root_started_at_ = 0;
   std::vector<std::string>* opening_ = nullptr;
   std::size_t depth_ = 0;
   std::vector<std::size_t> earlier_;
@@ -140,8 +148,9 @@ void hand_up_notes(LoadSnapshots& parent, LoadSnapshots& own);
 void note_defined(const Impl& machine, LoadSnapshots& snapshots, const Predicate& predicate, bool clauses);
 // 直接の実行スタック（machine.stack）に、実行中とみなす選択点が残っているか（take_over と同じ判定）。
 [[nodiscard]] bool has_running_choice_point(const Impl& machine);
-// check_running なファイルが、生きた旧節を消す（removed または旧節のある emptied）場合に真（BUG-12A）。
-[[nodiscard]] bool has_running_stale(const Impl& machine, const FileNotes& notes, std::uint64_t started_at);
+// check_running なファイルが、生きた旧節を消す（removed または emptied）場合に真（BUG-12A）。
+// 入れ子読み込みでは祖先鎖の defined と一番外の db_generation を参照する。
+[[nodiscard]] bool has_running_stale(const Impl& machine, const LoadSnapshots& snapshots);
 // 定義は load_clauses.cpp。一番外の読み込みが成功したとき、読み終えたファイルが前に定義し、この読み込みのテキストが
 // 定義しなかった述語を消し、定義した述語をそのファイルのものにする（ADR 0020）。started_at はその読み込みの始めの
 // Impl::db_generation。

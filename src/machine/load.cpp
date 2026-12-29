@@ -332,6 +332,8 @@ namespace {
 class SnapshotScope {
  public:
   SnapshotScope(Impl& machine, LoadSnapshots& own) : machine_(machine), parent_(machine.load_snapshots) {
+    own.set_parent(parent_);
+    own.set_root_started_at(parent_ != nullptr ? parent_->root_started_at() : machine.db_generation);
     machine.load_snapshots = &own;
   }
   ~SnapshotScope() { machine_.load_snapshots = parent_; }
@@ -387,6 +389,32 @@ LoadStatus finish_and_hand_over(Impl& machine, const std::size_t& heap_base, con
   return status;
 }
 
+// テキスト読み込み後の確定・実行中述語削除検査・初期化・引き継ぎを行う（load_once を 60 行以内に保つため分離）。
+template <typename Read>
+LoadStatus settle_load(Impl& machine, const SavedLoad& saved, LoadSnapshots& snapshots, LoadSnapshots* parent,
+                       const std::size_t& heap_base, const std::vector<Cell>& inits, std::uint64_t started_at,
+                       const Read& read, LoadScan& scan) {
+  if (!read_or_reject(machine, saved, snapshots, heap_base, read, scan)) {
+    if (machine.load_kept) {
+      machine.heap.truncate(heap_base);
+      // 初期化の例外で残した節も、成功した読み込みの節と同じく持ち主を付け、古い述語を消す（L11 の敵対的レビュー A3）。
+      keep_notes(machine, parent, snapshots, started_at);
+      return LoadStatus{false, machine.diagnostic};
+    }
+    return reject_load(machine, saved, snapshots, heap_base);
+  }
+  // 選択点の下で直接読み直したファイルが述語を削除・空化するときは、上書き（take_over）と同じく
+  // initialization/1 の実行前に predicate_running で断り、読み込み全体を巻き戻す（BUG-12A、オーナー決定 A）。
+  if (has_running_stale(machine, snapshots)) {
+    fail_load(machine, message_text(machine, "predicate_running"));
+    return reject_load(machine, saved, snapshots, heap_base);
+  }
+  // 古い述語を消すのは一番外の読み込みだけで、初期化のゴールより先（ADR 0020）。入れ子の読み込みが消すと、後で外の
+  // 読み込みが失敗したとき戻せない。初期化のゴールが consult したファイルの分は、ゴールの後でもう一度使う。
+  if (parent == nullptr) apply_file_notes(machine, snapshots.notes(), started_at);
+  return finish_and_hand_over(machine, heap_base, inits, parent, snapshots, started_at);
+}
+
 // 読み込み 1 回の退避と巻き戻し（ADR 0017）。read がこの読み込みのテキストを scan へ読み、偽なら読み込みは失敗する。
 template <typename Read>
 LoadStatus load_once(Impl& machine, std::vector<std::string>* shared_opening, const Read& read) {
@@ -428,25 +456,7 @@ LoadStatus load_once(Impl& machine, std::vector<std::string>* shared_opening, co
   snapshots.set_opening(opening);
   snapshots.set_depth(depth);
   LoadScan scan{snapshots, apart, inits, last, opening, 0};
-  if (!read_or_reject(machine, saved, snapshots, heap_base, read, scan)) {
-    if (machine.load_kept) {
-      machine.heap.truncate(heap_base);
-      // 初期化の例外で残した節も、成功した読み込みの節と同じく持ち主を付け、古い述語を消す（L11 の敵対的レビュー A3）。
-      keep_notes(machine, shot_scope.parent(), snapshots, started_at);
-      return LoadStatus{false, machine.diagnostic};
-    }
-    return reject_load(machine, saved, snapshots, heap_base);
-  }
-  // 選択点の下で直接読み直したファイルが述語を削除・空化するときは、上書き（take_over）と同じく
-  // initialization/1 の実行前に predicate_running で断り、読み込み全体を巻き戻す（BUG-12A、オーナー決定 A）。
-  if (has_running_stale(machine, snapshots.notes(), started_at)) {
-    fail_load(machine, message_text(machine, "predicate_running"));
-    return reject_load(machine, saved, snapshots, heap_base);
-  }
-  // 古い述語を消すのは一番外の読み込みだけで、初期化のゴールより先（ADR 0020）。入れ子の読み込みが消すと、後で外の
-  // 読み込みが失敗したとき戻せない。初期化のゴールが consult したファイルの分は、ゴールの後でもう一度使う。
-  if (shot_scope.parent() == nullptr) apply_file_notes(machine, snapshots.notes(), started_at);
-  return finish_and_hand_over(machine, heap_base, inits, shot_scope.parent(), snapshots, started_at);
+  return settle_load(machine, saved, snapshots, shot_scope.parent(), heap_base, inits, started_at, read, scan);
 }
 
 // halt/0,1 で止まった読み込みは失敗ではなく終わりで、診断は空か、指令が吸った前の失敗の字面が残っているだけである。

@@ -112,9 +112,9 @@ All items below currently run on **default A**.
 
 ## Maintenance and technical debt
 
-- **Split before next edit**: `tests/cpp/native_reg_test.cpp` (772 lines),
-  `tests/cpp/native_test.cpp` (750 lines), `src/machine/lgt_exec.cpp` (749 lines), and
-  `tests/cpp/choice_slim_test.cpp` (745 lines).
+- **Split before next edit**: `tests/cpp/stream_budget_test.cpp` (772 lines),
+  `tests/cpp/native_reg_test.cpp` (772 lines), `src/machine/manual_check.cpp` (757 lines),
+  `tests/cpp/native_test.cpp` (750 lines), and `tests/cpp/choice_slim_test.cpp` (749 lines).
 - **Unverified environments**: Clean Windows machine build, Japanese Windows console (`chcp 932`),
   aarch64 Linux, and NMake `--runtime-source` with non-ASCII paths.
 - **Performance watch**: Monitor CI sanitizer latency on `message_ops`.

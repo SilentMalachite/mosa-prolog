@@ -8,6 +8,7 @@
 #include "mosa/heap_option.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>

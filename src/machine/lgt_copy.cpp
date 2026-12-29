@@ -9,6 +9,8 @@
 #include "internal.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <span>
 #include <unordered_map>
 #include <utility>

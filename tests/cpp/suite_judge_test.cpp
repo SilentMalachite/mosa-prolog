@@ -267,6 +267,14 @@ void check_deep_terms(const std::filesystem::path& root) {
   std::string lconj10k = std::string(9999, '(') + "true";
   for (int i = 1; i < 10000; ++i) lconj10k += ",true)";
   std::string nest5k = std::string(5000, '[') + "1.0" + std::string(5000, ']');
+  std::string aconj = "assertion(true)";
+  std::string disj = "fail";
+  std::string if_chain = "true";
+  for (int i = 1; i < 500; ++i) {
+    aconj += ",assertion(true)";
+    disj = "fail;" + disj;
+    if_chain = "true->" + if_chain;
+  }
   std::string clauses =
       "\tbig_data([" + list20k + "]).\n"
       "\ttest(deep_load_list, true) :- big_data(L), length(L, 20000), {user::true}.\n"
@@ -279,7 +287,10 @@ void check_deep_terms(const std::filesystem::path& root) {
       "\ttest(deep_check, true((" + rconj10k + ", X == 1))) :- X = 1.\n"
       "\ttest(deep_cond, true, [condition((" + rconj10k + ", predicate_property(atom(_), built_in)))]) :- true.\n"
       "\t:- uses(lgtunit, [op(700, xfx, =~=)]).\n"
-      "\ttest(deep_approx, true(L =~= L)) :- L = " + nest5k + ".\n";
+      "\ttest(deep_approx, true(L =~= L)) :- L = " + nest5k + ".\n"
+      "\ttest(deep_assert_conj, true) :- " + aconj + ".\n"
+      "\ttest(deep_assert_disj, true) :- " + disj + ";assertion(true).\n"
+      "\ttest(deep_assert_if, true) :- " + if_chain + "->assertion(true).\n";
   check_passes(root, "deep_terms", clauses);
 }
 
