@@ -253,9 +253,15 @@ void write_column(std::ostream& output, std::string_view prefix, const Tally& ta
   for (const std::string& line : tally.failures) output << relativized(line, bases) << '\n';
 }
 
+constexpr std::array<std::string_view, 2> kSuiteReportPrefixes{
+    "このファイルは自動生成である。手で編集しない。\n",
+    "このファイルは自動生成である。手で編集しない。\r\n",
+};
+
 // ライブラリ欄は本欄の節と別欄の一覧の後ろに置く。前からの節の並びと読み方を変えない。別欄は両方の欄の分をまとめる。
 bool write_report(const std::filesystem::path& path, const Tally& iso, const Tally& library,
                   const std::vector<SideNote>& notes, const std::vector<std::string>& bases) {
+  if (!can_overwrite_markdown_report(path, kSuiteReportPrefixes)) return false;
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   if (!output) return false;
   output << "このファイルは自動生成である。手で編集しない。\n";
@@ -268,6 +274,8 @@ bool write_report(const std::filesystem::path& path, const Tally& iso, const Tal
 }
 
 bool write_badge(const std::filesystem::path& path, std::string_view label, int passed, int denominator) {
+  std::error_code error;
+  if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, error))) return false;
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   if (!output) return false;
   output << badge_line(label, passed, denominator) << '\n';
@@ -415,16 +423,36 @@ SuiteArgs parse_suite_args(std::span<const std::string_view> args) {
   return parsed;
 }
 
+bool check_suite_report_paths(const std::filesystem::path& report, const std::filesystem::path& badge,
+                              const std::filesystem::path& lib_badge) {
+  if (!has_report_filename(report)) {
+    say_unwritable(report);
+    return false;
+  }
+  const auto same_name = [](const std::filesystem::path& left, const std::filesystem::path& right) {
+    std::cerr << render_message_fresh(default_message_language(), "report_same_name",
+                                      std::array{utf8_from_path(left), utf8_from_path(right)})
+              << '\n';
+    return false;
+  };
+  // 本欄のバッジは報告書の拡張子を .json に替えた名前なので、.json の報告書はバッジに黙って上書きされた（レビュー L-39）。
+  if (extension_is(report, ".json") || same_report_file(report, badge)) return same_name(report, badge);
+  if (same_report_file(report, lib_badge)) return same_name(report, lib_badge);
+  if (same_report_file(badge, lib_badge)) return same_name(badge, lib_badge);
+  if (!can_overwrite_markdown_report(report, kSuiteReportPrefixes)) {
+    std::cerr << render_message_fresh(default_message_language(), "report_refused",
+                                      std::array{utf8_from_path(report)})
+              << '\n';
+    return false;
+  }
+  return true;
+}
+
 int run_iso_suite(std::string_view suite_dir, std::string_view report_path) {
   const std::filesystem::path report = path_from_utf8(report_path);
   const std::filesystem::path badge = std::filesystem::path{report}.replace_extension(".json");
-  // 本欄のバッジは報告書の拡張子を .json に替えた名前なので、.json の報告書はバッジに黙って上書きされた（レビュー L-39）。
-  if (extension_is(report, ".json")) {
-    std::cerr << render_message_fresh(default_message_language(), "report_same_name",
-                                      std::array{utf8_from_path(report), utf8_from_path(badge)})
-              << '\n';
-    return 1;
-  }
+  const std::filesystem::path lib_badge = library_badge_path(report);
+  if (!check_suite_report_paths(report, badge, lib_badge)) return 1;
   const std::filesystem::path prolog = path_from_utf8(suite_dir) / "logtalk" / "prolog";
   std::error_code error;
   if (!std::filesystem::is_directory(prolog, error) || error) return 1;
@@ -442,7 +470,7 @@ int run_iso_suite(std::string_view suite_dir, std::string_view report_path) {
   const BadgeGate iso_gate =
       open_gate(badge, "ISO conformance", "conformance_regressed");
   const BadgeGate library_gate =
-      open_gate(library_badge_path(report), "library conformance", "library_conformance_regressed");
+      open_gate(lib_badge, "library conformance", "library_conformance_regressed");
   // 書けなかった報告書は合格率がいくつでも失敗にする。黙って 0 で終えると、古い報告書とバッジが残る（Muse のレビューの中）。
   bool written = true;
   if (!write_report(report, iso, library, notes, bases)) {

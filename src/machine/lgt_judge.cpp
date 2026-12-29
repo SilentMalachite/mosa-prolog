@@ -455,7 +455,7 @@ LgtEnd judge_query(Machine& machine, std::string_view body, const LgtWant& want)
   if (want.kind == LgtKind::Errors || want.kind == LgtKind::Ball) {
     LgtEnd end;
     end.pass = thrown_ok(machine, want, step.stop);
-    if (!end.pass) end.actual = actual_of(machine, step.stop);
+    end.actual = actual_of(machine, step.stop);
     return end;
   }
   // 解が無い all は合格。最初の結果が失敗のときだけ、解ゼロとみる。

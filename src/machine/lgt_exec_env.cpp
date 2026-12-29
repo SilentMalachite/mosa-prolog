@@ -343,6 +343,7 @@ LgtEnd from_env(Machine& machine, LgtWant want, Env& env) {
   if (env.tri == Tri::Throw) {
     if (expects_throw(want.kind) && thrown_expected(machine, env, want)) {
       end.pass = true;
+      end.actual = lgt_actual_of(machine, env.stop);
       return end;
     }
     return lgt_failed_step(machine, LgtStep{false, env.stop});

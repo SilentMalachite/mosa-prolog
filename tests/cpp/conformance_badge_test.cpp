@@ -269,6 +269,39 @@ void check_report_clash(const std::filesystem::path& root) {
   }
 }
 
+// M-2。手書きの既存 Markdown、空ファイル、シンボリックリンクを --report に渡しても上書き・削除しない。
+void check_report_protection(const std::filesystem::path& root) {
+  const auto suite = root / "protect";
+  write_cases(suite, "atom_length_2", 1, 0);
+  const auto manual = root / "manual.md";
+  mosa_test::check(write_text(manual, "# Hand written\n"), "seed manual markdown");
+  mosa_test::check(mosa::run_iso_suite(suite.string(), manual.string()) == 1, "manual markdown refused");
+  mosa_test::check(read_text(manual) == "# Hand written\n", "manual markdown preserved");
+  mosa_test::check(!path_exists(root / "manual.json"), "manual markdown writes no badge");
+  const auto empty = root / "empty.md";
+  mosa_test::check(write_text(empty, ""), "seed empty markdown");
+  mosa_test::check(mosa::run_iso_suite(suite.string(), empty.string()) == 1, "empty markdown refused");
+  mosa_test::check(read_text(empty).empty(), "empty markdown preserved");
+  const auto generated = root / "regen.md";
+  mosa_test::check(write_text(generated, "このファイルは自動生成である。手で編集しない。\nold\n"), "seed generated report");
+  mosa_test::check(mosa::run_iso_suite(suite.string(), generated.string()) == 0, "generated report overwritten");
+  mosa_test::check(read_text(generated).find("合格数: 1") != std::string::npos, "generated report updated");
+  std::error_code error;
+  const auto live_link = root / "live_link.md";
+  std::filesystem::create_symlink(manual, live_link, error);
+  if (!error) {
+    mosa_test::check(mosa::run_iso_suite(suite.string(), live_link.string()) == 1, "live symlink refused");
+    mosa_test::check(read_text(manual) == "# Hand written\n", "live symlink target preserved");
+  }
+  error.clear();
+  const auto dangle_link = root / "dangle_link.md";
+  std::filesystem::create_symlink(root / "missing_md.md", dangle_link, error);
+  if (!error) {
+    mosa_test::check(mosa::run_iso_suite(suite.string(), dangle_link.string()) == 1, "dangling symlink refused");
+    mosa_test::check(!path_exists(root / "missing_md.md"), "dangling symlink target not created");
+  }
+}
+
 int main() {
   const std::filesystem::path root =
       std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "badge-fixture";
@@ -283,6 +316,7 @@ int main() {
   check_absent(root);
   check_unwritable(root);
   check_report_clash(root);
+  check_report_protection(root);
   check_corrupt_baseline(root);
   check_strict_baseline(root);
   std::filesystem::remove_all(root, error);

@@ -638,15 +638,24 @@ LgtIo lgt_io_context(std::string_view tests_path, std::string_view relative_dir)
   const auto root = lgtio::tests_root(file);
   // 同梱ツリーの外。tests.lgt からの相対ディレクトリを、リポジトリの tests の下に置く。
   io.suite = (root.empty() ? std::filesystem::path{"tests"} : root) / "tmp" / "suite";
-  if (!relative_dir.empty()) io.scratch = io.suite / std::string{relative_dir};
+  if (!relative_dir.empty()) {
+    const auto rel = path_from_utf8(relative_dir);
+    // .. や絶対パスが混入すると io.suite の外を remove_all しうるため、真の配下のみ受け入れる。
+    if (!rel.is_absolute()) {
+      const auto candidate = lgtio::absolute_path(io.suite / rel);
+      if (lgtio::inside_suite(io, candidate)) io.scratch = candidate;
+    }
+  }
   return io;
 }
 
 void lgt_io_cleanup(const LgtIo& io) {
   std::error_code error;
-  if (!io.scratch.empty()) std::filesystem::remove_all(io.scratch, error);
+  const auto scratch = io.scratch.empty() ? std::filesystem::path{} : lgtio::absolute_path(io.scratch);
+  const bool safe_scratch = !io.suite.empty() && !scratch.empty() && lgtio::inside_suite(io, scratch);
+  if (safe_scratch) std::filesystem::remove_all(scratch, error);
   if (io.suite.empty()) return;
-  const auto start = io.scratch.empty() ? io.suite : io.scratch.parent_path();
+  const auto start = safe_scratch ? scratch.parent_path() : io.suite;
   lgtio::remove_empty_up(start, io.suite);
 }
 

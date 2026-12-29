@@ -143,7 +143,8 @@ CaseEnd run_body(Machine& machine, const LgtCase& item, const LgtWant& want, con
     return end;
   }
   end.pass = succeeded(machine, want, query.stop);
-  if (!end.pass) end.actual = actual_text(machine, query.stop);
+  // 例外期待が合格しても実際の例外項を記録し、差分テストで食い違いを見せる。
+  if (!end.pass || want.kind == LgtKind::Error) end.actual = actual_text(machine, query.stop);
   if (want.keep && query.stop.kind == StopKind::Success) end.kept = lgt_values_of(machine, query.stop.bindings);
   return end;
 }
@@ -314,7 +315,8 @@ void run_case(Machine& machine, const LgtCase& item, const LgtIo* io, LgtRun& ru
   restore_current(machine, saved);
   if (end.pass) ++run.passed;
   else note_failure(run, item, end.actual);
-  run.results.push_back(item.name + " " + (end.pass ? "pass" : end.actual) + output);
+  const std::string detail = end.pass ? (end.actual.empty() ? std::string{"pass"} : "pass " + end.actual) : end.actual;
+  run.results.push_back(item.name + " " + detail + output);
   dead = end.dead;
 }
 

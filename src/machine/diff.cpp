@@ -56,17 +56,62 @@ struct Clause {
   std::string text;
 };
 
+// char_conversion が有効なとき、追記指令の区切り文字へ写る原像を探す。
+std::optional<char> preimage_of(const CharConv& conv, char target) {
+  const auto want = static_cast<char32_t>(static_cast<unsigned char>(target));
+  if (conv.apply(want) == want) return target;
+  if (conv.apply(U'\n') == want) return '\n';
+  for (int code = 0x20; code <= 0x7E; ++code) {
+    if (conv.apply(static_cast<char32_t>(code)) == want) return static_cast<char>(code);
+  }
+  return std::nullopt;
+}
+
+// 変換後の区切り 6 文字がすべて表せる場合だけ char_conversion 解除指令を組み立てる。
+std::optional<std::string> off_directive_for(const CharConv& conv) {
+  if (!conv.enabled) return std::string{"':-'('set_prolog_flag'('char_conversion','off')).\n"};
+  const auto quote = preimage_of(conv, '\'');
+  const auto lp = preimage_of(conv, '(');
+  const auto rp = preimage_of(conv, ')');
+  const auto comma = preimage_of(conv, ',');
+  const auto dot = preimage_of(conv, '.');
+  const auto nl = preimage_of(conv, '\n');
+  if (!quote || !lp || !rp || !comma || !dot || !nl) return std::nullopt;
+  std::string out;
+  out.push_back(*quote);
+  out += ":-";
+  out.push_back(*quote);
+  out.push_back(*lp);
+  out.push_back(*quote);
+  out += "set_prolog_flag";
+  out.push_back(*quote);
+  out.push_back(*lp);
+  out.push_back(*quote);
+  out += "char_conversion";
+  out.push_back(*quote);
+  out.push_back(*comma);
+  out.push_back(*quote);
+  out += "off";
+  out.push_back(*quote);
+  out.push_back(*rp);
+  out.push_back(*rp);
+  out.push_back(*dot);
+  out.push_back(*nl);
+  return out;
+}
+
 // 同じ述語の節は続けて置く。アリティごとの '$mosa_diff_goal' が交ざると、読み込み器が節の離れを誤りにする。
-std::string clause_text(std::vector<Clause> clauses, bool conversion) {
+std::string clause_text(std::vector<Clause> clauses, std::string_view off_directive, bool conversion) {
   std::stable_sort(clauses.begin(), clauses.end(),
                    [](const Clause& left, const Clause& right) { return left.arity < right.arity; });
-  std::string text = "\n% mosatest --diff が足した節（計画 Task 11）。手で直さない。\n";
-  // 追記した節はすでに文字変換済み。指令名の p なども変換され得るので指令自体を引用する。
-  text += "':-'('set_prolog_flag'('char_conversion','off')).\n";
-  text += ":- set_prolog_flag(japanese_punctuation, false).\n";
+  std::string text = "\n";
+  if (!conversion) text += "% mosatest --diff が足した節（計画 Task 11）。手で直さない。\n";
+  // 追記した節はすでに文字変換済み。指令名と :- 演算子にも依存しない正規形で書く。
+  text += off_directive;
+  text += "':-'('set_prolog_flag'('japanese_punctuation','false')).\n";
   for (const Clause& clause : clauses) text += clause.text;
   // char_conversion はファイルを越えて残るので、ゴールが見る値は元に戻す。
-  if (conversion) text += ":- set_prolog_flag(char_conversion, on).\n";
+  if (conversion) text += "':-'('set_prolog_flag'('char_conversion','on')).\n";
   return text;
 }
 
@@ -80,6 +125,8 @@ WriteOptions canonical_options() {
   options.ignore_ops = true;
   options.fullwidth = true;
   options.underscore_once = true;
+  // 裸の演算子アトム（+ 等）を ':-'(Head, (+)) の被演算子として安全に括弧付けする。
+  options.operand_priority = 999;
   return options;
 }
 
@@ -114,15 +161,21 @@ DiffSource pl_source(const std::filesystem::path& file, const std::string& bytes
     out.error = render_message_fresh(default_message_language(), "diff_module_file", std::array{*module});
     return out;
   }
+  const CharConv& conv = engine_impl(*scratch).char_conv;
+  const auto off_directive = off_directive_for(conv);
+  if (!off_directive) {
+    out.source = bytes;
+    return out;
+  }
   std::vector<Clause> clauses;
   for (std::size_t index = 0; index < exams.size(); ++index) {
     const Exam& exam = exams[index];
     DiffGoal goal{exam.name, exam.goal, head_text(index + 1, exam.names), {}, exam.solutions, exam.enumerate};
-    clauses.push_back(
-        Clause{head_arity(exam.names.size()), goal.query + " :- " + exam.canonical + full_stop_after(exam.canonical) + "\n"});
+    clauses.push_back(Clause{head_arity(exam.names.size()),
+                             "':-'(" + goal.query + ", " + exam.canonical + ").\n"});
     out.goals.push_back(std::move(goal));
   }
-  out.source = with_newline(bytes) + clause_text(std::move(clauses), engine_impl(*scratch).char_conv.enabled);
+  out.source = with_newline(bytes) + clause_text(std::move(clauses), *off_directive, conv.enabled);
   return out;
 }
 
@@ -135,7 +188,7 @@ std::optional<Clause> lgt_clause(Machine& machine, std::size_t index, const std:
   if (!outcome.term) return std::nullopt;
   head = head_text(index, outcome.term->names);
   const std::string body = write_term(impl.heap, impl.operators, outcome.term->term, canonical_options(), outcome.term->names);
-  return Clause{head_arity(outcome.term->names.size()), head + " :- " + body + full_stop_after(body) + "\n"};
+  return Clause{head_arity(outcome.term->names.size()), "':-'(" + head + ", " + body + ").\n"};
 }
 
 void lgt_case(Machine& machine, LgtCase& item, std::size_t index, DiffSource& out, std::vector<Clause>& clauses) {
@@ -191,7 +244,14 @@ DiffSource lgt_source(const std::string& bytes) {
     out.error = "heap_limit";
     return out;
   }
-  out.source = with_newline(std::move(out.source)) + clause_text(std::move(clauses), engine_impl(*scratch).char_conv.enabled);
+  const CharConv& conv = engine_impl(*scratch).char_conv;
+  const auto off_directive = off_directive_for(conv);
+  if (!off_directive) {
+    for (DiffGoal& goal : out.goals) goal.query.clear();
+    for (LgtCase& item : out.file.cases) item.diff_goal.clear();
+    return out;
+  }
+  out.source = with_newline(std::move(out.source)) + clause_text(std::move(clauses), *off_directive, conv.enabled);
   return out;
 }
 
@@ -282,10 +342,20 @@ std::vector<DiffLine> lgt_results(const std::filesystem::path& file, const std::
                                   const DiffSource& source, const TestLoader& loader) {
   std::error_code error;
   const auto folder = std::filesystem::relative(file.parent_path(), dir / "logtalk" / "prolog", error);
+  bool safe_folder = !error && !folder.empty() && !folder.is_absolute() && folder != ".";
+  if (safe_folder) {
+    for (const auto& part : folder) {
+      if (part == "..") {
+        safe_folder = false;
+        break;
+      }
+    }
+  }
+  const std::string relative_dir = safe_folder ? utf8_from_path(folder) : std::string{};
   std::vector<DiffLine> lines;
   StdCapture capture;
   try {
-    const LgtRun run = execute_lgt(source.file, utf8_from_path(file), error ? std::string{} : utf8_from_path(folder), loader);
+    const LgtRun run = execute_lgt(source.file, utf8_from_path(file), relative_dir, loader);
     for (const std::string& line : run.results) lines.push_back(split_label(line));
     for (const std::string& line : run.failures) lines.push_back(DiffLine{"failure", line});
     lines.push_back(DiffLine{"summary", "passed " + std::to_string(run.passed) + " failed " + std::to_string(run.failed)});

@@ -61,6 +61,8 @@ WriteOptions canonical_options() {
   options.ignore_ops = true;
   options.fullwidth = true;
   options.underscore_once = true;
+  // 裸の演算子アトム（+ 等）を ':-'(Head, (+)) の被演算子として安全に括弧付けする。
+  options.operand_priority = 999;
   return options;
 }
 
