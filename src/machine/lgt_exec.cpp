@@ -150,10 +150,11 @@ void scratch_end(const LgtScratch& ran, Env& env) {
 }
 
 void push_else(std::vector<ExecFrame>& frames, int right, Tri first, Env& env) {
-  // first が No かつ note が空なら後処理が不要なので末尾最適化し、深い選言を O(1) フレームに保つ。
-  if (first != Tri::No || !env.note.empty()) {
-    frames.push_back(ExecFrame{FrameKind::AfterElse, -1, -1, first == Tri::Abort, env.note, {}});
+  // first が Abort のときだけ後処理が必要。それ以外は note も消して末尾最適化し、深い選言を O(1) フレームに保つ。
+  if (first == Tri::Abort) {
+    frames.push_back(ExecFrame{FrameKind::AfterElse, -1, -1, true, std::move(env.note), {}});
   }
+  env.note.clear();
   frames.push_back(ExecFrame{FrameKind::Exec, right, -1, false, {}, {}});
 }
 
@@ -283,7 +284,8 @@ void step_disj_then(Machine& machine, std::vector<ExecFrame>& frames, const Prog
   if (frame.kind == FrameKind::AfterDisjThenLeft) {
     const Tri first = env.tri;
     if (first == Tri::Ok || first == Tri::Dead || first == Tri::Throw) return;
-    std::string note = env.note;
+    std::string note = first == Tri::Abort ? std::move(env.note) : std::string{};
+    env.note.clear();
     // A の中の forall/2 は開いた query を置き換える（open-items）。尽きた query を live に戻して問い直さない。
     env.live = frame.snap->live && env.live;
     env.bundle = std::move(frame.snap->bundle);
@@ -291,14 +293,18 @@ void step_disj_then(Machine& machine, std::vector<ExecFrame>& frames, const Prog
     env.saved = std::move(frame.snap->saved);
     lgt_exec::rehydrate_bindings(machine, env);
     if (env.tri == Tri::Dead) return;
-    if (first != Tri::No || !note.empty()) {
-      frames.push_back(ExecFrame{FrameKind::AfterDisjThenRight, -1, -1, first == Tri::Abort, std::move(note), {}});
+    if (first == Tri::Abort) {
+      frames.push_back(ExecFrame{FrameKind::AfterDisjThenRight, -1, -1, true, std::move(note), {}});
     }
     push_branch(frames, prog, frame.node, frame.rest, frame.flag);
     return;
   }
   // AfterDisjThenRight: take_else と違い、右が Abort の場合は右の note を空でも上書きしない。
-  if (env.tri == Tri::Ok || env.tri == Tri::Dead || env.tri == Tri::Throw) return;
+  if (env.tri == Tri::Ok) {
+    env.note.clear();
+    return;
+  }
+  if (env.tri == Tri::Dead || env.tri == Tri::Throw) return;
   if (frame.flag || env.tri == Tri::Abort) {
     if (env.tri != Tri::Abort) env.note = std::move(frame.note);
     env.tri = Tri::Abort;
@@ -327,7 +333,11 @@ void step_retry(Machine& machine, std::vector<ExecFrame>& frames, int rest, Env&
 }
 
 void step_after_else(ExecFrame& frame, Env& env) {
-  if (env.tri == Tri::Ok || env.tri == Tri::Dead || env.tri == Tri::Throw) return;
+  if (env.tri == Tri::Ok) {
+    env.note.clear();
+    return;
+  }
+  if (env.tri == Tri::Dead || env.tri == Tri::Throw) return;
   if (frame.flag || env.tri == Tri::Abort) {
     env.tri = Tri::Abort;
     if (env.note.empty()) env.note = std::move(frame.note);

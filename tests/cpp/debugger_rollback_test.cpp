@@ -24,13 +24,10 @@ bool load_quiet(mosa::Machine& machine, std::string_view src) {
   return ok;
 }
 
-std::filesystem::path temp_mod_path() {
-  return std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "spy_rollback_mod.pl";
-}
-
 struct TempModFile {
   std::filesystem::path path;
-  explicit TempModFile(std::string_view text) : path(temp_mod_path()) {
+  explicit TempModFile(std::string_view text, std::string_view filename = "spy_rollback_mod.pl")
+      : path(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / filename) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
     out << text;
@@ -185,6 +182,58 @@ void check_spy_rollback_non_retarget_cases() {
   }
 }
 
+// 子1で一時リターゲット後に子2が module/2 を再宣言して取り込み表が空になっても、親の失敗で元 spy を復元する。
+// またリターゲット後の明示 nospy・再 spy や nospyall は失敗ロード後も維持される（BUG-12B）。
+void check_retargeted_spy_multistep() {
+  const TempModFile step1(
+      ":- module(m_spy, []).\n:- use_module(library(lists), [max_list/2 as my_p]).\n:- spy(m_spy:my_p/2).\n",
+      "spy_rollback_step1.pl");
+  const TempModFile step2(":- module(m_spy, []).\n", "spy_rollback_step2.pl");
+  const std::string p1 = mosa::utf8_from_path(step1.path);
+  const std::string p2 = mosa::utf8_from_path(step2.path);
+  const std::string setup =
+      ":- module(m_spy, []).\n:- use_module(library(lists), [sum_list/2 as my_p]).\n"
+      "run(X) :- lists:sum_list([2,3], X).\n";
+  {
+    auto machine = make_machine();
+    auto& impl = mosa::engine_impl(*machine);
+    Scripted script{"<never>", "", {}, {}, false};
+    give_script(*machine, script);
+    mosa_test::check(machine->load_program(":- module(m_spy, []).\n").ok, "multistep: create m_spy");
+    mosa_test::check(machine->query("spy(m_spy:my_p/2), debug.").kind == mosa::StopKind::Success,
+                     "multistep: spy m_spy:my_p/2");
+    mosa_test::check(machine->load_program(setup).ok, "multistep: setup sum_list");
+    const std::string bad = ":- ensure_loaded('" + p1 + "').\n:- ensure_loaded('" + p2 + "').\n:- fail.\n";
+    mosa_test::check(!load_quiet(*machine, bad), "multistep: parent load fails");
+    mosa_test::check(mosa::spied(impl, impl.atoms.intern("m_spy"), impl.atoms.intern("my_p"), 2),
+                     "multistep: restored m_spy:my_p/2 despite cleared imports");
+    script.text.clear();
+    const auto stop = machine->query("m_spy:run(5).");
+    mosa_test::check(stop.kind == mosa::StopKind::Success &&
+                         script.text.find(" Call: (1) sum_list(") != std::string::npos,
+                     "multistep: leap stops at sum_list after rollback, [" + script.text + "]");
+  }
+  {
+    auto machine = make_machine();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(machine->load_program(":- module(m_spy, []).\n").ok, "multistep nospy: create m_spy");
+    mosa_test::check(machine->query("spy(m_spy:my_p/2).").kind == mosa::StopKind::Success,
+                     "multistep nospy: spy m_spy:my_p/2");
+    mosa_test::check(machine->load_program(setup).ok, "multistep nospy: setup sum_list");
+    const std::string bad_nospy =
+        ":- ensure_loaded('" + p1 + "').\n:- nospy(lists:max_list/2).\n:- spy(lists:max_list/2).\n:- fail.\n";
+    mosa_test::check(!load_quiet(*machine, bad_nospy), "multistep nospy: parent load fails");
+    mosa_test::check(!mosa::spied(impl, impl.atoms.intern("m_spy"), impl.atoms.intern("my_p"), 2) &&
+                         mosa::spied(impl, impl.atoms.intern("lists"), impl.atoms.intern("max_list"), 2),
+                     "multistep nospy: explicit nospy prevents restoring old spy");
+    mosa_test::check(machine->query("nospyall, spy(m_spy:my_p/2).").kind == mosa::StopKind::Success,
+                     "multistep nospyall: re-spy m_spy:my_p/2");
+    const std::string bad_all = ":- ensure_loaded('" + p1 + "').\n:- nospyall.\n:- fail.\n";
+    mosa_test::check(!load_quiet(*machine, bad_all), "multistep nospyall: parent load fails");
+    mosa_test::check(impl.debug.spies.empty(), "multistep nospyall: spies stay empty");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -193,5 +242,6 @@ int main() {
   check_retargeted_spy_after_abolish();
   check_retargeted_spy_surviving_module();
   check_spy_rollback_non_retarget_cases();
+  check_retargeted_spy_multistep();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

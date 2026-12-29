@@ -606,6 +606,8 @@ bool lgt_text_has_special(Machine& machine, std::string_view text) {
   return contains_special(machine.heap(), parsed.term);
 }
 
+bool lgt_is_special_call(const Heap& heap, Cell cell) { return special_call(heap, cell); }
+
 bool lgt_has_special(const Heap& heap, Cell cell) { return contains_special(heap, cell); }
 
 // (=~=)/2 は演算子だけを、このファイルの表に足す。述語としては登録しない。:- if の枝はまだ選ばれていないので、

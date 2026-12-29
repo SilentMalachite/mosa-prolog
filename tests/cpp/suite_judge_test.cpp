@@ -258,6 +258,31 @@ void check_scratch_flags(const std::filesystem::path& root) {
                "\ttest(rm16_trace_gc, all(current_prolog_flag(trace_gc, true))) :- set_prolog_flag(trace_gc, true).");
 }
 
+// 解決済みの選言（; や *->）で出た assertion/2 の注記が、後続の失敗した assertion/1 の報告に漏れない（BUG-12C）。
+void check_stale_assert_note(const std::filesystem::path& root) {
+  const std::array<Case, 6> cases{{
+      {"stale_note_disj",
+       "\ttest(stale_note_disj, true) :- (assertion(old_note, fail) ; true), (fail ; assertion(fail)).",
+       "stale_note_disj true assertion"},
+      {"stale_note_soft",
+       "\ttest(stale_note_soft, true) :- (assertion(old_note, fail) -> true ; true), (fail ; assertion(fail)).",
+       "stale_note_soft true assertion"},
+      {"stale_note_after_disj_then",
+       "\ttest(stale_note_after_disj_then, true) :- ((assertion(old_note, fail) ; true), true), (fail ; assertion(fail)).",
+       "stale_note_after_disj_then true assertion"},
+      {"keep_left_note_on_abort",
+       "\ttest(keep_left_note_on_abort, true) :- (assertion(left_note, fail) ; assertion(fail)).",
+       "keep_left_note_on_abort true left_note"},
+      {"keep_left_note_on_fail",
+       "\ttest(keep_left_note_on_fail, true) :- (assertion(left_note, fail) ; fail).",
+       "keep_left_note_on_fail true left_note"},
+      {"keep_disj_then_left_note",
+       "\ttest(keep_disj_then_left_note, true) :- (assertion(left_note, fail) ; fail), true.",
+       "keep_disj_then_left_note true left_note"},
+  }};
+  for (const Case& item : cases) check_fails(root, item);
+}
+
 // BUG-12C: 長いリストと深い連言・入れ子リストでも lgt_* 経路が壊れずに全件通過する。
 void check_deep_terms(const std::filesystem::path& root) {
   std::string list20k = "1";
@@ -270,11 +295,16 @@ void check_deep_terms(const std::filesystem::path& root) {
   std::string aconj = "assertion(true)";
   std::string disj = "fail";
   std::string if_chain = "true";
+  std::string if_else_open;
+  std::string if_else_close;
   for (int i = 1; i < 500; ++i) {
     aconj += ",assertion(true)";
     disj = "fail;" + disj;
     if_chain = "true->" + if_chain;
+    if_else_open += "(true->";
+    if_else_close += ";fail)";
   }
+  const std::string if_else_chain = if_else_open + "assertion(true)" + if_else_close;
   std::string clauses =
       "\tbig_data([" + list20k + "]).\n"
       "\ttest(deep_load_list, true) :- big_data(L), length(L, 20000), {user::true}.\n"
@@ -285,6 +315,8 @@ void check_deep_terms(const std::filesystem::path& root) {
       "\ttest(deep_right_conj, true) :- (" + rconj10k + "), {user::true}, assertion(true).\n"
       "\ttest(deep_left_conj, true) :- (" + lconj10k + "), assertion(true).\n"
       "\ttest(deep_check, true((" + rconj10k + ", X == 1))) :- X = 1.\n"
+      "\ttest(deep_check_if, true((" + if_chain + "->assertion(true)))) :- true.\n"
+      "\ttest(deep_check_if_else, true(" + if_else_chain + ")) :- true.\n"
       "\ttest(deep_cond, true, [condition((" + rconj10k + ", predicate_property(atom(_), built_in)))]) :- true.\n"
       "\t:- uses(lgtunit, [op(700, xfx, =~=)]).\n"
       "\ttest(deep_approx, true(L =~= L)) :- L = " + nest5k + ".\n"
@@ -310,6 +342,7 @@ int main() {
     check_comparisons(root);
     check_scratch_flags(root);
     check_bindings_after_runner(root);
+    check_stale_assert_note(root);
     check_deep_terms(root);
   }
   return mosa_test::failures();

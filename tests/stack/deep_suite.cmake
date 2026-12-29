@@ -20,6 +20,9 @@ string(REPEAT "fail;" 9999 disj_head)
 set(disj10k "${disj_head}assertion(true)")
 string(REPEAT "true->" 9999 if_head)
 set(if10k "${if_head}assertion(true)")
+string(REPEAT "(true->" 4999 ifelse_open)
+string(REPEAT ";fail)" 4999 ifelse_close)
+set(ifelse5k "${ifelse_open}assertion(true)${ifelse_close}")
 
 file(WRITE "${WORK}/suite/logtalk/prolog/predicates/atom_1/tests.lgt"
 ":- object(tests, extends(lgtunit)).
@@ -31,10 +34,13 @@ file(WRITE "${WORK}/suite/logtalk/prolog/predicates/atom_1/tests.lgt"
 \ttest(deep_right_conj, true) :- (${rconj30k}), {user::true}, assertion(true).
 \ttest(deep_left_conj, true) :- (${lconj30k}), assertion(true).
 \ttest(deep_check, true((${rconj30k}, X == 1))) :- X = 1.
+\ttest(deep_check_if, true((${if10k}))) :- true.
+\ttest(deep_check_if_else, true(${ifelse5k})) :- true.
 \ttest(deep_cond, true, [condition((${rconj30k}, predicate_property(atom(_), built_in)))]) :- true.
 \ttest(deep_approx, true(L =~= L)) :- L = ${nest20k}.
 \ttest(deep_assert_conj, true) :- ${aconj15k}.
 \ttest(deep_assert_disj, true) :- ${disj10k}.
+\ttest(deep_assert_disj_after_note, true) :- (assertion(old_note, fail) ; true), (${disj10k}).
 \ttest(deep_assert_if, true) :- ${if10k}.
 :- end_object.
 ")
@@ -45,6 +51,6 @@ include("${SMALL_STACK}")
 
 file(READ "${WORK}/report.md" report)
 string(REPLACE "\r\n" "\n" report "${report}")
-if(NOT report MATCHES "合格数: 11\n" OR NOT report MATCHES "不合格:\n別欄:\n")
+if(NOT report MATCHES "合格数: 14\n" OR NOT report MATCHES "不合格:\n別欄:\n")
   message(FATAL_ERROR "deep_suite: unexpected report:\n${report}")
 endif()

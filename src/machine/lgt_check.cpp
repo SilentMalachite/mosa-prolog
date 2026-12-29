@@ -15,6 +15,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -98,6 +100,66 @@ bool if_then(const Heap& heap, Cell cell) {
   return lgt_functor_is(heap, cell, "->", 2) || lgt_functor_is(heap, cell, "*->", 2);
 }
 
+using SpecialMemo = std::unordered_map<std::uint64_t, bool>;
+
+struct SpecialTask {
+  bool finish = false;
+  Cell cell{};
+};
+
+struct SpecialVal {
+  bool has = false;
+  bool cyclic = false;
+};
+
+// 深い -> / *-> 連鎖で部分木を毎回走査し直すと O(N^2) になるため、反復の後順走査で結果をメモ化する（BUG-12C）。
+bool has_special_memo(const Heap& heap, Cell root, SpecialMemo& memo) {
+  std::unordered_set<std::uint64_t> active;
+  std::vector<SpecialTask> todo{{false, root}};
+  std::vector<SpecialVal> values;
+  while (!todo.empty()) {
+    const SpecialTask task = todo.back();
+    todo.pop_back();
+    if (task.finish) {
+      active.erase(task.cell.raw());
+      const std::size_t count = task.cell.tag() == Tag::Lis ? 2 : heap.functor_arity(task.cell);
+      const std::size_t base = values.size() - count;
+      SpecialVal merged;
+      for (std::size_t i = base; i < values.size(); ++i) {
+        merged.has = merged.has || values[i].has;
+        merged.cyclic = merged.cyclic || values[i].cyclic;
+      }
+      values.resize(base);
+      // 循環に依存した偽は別経路から再展開した際に真になり得るため、確定結果だけをメモ化する。
+      if (merged.has || !merged.cyclic) memo.emplace(task.cell.raw(), merged.has);
+      values.push_back(merged);
+      continue;
+    }
+    const Cell cell = heap.deref(task.cell);
+    if (lgt_is_special_call(heap, cell)) {
+      memo.emplace(cell.raw(), true);
+      values.push_back(SpecialVal{true, false});
+    } else if (cell.tag() != Tag::Lis && cell.tag() != Tag::Str) {
+      values.push_back(SpecialVal{false, false});
+    } else if (const auto it = memo.find(cell.raw()); it != memo.end()) {
+      values.push_back(SpecialVal{it->second, false});
+    } else if (!active.insert(cell.raw()).second) {
+      values.push_back(SpecialVal{false, true});
+    } else {
+      todo.push_back(SpecialTask{true, cell});
+      if (cell.tag() == Tag::Lis) {
+        todo.push_back(SpecialTask{false, heap.list_tail(cell)});
+        todo.push_back(SpecialTask{false, heap.list_head(cell)});
+      } else {
+        for (std::uint16_t i = heap.functor_arity(cell); i > 0; --i) {
+          todo.push_back(SpecialTask{false, heap.arg(cell, static_cast<std::uint16_t>(i - 1))});
+        }
+      }
+    }
+  }
+  return values.back().has;
+}
+
 struct CheckFrame {
   enum class Kind { Eval, AndRight, OrRight, BranchAfterCond, AssertNote };
   Kind kind = Kind::Eval;
@@ -108,7 +170,8 @@ struct CheckFrame {
 };
 
 void push_compound_check(Machine& machine, Cell cell, std::vector<CheckFrame>& todo, std::string& note,
-                         const std::vector<VarName>& names, const std::vector<Binding>& bindings, bool& ok) {
+                         const std::vector<VarName>& names, const std::vector<Binding>& bindings,
+                         SpecialMemo& special_memo, bool& ok) {
   const Heap& heap = machine.heap();
   const auto name = heap.atoms().name(heap.functor_atom(cell));
   const auto arity = heap.functor_arity(cell);
@@ -118,7 +181,7 @@ void push_compound_check(Machine& machine, Cell cell, std::vector<CheckFrame>& t
   } else if (name == ";" && arity == 2 && if_then(heap, heap.arg(cell, 0))) {
     const Cell arrow = heap.deref(heap.arg(cell, 0));
     const Cell other = heap.arg(cell, 1);
-    if (!lgt_has_special(heap, arrow)) {
+    if (!has_special_memo(heap, arrow, special_memo)) {
       const LgtScratchKind whole = plain_run(machine, arrow, names, bindings);
       if (whole != LgtScratchKind::No) ok = whole == LgtScratchKind::Ok;
       else if (plain_run(machine, heap.arg(arrow, 0), names, bindings) == LgtScratchKind::No) {
@@ -132,7 +195,7 @@ void push_compound_check(Machine& machine, Cell cell, std::vector<CheckFrame>& t
     todo.push_back(CheckFrame{CheckFrame::Kind::OrRight, heap.arg(cell, 1), {}, false, note});
     todo.push_back(CheckFrame{CheckFrame::Kind::Eval, heap.arg(cell, 0), {}, false, {}});
   } else if (if_then(heap, cell)) {
-    if (!lgt_has_special(heap, cell)) {
+    if (!has_special_memo(heap, cell, special_memo)) {
       ok = plain_run(machine, cell, names, bindings) == LgtScratchKind::Ok;
       return;
     }
@@ -157,6 +220,7 @@ void push_compound_check(Machine& machine, Cell cell, std::vector<CheckFrame>& t
 // 深い連言や選言を含む表明を 1 MiB のスタックで評価するため、明示的スタックで短絡評価と note の退避を行う（ADR 0011）。
 bool check_goal(Machine& machine, Cell root, const std::vector<VarName>& names, const std::vector<Binding>& bindings,
                 std::string& note) {
+  SpecialMemo special_memo;
   std::vector<CheckFrame> todo;
   todo.push_back(CheckFrame{CheckFrame::Kind::Eval, root, {}, false, {}});
   bool ok = false;
@@ -182,7 +246,7 @@ bool check_goal(Machine& machine, Cell root, const std::vector<VarName>& names, 
       else if (atom_is(heap, cell, "fail") || atom_is(heap, cell, "false")) ok = false;
       else if (cell.tag() == Tag::Atom) ok = plain_holds(machine, cell, names, bindings);
       else if (cell.tag() != Tag::Str) ok = false;
-      else push_compound_check(machine, cell, todo, note, names, bindings, ok);
+      else push_compound_check(machine, cell, todo, note, names, bindings, special_memo, ok);
     }
   }
   return ok;

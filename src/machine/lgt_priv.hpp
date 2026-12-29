@@ -34,7 +34,8 @@ struct LgtStep {
                                     const std::vector<Binding>& bindings);
 [[nodiscard]] bool lgt_check_text(Machine& machine, std::string_view text, const std::vector<Binding>& bindings,
                                   std::string& note);
-// 項がランナーの判定するゴール（assertion、variant、subsumes、=~=、forall、^^）を含むか（lgt_judge.cpp）。
+// 項自体がランナーの判定する特殊ゴールか、および部分木にそれを含むか（lgt_judge.cpp）。
+[[nodiscard]] bool lgt_is_special_call(const Heap& heap, Cell cell);
 [[nodiscard]] bool lgt_has_special(const Heap& heap, Cell cell);
 // スクラッチの機械で動かした結果。Stopped は例外か halt で止まったことで、どちらかは stop が持つ。例外の項は
 // 元の機械のヒープに読み直してある。例外と halt を失敗に潰すと false と all の試験が通る（レビュー H-36）。

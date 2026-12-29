@@ -131,6 +131,10 @@ std::string place_key(Impl& machine, const SpyKey& key) {
   if (found == spies.end()) {
     static_cast<void>(set_spy(machine, key, true));
   } else if (found->module != key.module || found->name != key.name) {
+    // 読み込み中の付け替えをその場で記録し、後続の module/2 再宣言で取り込み表が消えても親の失敗時に復元できるようにする。
+    if (machine.load_snapshots != nullptr) {
+      machine.debug.retargeted.push_back(RetargetedSpy{*found, key, true});
+    }
     // 定義より前に置いた鍵は、今引き当てた鍵に替える。leap の照合（spied_name）は鍵の名前で絞るので、後で別名で取り込んだ
     // 鍵のままだと、定義の名前の呼び出しで止まらなかった（レビュー R-M04）。引き当てた鍵がもう表にあれば、前の鍵を
     // 消すだけにする。上書きすると同じ鍵が 2 つ並んだ。
@@ -467,7 +471,7 @@ void respell_spies(Impl& machine) {
 
 namespace {
 
-// abolish 後に述語表から消えていても、取り込み表（alias -> from:name）を辿って書き換え先 spy と照合する（BUG-12B）。
+// resolve_user と同じく、ローカル述語があれば abolished でもそこで探索を止めて書き換え先 spy と照合する（BUG-12B）。
 bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& target) {
   if (old.arity != target.arity) return false;
   if (old.module == target.module && old.name == target.name) return true;
@@ -476,9 +480,8 @@ bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& ta
   }
   std::uint32_t current = old.module;
   for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
-    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity});
-        own != nullptr && !own->abolished) {
-      return own->module == target.module && own->name == target.name;
+    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity}); own != nullptr) {
+      return !own->abolished && own->module == target.module && own->name == target.name;
     }
     const Module* module = find_module(machine, current);
     if (module == nullptr) return false;
@@ -495,37 +498,40 @@ bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& ta
   return false;
 }
 
-}  // namespace
-
-std::vector<RetargetedSpy> collect_retargeted_spies(
-    const Impl& machine, const std::vector<SpyKey>& saved_spies, const std::vector<Module>& saved_modules) {
-  // ロード前からあった鍵が別モジュールへ書き換えられた組を集め、生存モジュールの一時取り込み取消しにも備える。
-  const auto survived = [&](std::uint32_t mod) {
-    if (mod == machine.user_module || mod == machine.system_module) return true;
-    return std::any_of(saved_modules.begin(), saved_modules.end(), [&](const Module& m) { return m.name == mod; });
+// 明示 nospy で付け替え先の鍵が外されたら、連鎖した付け替え履歴も論理削除し、後の失敗ロードで元鍵を復活させない。
+void cancel_retargeted(Impl& machine, const SpyKey& removed) {
+  if (machine.debug.retargeted.empty()) return;
+  std::vector<SpyKey> dead{removed};
+  const auto matches = [](const SpyKey& left, const SpyKey& right) {
+    return left.module == right.module && left.name == right.name && left.arity == right.arity;
   };
-  std::vector<RetargetedSpy> retargeted;
-  for (const SpyKey& old : saved_spies) {
-    if (!survived(old.module) || spied(machine, old.module, old.name, old.arity)) continue;
-    const auto found = std::find_if(machine.debug.spies.begin(), machine.debug.spies.end(),
-                                    [&](const SpyKey& placed) { return resolves_to_target(machine, old, placed); });
-    if (found != machine.debug.spies.end()) retargeted.push_back(RetargetedSpy{old, *found});
+  for (auto it = machine.debug.retargeted.rbegin(); it != machine.debug.retargeted.rend(); ++it) {
+    if (!it->active) continue;
+    if (std::any_of(dead.begin(), dead.end(), [&](const SpyKey& key) { return matches(it->target, key); })) {
+      it->active = false;
+      dead.push_back(it->old);
+    }
   }
-  return retargeted;
 }
 
-void restore_retargeted_spies(Impl& machine, const std::vector<RetargetedSpy>& retargeted) {
-  for (const RetargetedSpy& item : retargeted) {
-    const bool target_alive = item.target.module == machine.user_module ||
-                              item.target.module == machine.system_module ||
-                              find_module(machine, item.target.module) != nullptr;
-    const bool still_covered = target_alive &&
+}  // namespace
+
+void restore_retargeted_spies(Impl& machine, std::size_t base) {
+  auto& retargeted = machine.debug.retargeted;
+  const auto alive = [&](std::uint32_t mod) {
+    return mod == machine.user_module || mod == machine.system_module || find_module(machine, mod) != nullptr;
+  };
+  for (std::size_t i = retargeted.size(); i > base; --i) {
+    const RetargetedSpy& item = retargeted[i - 1];
+    if (!item.active || !alive(item.old.module)) continue;
+    const bool still_covered = alive(item.target.module) &&
                                spied(machine, item.target.module, item.target.name, item.target.arity) &&
                                resolves_to_target(machine, item.old, item.target);
     if (!still_covered && !spied(machine, item.old.module, item.old.name, item.old.arity)) {
       machine.debug.spies.push_back(item.old);
     }
   }
+  if (retargeted.size() > base) retargeted.resize(base);
 }
 
 bool spied_call(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
@@ -563,6 +569,7 @@ bool set_spy(Impl& machine, const SpyKey& key, bool on) {
   }
   if (found == spies.end()) return false;
   spies.erase(found);
+  cancel_retargeted(machine, key);
   return true;
 }
 
@@ -573,8 +580,10 @@ bool run_debugger(Impl& machine, const Goal& goal) {
     else if (name == "notrace") set_debug(machine, machine.debug_on, DebugMode::Leap);
     else if (name == "debug") set_debug(machine, true, DebugMode::Leap);
     else if (name == "nodebug") set_debug(machine, false, DebugMode::Leap);
-    else if (name == "nospyall") machine.debug.spies.clear();
-    else if (name == "debugging") return run_debugging(machine, goal), true;
+    else if (name == "nospyall") {
+      machine.debug.spies.clear();
+      for (RetargetedSpy& item : machine.debug.retargeted) item.active = false;
+    } else if (name == "debugging") return run_debugging(machine, goal), true;
     else return false;
     succeed(machine, goal);
     return true;

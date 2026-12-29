@@ -45,10 +45,19 @@ struct OpenBox {
   std::uint64_t number = 0;
 };
 
+// 読み込み中に place_key が別の鍵へ付け替えたスパイポイントの履歴（BUG-12B）。
+// 明示 nospy / nospyall では active を偽にして論理削除し、入れ子読み込みの base 添字を壊さない。
+struct RetargetedSpy {
+  SpyKey old;
+  SpyKey target;
+  bool active = true;
+};
+
 struct DebugState {
   DebugMode mode = DebugMode::Leap;
   std::uint8_t leashed = kAllPorts;
   std::vector<SpyKey> spies;
+  std::vector<RetargetedSpy> retargeted;
   std::optional<DebugConsole> console;
   std::uint64_t next_box = 1;
   std::uint64_t skip_box = 0;            // 0 は skip の対象なし

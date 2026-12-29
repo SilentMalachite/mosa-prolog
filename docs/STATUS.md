@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** BUG-12 secondary fixes (ensure_loaded/load_kept, surviving spy, lgt_exec bounds).
+- **Last done:** BUG-12 tertiary fixes (lgt_exec stale note, lgt_check memo, spy retarget log).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** macOS 313/313 CTest (incl. 10/10 small_stack), package_layout, suite.
 - **Sanitizers:** Debug ASan/UBSan pass (9/9 + 1 MiB stack_deep_suite on build-asan).

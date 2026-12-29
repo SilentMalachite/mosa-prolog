@@ -36,18 +36,16 @@ struct SavedLoad {
   std::vector<SharedPred> declared;
   std::vector<std::string> prepared;
   std::vector<Module> modules;
-  std::vector<SpyKey> spies;
+  std::size_t retargeted_base = 0;
   std::size_t serial = 0;
 };
 
 SavedLoad save_load(const Impl& machine) {
   return SavedLoad{SavedOps{machine.operators, machine.set_aside_ops}, save_flags(machine), machine.declared,
-                   machine.prepared, machine.modules, machine.debug.spies, machine.pred_serial};
+                   machine.prepared, machine.modules, machine.debug.retargeted.size(), machine.pred_serial};
 }
 
 LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshots& snapshots, std::size_t heap_base) {
-  // モジュール表と述語表を戻す前に、別モジュールへ書き換えられた事前 spy の組を集めておく（BUG-12B）。
-  const std::vector<RetargetedSpy> retargeted = collect_retargeted_spies(machine, saved.spies, saved.modules);
   machine.operators = saved.ops.table;
   machine.set_aside_ops = saved.ops.aside;
   // 途中で作ったモジュールと取り込みを残さない。半分だけ登録されたモジュールが見えると解決が変わる。
@@ -56,8 +54,8 @@ LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshot
   machine.declared = saved.declared;
   machine.prepared = saved.prepared;
   rollback_preds(machine, snapshots, saved.serial);
-  // 消滅モジュールや一時取り込みが戻って元の鍵が別物を指すなら、respell_spies の前に元の鍵へ復元する。
-  restore_retargeted_spies(machine, retargeted);
+  // 消滅モジュールや一時取り込みが戻って元の鍵が別物を指すなら、respell_spies の前に元の鍵へ復元する（BUG-12B）。
+  restore_retargeted_spies(machine, saved.retargeted_base);
   // スパイポイント自体は残す。別名の引き先だけ、戻した取り込みと定義に合わせ直す。
   respell_spies(machine);
   machine.heap.truncate(heap_base);
@@ -338,7 +336,10 @@ class SnapshotScope {
     own.set_root_started_at(parent_ != nullptr ? parent_->root_started_at() : machine.db_generation);
     machine.load_snapshots = &own;
   }
-  ~SnapshotScope() { machine_.load_snapshots = parent_; }
+  ~SnapshotScope() {
+    machine_.load_snapshots = parent_;
+    if (parent_ == nullptr) machine_.debug.retargeted.clear();
+  }
   SnapshotScope(const SnapshotScope&) = delete;
   SnapshotScope& operator=(const SnapshotScope&) = delete;
   [[nodiscard]] LoadSnapshots* parent() const { return parent_; }
