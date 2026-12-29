@@ -273,6 +273,7 @@ std::string cmake_tail(const std::string& name) {
   out += "if(CMAKE_CXX_COMPILER_ID STREQUAL \"MSVC\" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL \"MSVC\")\n";
   out += "  target_compile_options(" + name + " PRIVATE /EHsc /W4 /utf-8 /permissive- /Zc:__cplusplus)\nelse()\n";
   out += "  target_compile_options(" + name + " PRIVATE -Wall -Wextra -Wpedantic)\nendif()\n";
+  out += "if(UNIX AND NOT APPLE)\n  target_link_options(" + name + " PRIVATE -pthread)\nendif()\n";
   out += "# 警告を誤りにするのは頼まれたときだけ。新しいコンパイラの警告で利用者のビルドを止めない。\n";
   out += "option(MOSA_WARNINGS_AS_ERRORS \"Treat warnings as errors\" OFF)\n";
   out += "if(\"$ENV{MOSA_WERROR}\" STREQUAL \"1\")\n  set(MOSA_WARNINGS_AS_ERRORS ON)\nendif()\n";

@@ -35,6 +35,12 @@ add_library(mosa_lib STATIC src/version.cpp)
 target_include_directories(mosa_lib PUBLIC include)
 set_target_properties(mosa_lib PROPERTIES OUTPUT_NAME mosa)
 target_link_libraries(mosa_lib PUBLIC mosa_warnings)
+if(UNIX AND NOT APPLE)
+  # file_identity.cpp の SIGPIPE 抑止（F_SETNOSIGPIPE 非定義環境）が pthread_sigmask を使うため、
+  # glibc < 2.34 や BSD 系でも未解決シンボルにならないよう -pthread を伝播させる（find_package は使わない）。
+  target_compile_options(mosa_lib PUBLIC -pthread)
+  target_link_options(mosa_lib PUBLIC -pthread)
+endif()
 
 add_executable(mosa src/main_mosa.cpp)
 target_link_libraries(mosa PRIVATE mosa_lib)

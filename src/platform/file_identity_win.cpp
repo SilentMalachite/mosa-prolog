@@ -278,6 +278,38 @@ HANDLE open_matching_handle(const std::filesystem::path& path, const std::filesy
   return open_by_id_handle(path, volume_root, expected, desired_access);
 }
 
+bool is_win_sep(wchar_t ch) noexcept { return ch == L'\\' || ch == L'/'; }
+
+bool iequal_ascii_w(std::wstring_view left, std::wstring_view right) noexcept {
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    wchar_t a = left[index];
+    wchar_t b = right[index];
+    if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a + (L'a' - L'A'));
+    if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b + (L'a' - L'A'));
+    if (a != b) return false;
+  }
+  return true;
+}
+
+// \\.\pipe\...、\\?\pipe\...、\\server\pipe\... の名前付きパイプパスを判定する。
+bool is_win_pipe_path(std::wstring_view path) noexcept {
+  if (path.size() < 9 || !is_win_sep(path[0]) || !is_win_sep(path[1])) return false;
+  std::size_t host_end = 2;
+  while (host_end < path.size() && !is_win_sep(path[host_end])) ++host_end;
+  if (host_end == 2 || host_end + 6 > path.size()) return false;
+  return iequal_ascii_w(path.substr(host_end + 1, 4), L"pipe") && is_win_sep(path[host_end + 5]);
+}
+
+// 名前付きパイプには GetFileAttributesW を使わず、サーバーへ接続しない WaitNamedPipeW(1ms) で存在だけを判定する。
+OpenReadStatus probe_win_pipe_exists(const std::filesystem::path& path) {
+  if (WaitNamedPipeW(path.c_str(), 1)) return OpenReadStatus::Ok;
+  const DWORD err = GetLastError();
+  if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return OpenReadStatus::Missing;
+  if (err == ERROR_SEM_TIMEOUT || err == ERROR_PIPE_BUSY) return OpenReadStatus::Ok;
+  return OpenReadStatus::Denied;
+}
+
 }  // namespace
 
 namespace file_identity_detail {
@@ -291,12 +323,28 @@ void close_raw(std::uintptr_t raw, bool& open) noexcept {
 }  // namespace file_identity_detail
 
 OpenReadStatus ReadFileHandle::probe_read_exists(const std::filesystem::path& path) {
+  if (is_win_pipe_path(path.native())) return probe_win_pipe_exists(path);
   const DWORD attrs = GetFileAttributesW(path.c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     const DWORD err = GetLastError();
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return OpenReadStatus::Missing;
-    if (err == ERROR_ACCESS_DENIED) return OpenReadStatus::Denied;
-    return OpenReadStatus::Ok;
+    if (err == ERROR_PIPE_BUSY) return OpenReadStatus::Ok;
+    return OpenReadStatus::Denied;
+  }
+  // GetFileAttributesW はリパースポイント自身の属性を返すため、壊れたシンボリックリンク先不在を解決して判定する。
+  if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
+                                      FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+      const DWORD err = GetLastError();
+      return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? OpenReadStatus::Missing
+                                                                          : OpenReadStatus::Denied;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool is_dir =
+        GetFileInformationByHandle(handle, &info) != 0 && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    CloseHandle(handle);
+    return is_dir ? OpenReadStatus::Denied : OpenReadStatus::Ok;
   }
   return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? OpenReadStatus::Denied : OpenReadStatus::Ok;
 }

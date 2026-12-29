@@ -82,7 +82,7 @@ Args link_flags(const Toolchain& toolchain, const RuntimeLayout& runtime, std::s
   append(flags, unit_archives(toolchain, runtime, libraries));
   flags.push_back(utf8_from_path(runtime.library));
   if (!msvc && !clang_msvc_lib) {
-    if (os == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc"});
+    if (os == HostOs::linux) append(flags, Args{"-static-libstdc++", "-static-libgcc", "-pthread"});
     else if (os == HostOs::windows) flags.emplace_back("-static");
   }
   return flags;
@@ -99,7 +99,7 @@ std::vector<std::string> cmake_defines(const Toolchain& toolchain, const Runtime
   if (clang_msvc_lib) {
     exe_linker_flags = "-fms-runtime-lib=static";
   } else if (!msvc && os == HostOs::linux) {
-    exe_linker_flags = "-static-libstdc++ -static-libgcc";
+    exe_linker_flags = "-static-libstdc++ -static-libgcc -pthread";
   } else if (!msvc && os == HostOs::windows) {
     exe_linker_flags = "-static";
   }

@@ -215,10 +215,12 @@ void check_cmake_clang_cl_options() {
   mosa_test::check(project.ok, "cmake_check ok: " + project.diagnostic);
   const auto* cmake = find_file(project, "CMakeLists.txt");
   constexpr std::string_view kFrontend = "CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL \"MSVC\"";
-  mosa_test::check(cmake != nullptr && has(cmake->text, kFrontend),
-                   "generated CMakeLists.txt checks MSVC frontend variant for clang-cl");
+  constexpr std::string_view kPthread = "if(UNIX AND NOT APPLE)\n  target_link_options(";
+  mosa_test::check(cmake != nullptr && has(cmake->text, kFrontend) && has(cmake->text, kPthread),
+                   "generated CMakeLists.txt checks MSVC frontend variant and Unix -pthread");
   const std::string plain = mosa::codegen::cmake_plain_text("demo", "main.cpp", "/tmp/rt");
-  mosa_test::check(has(plain, kFrontend), "cmake_plain_text checks MSVC frontend variant for clang-cl");
+  mosa_test::check(has(plain, kFrontend) && has(plain, "target_link_options(demo PRIVATE -pthread)"),
+                   "cmake_plain_text checks MSVC frontend variant and Unix -pthread");
 }
 
 }  // namespace

@@ -11,6 +11,7 @@
 
 #include "../machine/internal.hpp"
 
+#include <array>
 #include <cassert>
 #include <string>
 #include <string_view>
@@ -84,10 +85,9 @@ bool prepare_with(Impl& machine, const Goal& goal, Sink& sink, Compiled& compile
   return false;
 }
 
-Cell captured_value(Impl& machine, const Entry& entry) {
-  assert(entry.aux != nullptr);
-  const std::string& bytes = machine.streams.at(entry.cursor).bytes;
-  if (entry.aux->sink_kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
+Cell captured_value(Impl& machine, SinkKind kind, const Stream& stream) {
+  const std::string& bytes = stream.bytes;
+  if (kind == SinkKind::Atom) return machine.heap.atom(machine.atoms.intern(bytes));
   const CodeText codes = decode_codes(bytes);
   std::vector<Cell> items;
   items.reserve(codes.codes.size());
@@ -132,9 +132,24 @@ void finish_capture(Impl& machine, std::size_t index, std::uint64_t cont) {
   if (!machine.pending_cleanups.empty()) return;
   const Entry& entry = machine.stack.back();
   assert(entry.aux != nullptr);
-  if (entry.aux->sink_kind != SinkKind::Stream &&
-      !do_unify(machine, entry.aux->pattern, captured_value(machine, entry))) {
-    machine.failed = true;
+  if (entry.aux->sink_kind != SinkKind::Stream) {
+    const Stream* captured = machine.streams.find(entry.cursor);
+    if (captured == nullptr) {
+      // ゴールや後始末が内部の捕獲用ストリームを閉じた場合は、print/1 の下書き閉鎖（M-31）と揃えて
+      // 元の出力先へ戻した上で existence_error(stream, '$stream'(N)) を送出する。
+      const std::size_t closed_id = entry.cursor;
+      shrink_extras(machine, entry.extras_mark);
+      trim_stack(machine, index);
+      const Cell culprit = machine.heap.structure(
+          machine.atoms.intern("$stream"),
+          std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(closed_id))});
+      raise_formal(machine, formal_existence(machine, "stream", culprit),
+                   machine.atoms.intern("with_output_to"), 2);
+      return;
+    }
+    if (!do_unify(machine, entry.aux->pattern, captured_value(machine, entry.aux->sink_kind, *captured))) {
+      machine.failed = true;
+    }
   }
   machine.ip = cont;
   shrink_extras(machine, entry.extras_mark);

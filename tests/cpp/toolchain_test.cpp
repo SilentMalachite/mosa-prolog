@@ -347,14 +347,19 @@ void windows_mingw_and_linux_link_flags() {
   const auto linux_link = mosa::codegen::direct_link_args(linux_gcc, gnu_rt, objs, libs, "app", false,
                                                           mosa::HostOs::linux);
   mosa_test::check(has_arg(linux_link, "-static-libstdc++") && has_arg(linux_link, "-static-libgcc") &&
-                       !has_arg(linux_link, "-static"),
-                   "Linux g++ links with -static-libstdc++ and -static-libgcc");
+                       has_arg(linux_link, "-pthread") && !has_arg(linux_link, "-static"),
+                   "Linux g++ links with -static-libstdc++, -static-libgcc, and -pthread");
+  const auto linux_cmake = mosa::codegen::cmake_defines(linux_gcc, gnu_rt, false, mosa::HostOs::linux);
+  mosa_test::check(has_arg(linux_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc -pthread"),
+                   "Linux g++ cmake passes -static-libstdc++, -static-libgcc, and -pthread");
   const mosa::Toolchain mac_clang{"/usr/bin/clang++", "clang 17", std::nullopt, "", root, {}};
   const auto mac_link = mosa::codegen::direct_link_args(mac_clang, gnu_rt, objs, libs, "app", false,
                                                         mosa::HostOs::macos);
   mosa_test::check(!has_arg(mac_link, "-static") && !has_arg(mac_link, "-static-libstdc++") &&
-                       !has_arg(mac_link, "-fms-runtime-lib=static"),
-                   "macOS clang++ omits static runtime flags");
+                       !has_arg(mac_link, "-pthread") && !has_arg(mac_link, "-fms-runtime-lib=static"),
+                   "macOS clang++ omits static runtime and Linux pthread flags");
+  mosa_test::check(!has_arg(win_gcc_link, "-pthread") && !has_arg(win_clang_lib, "-pthread"),
+                   "Windows links omit -pthread");
 }
 
 void windows_runtime_generators_gnu() {

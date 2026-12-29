@@ -1,7 +1,7 @@
-{"schemaVersion":1,"label":"interpreter = translated","message":"7480/7480 (100.0%)","color":"brightgreen",
+{"schemaVersion":1,"label":"interpreter = translated","message":"7484/7484 (100.0%)","color":"brightgreen",
  "generated":"mosatest --diff writes this file. Do not edit by hand.",
  "directories":{
   "tests/conformance":{"files":175,"compared":3140,"agreed":3140,"differences":0,"translatedGoals":1719,"predicates":648,"translatedPredicates":647,"attachedPredicates":647,"untranslated":{"judge":1281}},
-  "tests/pl":{"files":58,"compared":4340,"agreed":4340,"differences":0,"translatedGoals":4282,"predicates":926,"translatedPredicates":923,"attachedPredicates":923,"untranslated":{}}
+  "tests/pl":{"files":58,"compared":4344,"agreed":4344,"differences":0,"translatedGoals":4286,"predicates":927,"translatedPredicates":924,"attachedPredicates":924,"untranslated":{}}
  }
 }
