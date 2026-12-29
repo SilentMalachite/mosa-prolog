@@ -3,6 +3,7 @@
 // :- module(m, []) の後ろに足した節は m に入るので、前は両方の側が同じ existence_error を返し、試験を流さずに
 // 一致と数えた。ファイルの中で節を user に置く道は無い（SPEC 第 5 節）ので、組み立てない側に倒す。
 
+#include "codegen.hpp"
 #include "diff.hpp"
 #include "harness.hpp"
 #include "lgt_io.hpp"
@@ -20,8 +21,8 @@ namespace {
 std::string fixture(const std::string& name, const std::string& text) {
   const std::string dir = std::string(MOSA_SOURCE_DIR) + "/tests/tmp/diff_module";
   std::error_code error;
-  std::filesystem::create_directories(mosa::path_from_utf8(dir), error);
   const std::string path = dir + "/" + name;
+  std::filesystem::create_directories(mosa::path_from_utf8(path).parent_path(), error);
   std::ofstream file(mosa::path_from_utf8(path), std::ios::binary | std::ios::trunc);
   file << text;
   return path;
@@ -109,6 +110,77 @@ void check_lgt_pass_exception_text() {
                    "run_diff_file outside logtalk/prolog never deletes tests/");
 }
 
+void check_quote_and_newline_conversion() {
+  const auto check_pass = [](const std::string& name, const std::string& body) {
+    const auto path = mosa::path_from_utf8(fixture(name, body));
+    const auto src = mosa::diff_source(path);
+    const auto lines = mosa::run_diff_file(path, path.parent_path(), src,
+        [&](mosa::Machine& machine, const std::filesystem::path&) { return machine.load_program(src.source).ok; });
+    mosa_test::check(src.error.empty() && src.goals.size() == 1 && lines.size() == 2 &&
+                         lines.front().text == "true" && lines.back().text == "ok",
+                     name + " loads and passes: " + (lines.empty() ? src.error : lines.back().text));
+  };
+  check_pass("quote_swap.pl",
+             ":- char_conversion('\\'', 'a').\n:- char_conversion('~', '\\'').\n"
+             ":- set_prolog_flag(char_conversion, on).\ntest(t1, true, true).\n");
+  check_pass("nl_swap.pl",
+             ":- char_conversion('\\n', 'x').\n:- char_conversion('~', '\\n').\n"
+             ":- set_prolog_flag(char_conversion, on). test(t_nl, true, true).~");
+  const auto lost_layout = mosa::path_from_utf8(fixture(
+      "all_layout_lost.pl",
+      ":- char_conversion('\\n', 'a').\n:- char_conversion(' ', 'a').\n"
+      ":- char_conversion('\\t', 'a').\n:- char_conversion('\\r', 'a').\n"
+      ":- char_conversion('%', 'a').\n:- set_prolog_flag(char_conversion, on)."));
+  const auto lost_src = mosa::diff_source(lost_layout);
+  const auto lost_lines = mosa::run_diff_file(lost_layout, lost_layout.parent_path(), lost_src,
+      [&](mosa::Machine& machine, const std::filesystem::path&) { return machine.load_program(lost_src.source).ok; });
+  mosa_test::check(lost_src.error.empty() && lost_lines.size() == 1 && lost_lines.back().text == "ok",
+                   "all_layout_lost.pl falls back cleanly without syntax error");
+}
+
+void check_lgt_io_external_suite() {
+  const mosa::LgtIo io = mosa::lgt_io_context("/ext_no_tests/logtalk/prolog/predicates/atom_length_2/tests.lgt",
+                                              "predicates/atom_length_2");
+  mosa_test::check(io.suite.is_absolute() && io.scratch.is_absolute(),
+                   "external suite keeps absolute io.suite and io.scratch");
+  const auto sub = mosa::path_from_utf8(fixture("cwd_sub/keep.txt", "ok\n")).parent_path();
+  struct RestoreCwd {
+    std::filesystem::path prev;
+    explicit RestoreCwd(const std::filesystem::path& next) {
+      std::error_code error;
+      prev = std::filesystem::current_path(error);
+      if (!error) std::filesystem::current_path(next, error);
+    }
+    ~RestoreCwd() {
+      std::error_code error;
+      if (!prev.empty()) std::filesystem::current_path(prev, error);
+    }
+  } restore{sub};
+  auto machine = mosa::Machine::create();
+  const mosa::LgtSuper ran = mosa::lgt_run_super(*machine, io, "file_path(sample, P)");
+  mosa_test::check(ran.kind == mosa::LgtSuperKind::Ok, "file_path succeeds after cwd move on external suite");
+}
+
+void check_lgt_units_bundles_suite_libraries() {
+  const auto root = mosa::path_from_utf8(std::string(MOSA_SOURCE_DIR) + "/tests/tmp/diff_module/lgt_units");
+  std::error_code error;
+  std::filesystem::remove_all(root, error);
+  fixture("lgt_units/logtalk/prolog/predicates/between_3/tests.lgt", "test(b, true) :- {between(1, 1, 1)}.\n");
+  const mosa::codegen::Project project = mosa::codegen::translate_units(mosa::utf8_from_path(root), {});
+  std::string main_cpp;
+  for (const mosa::codegen::ProjectFile& file : project.files) {
+    if (file.name == "main.cpp") main_cpp = file.text;
+  }
+  mosa_test::check(project.ok && !main_cpp.empty(), "translate_units succeeds for .lgt without MOSA_LIB: " + project.diagnostic);
+  for (const char* lib : {"apply", "between", "format", "japanese", "lists", "strings"}) {
+    const std::string needle = std::string{"{std::string_view{\""} + lib + "\",";
+    const auto klib_at = main_cpp.find("kLibraries");
+    mosa_test::check(klib_at != std::string::npos && main_cpp.find(needle, klib_at) != std::string::npos,
+                     std::string{"kLibraries bundles suite library: "} + lib);
+  }
+  std::filesystem::remove_all(root, error);
+}
+
 void check_lgt_io_traversal_guard() {
   const auto canary = mosa::path_from_utf8(fixture("canary.txt", "keep\n"));
   const auto file = mosa::path_from_utf8(fixture("dummy.lgt", ""));
@@ -130,8 +202,11 @@ int main() {
   check_generated_goals();
   check_many_variables();
   check_operator_and_conversion_edges();
+  check_quote_and_newline_conversion();
   check_lgt_pass_exception_text();
   check_lgt_io_traversal_guard();
+  check_lgt_io_external_suite();
+  check_lgt_units_bundles_suite_libraries();
   const mosa::DiffSource module =
       mosa::diff_source(mosa::path_from_utf8(fixture("modfile.pl", ":- module(modfile, []).\ntest(mf_ok, true, true).\n"
                                                                  "test(mf_bad, fail, true).\n")));

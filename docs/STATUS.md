@@ -4,9 +4,9 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%).
 - **In progress:** none.
-- **Last done:** Review 0.5.9 Wave 1 (H-1, M-2, M-14, H-7) + lgt_io remove_all traversal guard.
+- **Last done:** Review 0.5.9 Wave 1 (H-1, M-2, M-14, H-7) + Wave 1 review fixes (4 items).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
-- **Verified:** diff 7480/7480 (MOSA_LIB on/off match), badge/diff_module/suite/link check pass.
+- **Verified:** diff 7480/7480, badge/diff_module/suite/codegen_smoke (MOSA_LIB unset), ASan pass.
 - **Sanitizers:** Debug ASan/UBSan pass (9/9 + 1 MiB stack_deep_suite on build-asan).
 - **GC stress:** 5/5 pass at MOSA_GC_STRESS=1 (debugger*, reconsult, suite_judge, load_throw).
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.

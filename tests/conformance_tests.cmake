@@ -142,10 +142,12 @@ add_test(NAME suite_exam_test COMMAND $<TARGET_FILE:suite_exam_test>)
 
 # レビュー 2026-11-20 の H-42。mosatest --diff は、足した節が user に入らないモジュールのファイルを組み立てない。
 add_executable(diff_module_test tests/cpp/diff_module_test.cpp)
-target_include_directories(diff_module_test PRIVATE tests/cpp src/machine)
+target_include_directories(diff_module_test PRIVATE tests/cpp src/machine src/codegen)
 target_compile_definitions(diff_module_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(diff_module_test PRIVATE mosa_lib)
+add_dependencies(diff_module_test mosa_lib_dir)
 add_test(NAME diff_module_test COMMAND $<TARGET_FILE:diff_module_test>)
+set_tests_properties(diff_module_test PROPERTIES ENVIRONMENT_MODIFICATION "MOSA_LIB=unset:")
 
 # tests/tmp/suite は tests.lgt を流す全てが共有する（lgt_io_context のスクラッチ）。空かどうかを見る
 # suite_path_test と conformance_io_test が、ほかの実行中スクラッチで ctest -j のとき落ちていたので、
@@ -153,7 +155,7 @@ add_test(NAME diff_module_test COMMAND $<TARGET_FILE:diff_module_test>)
 set_tests_properties(assert_shared suite_assert_test suite_if_test suite_imports_test suite_approx_test
   suite_path_test suite_vars_test suite_encoding_test suite_tester_test suite_judge_test suite_count_test suite_option_test suite_cond_test suite_super_test conformance_report_test
   conformance_io_test
-  conformance_output_test conformance_badge_test conformance_cwd_test
+  conformance_output_test conformance_badge_test conformance_cwd_test diff_module_test
   PROPERTIES RESOURCE_LOCK suite_scratch)
 
 add_executable(conformance_scope_test tests/cpp/conformance_scope_test.cpp)

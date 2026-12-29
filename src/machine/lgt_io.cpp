@@ -637,11 +637,12 @@ LgtIo lgt_io_context(std::string_view tests_path, std::string_view relative_dir)
   io.tests_dir = file.parent_path();
   const auto root = lgtio::tests_root(file);
   // 同梱ツリーの外。tests.lgt からの相対ディレクトリを、リポジトリの tests の下に置く。
-  io.suite = (root.empty() ? std::filesystem::path{"tests"} : root) / "tmp" / "suite";
+  io.suite = lgtio::absolute_path((root.empty() ? std::filesystem::path{"tests"} : root) / "tmp" / "suite");
+  if (io.suite.empty()) return io;
   if (!relative_dir.empty()) {
     const auto rel = path_from_utf8(relative_dir);
-    // .. や絶対パスが混入すると io.suite の外を remove_all しうるため、真の配下のみ受け入れる。
-    if (!rel.is_absolute()) {
+    // .. や絶対パス・ドライブ相対パスが混入すると io.suite の外を remove_all しうるため、真の配下のみ受け入れる。
+    if (!rel.is_absolute() && !rel.has_root_path() && !rel.has_root_name()) {
       const auto candidate = lgtio::absolute_path(io.suite / rel);
       if (lgtio::inside_suite(io, candidate)) io.scratch = candidate;
     }

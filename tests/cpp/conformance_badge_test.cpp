@@ -302,6 +302,35 @@ void check_report_protection(const std::filesystem::path& root) {
   }
 }
 
+// 隣接するバッジ JSON が壊れている・symlink・ディレクトリの場合は、実行前に拒否して何も書かない。
+void check_adjacent_badge_protection(const std::filesystem::path& root) {
+  const auto suite = root / "adj_protect";
+  write_cases(suite, "atom_length_2", 1, 0);
+  const auto pkg_json = root / "pkg.json";
+  mosa_test::check(write_text(pkg_json, "{\"name\":\"my-pkg\"}\n"), "seed unrelated pkg.json");
+  mosa_test::check(mosa::run_iso_suite(suite.string(), (root / "pkg.md").string()) == 1, "unrelated badge refused");
+  mosa_test::check(read_text(pkg_json) == "{\"name\":\"my-pkg\"}\n", "unrelated badge preserved");
+  mosa_test::check(!path_exists(root / "pkg.md") && !path_exists(root / "pkg-library.json"),
+                   "no report or library badge written on corrupt iso badge");
+  const auto valid_target = root / "symbadge_target.json";
+  const std::string valid_text = badge("100.0% (1/1)", "brightgreen");
+  mosa_test::check(write_text(valid_target, valid_text), "seed valid badge target");
+  std::error_code error;
+  std::filesystem::create_symlink(valid_target, root / "symbadge.json", error);
+  if (!error) {
+    mosa_test::check(mosa::run_iso_suite(suite.string(), (root / "symbadge.md").string()) == 1, "symlink badge refused");
+    mosa_test::check(read_text(valid_target) == valid_text, "symlink badge target preserved");
+    mosa_test::check(!path_exists(root / "symbadge.md") && !path_exists(root / "symbadge-library.json"),
+                     "no report or library badge written on symlink badge");
+  }
+  error.clear();
+  std::filesystem::create_directories(root / "dirbadge-library.json", error);
+  mosa_test::check(!error, "seed directory library badge");
+  mosa_test::check(mosa::run_iso_suite(suite.string(), (root / "dirbadge.md").string()) == 1, "directory badge refused");
+  mosa_test::check(!path_exists(root / "dirbadge.md") && !path_exists(root / "dirbadge.json"),
+                   "no report or iso badge written on directory library badge");
+}
+
 int main() {
   const std::filesystem::path root =
       std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "badge-fixture";
@@ -317,6 +346,7 @@ int main() {
   check_unwritable(root);
   check_report_clash(root);
   check_report_protection(root);
+  check_adjacent_badge_protection(root);
   check_corrupt_baseline(root);
   check_strict_baseline(root);
   std::filesystem::remove_all(root, error);

@@ -327,7 +327,8 @@ add_test(NAME diff_tests_pl COMMAND ${CMAKE_COMMAND}
   "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
   "-DREQUIRE=japanese.pl;native.pl;dcg.pl;lib_dcg.pl;modules.pl;${diff_bench_files}" "-DATTACHED=native.pl;${diff_bench_files}" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
-set_tests_properties(diff_tests_pl PROPERTIES ENVIRONMENT "${mosatest_bench_env}" LABELS diff RESOURCE_LOCK "agreement;pl_tmp"
+set_tests_properties(diff_tests_pl PROPERTIES ENVIRONMENT "${mosatest_bench_env}"
+  ENVIRONMENT_MODIFICATION "MOSA_LIB=unset:" LABELS diff RESOURCE_LOCK "agreement;pl_tmp"
   TIMEOUT 3000)
 # 同梱スイート（tests/conformance）の tests.lgt も同じ形で比べる。1 ファイル 1 単位なので翻訳側のビルドが長く、
 # ラベル diff で外せる（ctest -LE diff）。
@@ -336,7 +337,8 @@ add_test(NAME diff_conformance COMMAND ${CMAKE_COMMAND}
   "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
   "-DREQUIRE=" "-DATTACHED=" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
-set_tests_properties(diff_conformance PROPERTIES ENVIRONMENT "${mosatest_bench_env}" LABELS diff RESOURCE_LOCK "agreement;suite_scratch"
+set_tests_properties(diff_conformance PROPERTIES ENVIRONMENT "${mosatest_bench_env}"
+  ENVIRONMENT_MODIFICATION "MOSA_LIB=unset:" LABELS diff RESOURCE_LOCK "agreement;suite_scratch"
   TIMEOUT 3000)
 # AB5-I03。CI の linux-asan（Debug + ASan/UBSan）と ctest -LE diff でも生成コードの翻訳単位を本体と同一構成（Debug では NDEBUG 無し）で
 # ビルド・実行し、runtime.hpp のインライン assert（set_reg_cont 等）と libmosa の非インライン assert を生成コード経路で評価する。
@@ -347,7 +349,8 @@ add_test(NAME diff_codegen_smoke COMMAND ${CMAKE_COMMAND}
   "-DCMAKE_PATH=${CMAKE_COMMAND}" "-DCONFIG=$<CONFIG>"
   "-DREQUIRE=smoke.pl;cond_unit.pl" "-DATTACHED=smoke.pl;cond_unit.pl" -DROOT=${CMAKE_SOURCE_DIR}
   -P ${CMAKE_SOURCE_DIR}/tests/mosac/diff_test.cmake)
-set_tests_properties(diff_codegen_smoke PROPERTIES ENVIRONMENT "${mosatest_bench_env}" TIMEOUT 600)
+set_tests_properties(diff_codegen_smoke PROPERTIES ENVIRONMENT "${mosatest_bench_env}"
+  ENVIRONMENT_MODIFICATION "MOSA_LIB=unset:" TIMEOUT 600)
 
 # ADR 0009 改訂。2,000 個のキーを持つ静的述語の先頭キーと末尾キーの呼び出し時間が O(1) 比に収まること。
 add_test(NAME mosac_dispatch_scale COMMAND ${CMAKE_COMMAND}

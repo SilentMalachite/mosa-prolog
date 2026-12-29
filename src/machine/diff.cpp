@@ -12,6 +12,7 @@
 #include "std_capture.hpp"
 #include "test_file.hpp"
 
+#include "mosa/char_class.hpp"
 #include "mosa/path_text.hpp"
 #include "mosa/heap_option.hpp"
 #include "mosa/reader.hpp"
@@ -67,51 +68,81 @@ std::optional<char> preimage_of(const CharConv& conv, char target) {
   return std::nullopt;
 }
 
-// 変換後の区切り 6 文字がすべて表せる場合だけ char_conversion 解除指令を組み立てる。
-std::optional<std::string> off_directive_for(const CharConv& conv) {
-  if (!conv.enabled) return std::string{"':-'('set_prolog_flag'('char_conversion','off')).\n"};
+struct OffDirective {
+  std::string lead;
+  std::string directive;
+  char after_dot = '\n';
+};
+
+// char_conversion == on の間に skip_ignorable() で安全に消える原像の配置文字を探す。
+std::optional<char> layout_preimage(const CharConv& conv) {
+  for (const char candidate : {'\n', ' ', '\t', '\r'}) {
+    const auto code = static_cast<char32_t>(static_cast<unsigned char>(candidate));
+    if (classify(conv.apply(code)) == CharClass::Layout) return candidate;
+  }
+  for (int code = 0x20; code <= 0x7E; ++code) {
+    if (classify(conv.apply(static_cast<char32_t>(code))) == CharClass::Layout) return static_cast<char>(code);
+  }
+  return std::nullopt;
+}
+
+// off 実行前の end_follows と実行直後の無変換 skip_ignorable() の両方で合法になる終端直後文字を選ぶ。
+std::optional<char> dual_after_dot(const CharConv& conv) {
+  for (const char candidate : {'\n', ' ', '\t', '\r', '%'}) {
+    const char32_t mapped = conv.apply(static_cast<char32_t>(static_cast<unsigned char>(candidate)));
+    if (classify(mapped) == CharClass::Layout || mapped == U'%') return candidate;
+  }
+  return std::nullopt;
+}
+
+// 変換後の区切りと終端直後文字がすべて表せる場合だけ char_conversion 解除指令を組み立てる。
+std::optional<OffDirective> off_directive_for(const CharConv& conv) {
+  if (!conv.enabled) return OffDirective{"\n", "':-'('set_prolog_flag'('char_conversion','off')).\n"};
+  const auto lead_ch = layout_preimage(conv);
   const auto quote = preimage_of(conv, '\'');
   const auto lp = preimage_of(conv, '(');
   const auto rp = preimage_of(conv, ')');
   const auto comma = preimage_of(conv, ',');
   const auto dot = preimage_of(conv, '.');
-  const auto nl = preimage_of(conv, '\n');
-  if (!quote || !lp || !rp || !comma || !dot || !nl) return std::nullopt;
+  const auto after_dot = dual_after_dot(conv);
+  if (!lead_ch || !quote || !lp || !rp || !comma || !dot || !after_dot) return std::nullopt;
+  // quoted_body は raw_ = true で生の '\'' を閉じ引用符として探すため、開き引用符のみ *quote にする。
   std::string out;
   out.push_back(*quote);
-  out += ":-";
-  out.push_back(*quote);
+  out += ":-'";
   out.push_back(*lp);
   out.push_back(*quote);
-  out += "set_prolog_flag";
-  out.push_back(*quote);
+  out += "set_prolog_flag'";
   out.push_back(*lp);
   out.push_back(*quote);
-  out += "char_conversion";
-  out.push_back(*quote);
+  out += "char_conversion'";
   out.push_back(*comma);
   out.push_back(*quote);
-  out += "off";
-  out.push_back(*quote);
+  out += "off'";
   out.push_back(*rp);
   out.push_back(*rp);
   out.push_back(*dot);
-  out.push_back(*nl);
-  return out;
+  out.push_back(*after_dot);
+  if (*after_dot != '\n') out.push_back('\n');
+  return OffDirective{std::string(1, *lead_ch), std::move(out), *after_dot};
 }
 
 // 同じ述語の節は続けて置く。アリティごとの '$mosa_diff_goal' が交ざると、読み込み器が節の離れを誤りにする。
-std::string clause_text(std::vector<Clause> clauses, std::string_view off_directive, bool conversion) {
+std::string clause_text(std::vector<Clause> clauses, const OffDirective& off, bool conversion) {
   std::stable_sort(clauses.begin(), clauses.end(),
                    [](const Clause& left, const Clause& right) { return left.arity < right.arity; });
-  std::string text = "\n";
+  std::string text = off.lead;
   if (!conversion) text += "% mosatest --diff が足した節（計画 Task 11）。手で直さない。\n";
   // 追記した節はすでに文字変換済み。指令名と :- 演算子にも依存しない正規形で書く。
-  text += off_directive;
+  text += off.directive;
   text += "':-'('set_prolog_flag'('japanese_punctuation','false')).\n";
   for (const Clause& clause : clauses) text += clause.text;
   // char_conversion はファイルを越えて残るので、ゴールが見る値は元に戻す。
-  if (conversion) text += "':-'('set_prolog_flag'('char_conversion','on')).\n";
+  // 復帰指令の終止符直後も変換前・変換後の両方で合法な文字を使い、末尾に生の '\n' を残さない。
+  if (conversion) {
+    text += "':-'('set_prolog_flag'('char_conversion','on')).";
+    text.push_back(off.after_dot);
+  }
   return text;
 }
 
@@ -175,7 +206,7 @@ DiffSource pl_source(const std::filesystem::path& file, const std::string& bytes
                              "':-'(" + goal.query + ", " + exam.canonical + ").\n"});
     out.goals.push_back(std::move(goal));
   }
-  out.source = with_newline(bytes) + clause_text(std::move(clauses), *off_directive, conv.enabled);
+  out.source = (conv.enabled ? bytes : with_newline(bytes)) + clause_text(std::move(clauses), *off_directive, conv.enabled);
   return out;
 }
 
@@ -251,7 +282,9 @@ DiffSource lgt_source(const std::string& bytes) {
     for (LgtCase& item : out.file.cases) item.diff_goal.clear();
     return out;
   }
-  out.source = with_newline(std::move(out.source)) + clause_text(std::move(clauses), *off_directive, conv.enabled);
+  out.source =
+      (conv.enabled ? std::move(out.source) : with_newline(std::move(out.source))) +
+      clause_text(std::move(clauses), *off_directive, conv.enabled);
   return out;
 }
 

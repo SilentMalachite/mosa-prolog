@@ -275,7 +275,12 @@ bool write_report(const std::filesystem::path& path, const Tally& iso, const Tal
 
 bool write_badge(const std::filesystem::path& path, std::string_view label, int passed, int denominator) {
   std::error_code error;
-  if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, error))) return false;
+  const auto status = std::filesystem::symlink_status(path, error);
+  const bool absent = status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory;
+  if (!absent && (!std::filesystem::status_known(status) || std::filesystem::is_symlink(status) ||
+                  !std::filesystem::is_regular_file(status))) {
+    return false;
+  }
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   if (!output) return false;
   output << badge_line(label, passed, denominator) << '\n';
@@ -305,11 +310,15 @@ BadgeGate open_gate(std::filesystem::path path, std::string_view label, std::str
   // 行き先の無いシンボリックリンクと、状態を調べられないパスも「ある」とみなす。前は exists が偽を返し、物差しなしで
   // 通してリンクの先へ書いた（レビュー R-M14）。
   std::error_code error;
-  const bool absent = std::filesystem::symlink_status(path, error).type() == std::filesystem::file_type::not_found;
-  const BadgeText read = absent ? BadgeText{} : read_badge(path, label);
+  const auto status = std::filesystem::symlink_status(path, error);
+  const bool absent = status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory;
+  const bool regular = std::filesystem::status_known(status) && !std::filesystem::is_symlink(status) &&
+                       std::filesystem::is_regular_file(status);
+  // FIFO やデバイスは開くとブロックするため、通常ファイルのみ中身を読む。
+  const BadgeText read = (!absent && regular) ? read_badge(path, label) : BadgeText{};
   std::optional<Baseline> baseline;
   if (read.kind == BadgeRead::Rate) baseline = read.rate;
-  const bool corrupt = !absent && read.kind == BadgeRead::Unreadable;
+  const bool corrupt = !absent && (!regular || read.kind == BadgeRead::Unreadable);
   return BadgeGate{std::move(path), label, regressed_key, baseline, corrupt};
 }
 
@@ -453,6 +462,24 @@ int run_iso_suite(std::string_view suite_dir, std::string_view report_path) {
   const std::filesystem::path badge = std::filesystem::path{report}.replace_extension(".json");
   const std::filesystem::path lib_badge = library_badge_path(report);
   if (!check_suite_report_paths(report, badge, lib_badge)) return 1;
+  // 実行前に隣接バッジも検査し、壊れた JSON や symlink の際に報告書や片側バッジを残さない。
+  const BadgeGate iso_gate =
+      open_gate(badge, "ISO conformance", "conformance_regressed");
+  const BadgeGate library_gate =
+      open_gate(lib_badge, "library conformance", "library_conformance_regressed");
+  if (iso_gate.corrupt || library_gate.corrupt) {
+    if (iso_gate.corrupt) {
+      std::cerr << render_message_fresh(default_message_language(), "badge_unreadable",
+                                        std::array{utf8_from_path(iso_gate.path)})
+                << '\n';
+    }
+    if (library_gate.corrupt) {
+      std::cerr << render_message_fresh(default_message_language(), "badge_unreadable",
+                                        std::array{utf8_from_path(library_gate.path)})
+                << '\n';
+    }
+    return 1;
+  }
   const std::filesystem::path prolog = path_from_utf8(suite_dir) / "logtalk" / "prolog";
   std::error_code error;
   if (!std::filesystem::is_directory(prolog, error) || error) return 1;
@@ -467,10 +494,6 @@ int run_iso_suite(std::string_view suite_dir, std::string_view report_path) {
     if (left.path != right.path) return left.path < right.path;
     return left.detail < right.detail;
   });
-  const BadgeGate iso_gate =
-      open_gate(badge, "ISO conformance", "conformance_regressed");
-  const BadgeGate library_gate =
-      open_gate(lib_badge, "library conformance", "library_conformance_regressed");
   // 書けなかった報告書は合格率がいくつでも失敗にする。黙って 0 で終えると、古い報告書とバッジが残る（Muse のレビューの中）。
   bool written = true;
   if (!write_report(report, iso, library, notes, bases)) {
