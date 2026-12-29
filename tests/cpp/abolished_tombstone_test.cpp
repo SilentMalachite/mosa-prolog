@@ -269,6 +269,58 @@ void check_tombstone_lgt_libs_and_export_warnings() {
                    "export_warnings reports tombstoned export em:ep/1");
 }
 
+// 入れ子 consult における mark_seen/restore_seen が abolished 墓標を未存在扱いすることを検証する。
+void check_tombstone_nested_consult_marks() {
+  const auto child_meta = tmp_file("tombstone_nest_child_meta.pl");
+  const auto parent_meta = tmp_file("tombstone_nest_parent_meta.pl");
+  const auto wrap_meta = tmp_file("tombstone_nest_wrap_meta.pl");
+  write_file(child_meta, "pm(user:1).\n");
+  write_file(parent_meta, ":- meta_predicate(pm(0)).\n:- consult(" + prolog_path(child_meta) + ").\npm(user:2).\n");
+  write_file(wrap_meta, ":- consult(" + prolog_path(parent_meta) + "), true.\n");
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(machine->load_program(":- dynamic(pm/1).\npm(user:a).\npm(user:b).\n").ok, "nest meta setup");
+    mosa_test::check(
+        holds(*machine,
+              "findall(X, (pm(X), (X == user:a -> (abolish(pm/1), consult(" + prolog_path(wrap_meta) + ")) ; true)),"
+              " L), L == [user:a, b]."),
+        "nest meta consult over tombstone");
+    const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("pm"), 1});
+    mosa_test::check(pred != nullptr && !pred->abolished && pred->meta.size() == 1 &&
+                         holds(*machine, "once(predicate_property(pm(_), meta_predicate(pm(0)))).") &&
+                         holds(*machine, "findall(X, pm(X), L), L == [2]."),
+                     "parent meta_predicate preserved when child consult revives tombstone");
+  }
+  const auto child_ab = tmp_file("tombstone_nest_child_ab.pl");
+  const auto parent_ab = tmp_file("tombstone_nest_parent_ab.pl");
+  const auto wrap_ab = tmp_file("tombstone_nest_wrap_ab.pl");
+  write_file(child_ab, ":- abolish(dm/1).\n");
+  write_file(parent_ab, ":- dynamic(dm/1).\ndm(1).\n:- consult(" + prolog_path(child_ab) + ").\nother_sep(ok).\ndm(2).\n");
+  write_file(wrap_ab, ":- consult(" + prolog_path(parent_ab) + "), true.\n");
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(machine->load_program(":- dynamic(dm/1).\ndm(a).\ndm(b).\n").ok, "nest abolish setup");
+    mosa_test::check(
+        holds(*machine,
+              "findall(X, (dm(X), (X == a -> consult(" + prolog_path(wrap_ab) + ") ; true)), L), L == [a, b]."),
+        "nest abolish consult under open scan");
+    const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("dm"), 1});
+    mosa_test::check(pred != nullptr && !pred->abolished && !pred->dynamic &&
+                         holds(*machine, "once(predicate_property(dm(_), static)).") &&
+                         holds(*machine, "findall(X, dm(X), L), L == [2]."),
+                     "redefinition after child consult tombstone abolish becomes static");
+  }
+  std::error_code ec;
+  std::filesystem::remove(child_meta, ec);
+  std::filesystem::remove(parent_meta, ec);
+  std::filesystem::remove(wrap_meta, ec);
+  std::filesystem::remove(child_ab, ec);
+  std::filesystem::remove(parent_ab, ec);
+  std::filesystem::remove(wrap_ab, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -279,5 +331,6 @@ int main() {
   check_tombstone_pending_meta_and_rollback();
   check_tombstone_conflicts_and_redefine_gap();
   check_tombstone_lgt_libs_and_export_warnings();
+  check_tombstone_nested_consult_marks();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

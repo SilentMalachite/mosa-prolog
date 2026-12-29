@@ -308,6 +308,7 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
     raise_permission(machine, goal, existing->module, source_name, head.arity);
     return;
   }
+  const bool created_or_revived = existing == nullptr || existing->abolished;
   if (existing != nullptr) revive(machine, *existing);
   if (existing == nullptr) {
     Predicate created;
@@ -319,6 +320,7 @@ void run_assert(Impl& machine, const Goal& goal, bool at_front) {
     existing = &add_predicate(machine, std::move(created));
     adopt_meta(machine, *existing);
   }
+  if (created_or_revived && !machine.debug.spies.empty()) respell_spies(machine);
   // 番号で持つ開いた走査は、先頭に足しても付け直さない。新しい番号はどの候補にも無く、カーソルより後ろに
   // 足した節も世代が走査より新しいので、走査は見ない。
   if (at_front) prepend_clause(*existing, std::move(clause), ++machine.db_generation);
@@ -446,7 +448,11 @@ void run_abolish(Impl& machine, const Goal& goal) {
     raise_permission(machine, goal, predicate->module, indicator.name, indicator.arity);
     return;
   }
-  if (predicate != nullptr) abolish_open(machine, *predicate);
+  if (predicate != nullptr) {
+    abolish_open(machine, *predicate);
+    // 局所述語の廃止で default_import の別名取り込みが露出した場合、spy の via 解決を更新する（M-8）。
+    if (!machine.debug.spies.empty()) respell_spies(machine);
+  }
   succeed(machine, goal);
 }
 

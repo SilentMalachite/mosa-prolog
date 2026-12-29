@@ -4,10 +4,10 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%); diff 7495/7495 (100.0%).
 - **In progress:** none.
-- **Last done:** Review 0.5.9 Wave 4 (H-5, M-7, M-8, M-10, L-1).
+- **Last done:** Review 0.5.9 Wave 4 review fixes (HaltSetAside/consult marks/spy resolve/redo_native).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
-- **Verified:** Release 62/62 (dbg/tombstone/native/prolog_tests/diff 7495/7495); conformance unchanged.
-- **Sanitizers:** Debug ASan/UBSan 15/15 pass (tombstone/dbg/reconsult/module/native/choice_slim).
+- **Verified:** Release 63/63 (dbg/tombstone/native/prolog_tests/diff 7495/7495); conformance unchanged.
+- **Sanitizers:** Debug ASan/UBSan 17/17 pass (tombstone/dbg/reconsult/module/native/choice_slim).
 - **GC stress:** 9/9 pass (tombstone/dbg/wave4/reconsult/native/tail/reattach).
 - **Benchmarks:** Same-env `0.5.6` → ADR 0032: `zebra` 744→678, `tak` 105→78, `deriv` 116→84 ms.
 - **Unsure:** none (all 7 benchmarks emit identical code paths before and after `ADR32-08`/`11`).

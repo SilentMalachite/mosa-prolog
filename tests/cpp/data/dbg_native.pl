@@ -1,5 +1,5 @@
 % Review 0.5.9 M-10: インライン対象全述語と lists:append/3 を含むモジュールを mosac emit --library で変換する。
-:- module(dbg_native, [calc/2, cmp_all/2, types_all/1, lib_call/2]).
+:- module(dbg_native, [calc/2, cmp_all/2, types_all/1, lib_call/2, two_step/2]).
 :- use_module(library(lists)).
 
 calc(X, R) :-
@@ -27,3 +27,8 @@ types_all(X) :-
 
 lib_call(A, R) :-
     lists:append(A, [z], R).
+
+two_step(1, first).
+two_step(2, R) :-
+    Y is 1 + 2,
+    lists:append([Y], [z], R).

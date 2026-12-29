@@ -88,7 +88,9 @@ All items below currently run on **default A**.
 - **Multiple streams on one file**: At `halt`, the later-opened stream wins (`close/1` and
   `flush_output/1` let the latest write win).
 - **Debugger**: Library internals, `system:` goals, and compound `Lib:G` calls are not boxed;
-  paused ports read leftover characters from `get_char/1` on the same line.
+  enabling the debugger mid-clause in compiled code leaves the remainder of that clause unboxed
+  for inlined built-ins and flattened `Lib:G` (subsequent clauses fall back to IR); paused ports
+  read leftover characters from `get_char/1` on the same line.
 
 ### `mosac` and `mosatest`
 

@@ -100,6 +100,8 @@ SavedMarks mark_seen(const Impl& machine) {
   SavedMarks saved;
   saved.marks.reserve(machine.predicates.size());
   for (const Predicate& predicate : machine.predicates) {
+    // abolished 墓標は表に存在しない述語と同じに扱う（H-5）。
+    if (predicate.abolished) continue;
     const PredKey key{predicate.module, predicate.name, predicate.arity};
     saved.marks.push_back(
         SeenMark{key, predicate.serial, predicate.seen, predicate.dynamic_declared, predicate.meta_declared});
@@ -128,6 +130,8 @@ void restore_seen(Impl& machine, const SavedMarks& saved) {
   std::vector<Predicate*> created;
   auto mark = saved.marks.begin();
   for (Predicate& predicate : machine.predicates) {
+    // abolished 墓標へ親の宣言印を戻すと、後続の再定義が誤って動的述語になる（H-5）。
+    if (predicate.abolished) continue;
     for (; mark != saved.marks.end() && mark->serial < predicate.serial; ++mark) gone.push_back(&*mark);
     if (mark != saved.marks.end() && mark->serial == predicate.serial) {
       put_mark(predicate, &*mark);

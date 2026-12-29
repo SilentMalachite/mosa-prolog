@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -116,6 +117,37 @@ void check_m7_after_abort() {
                    "m7 abort query sees new definition");
   std::error_code ec;
   std::filesystem::remove(file, ec);
+}
+
+// M-7: 小ヒープ上限下で大量ヒープ・束縛・portray 内 halt を残した後の consult/load_program が
+// drop_run でヒープと実行状態を解放して成功することを検証する。
+void check_m7_heap_limit_and_portray_halt() {
+  auto machine = mosa::Machine::create(512U * 1024U);
+  auto& impl = mosa::engine_impl(*machine);
+  const std::string builder =
+      "build(0, []) :- !.\nbuild(N, [N|T]) :- N > 0, N1 is N - 1, build(N1, T).\n"
+      "p(1).\np(2).\n";
+  mosa_test::check(machine->load_program(builder).ok, "m7 heap setup");
+  const auto stopped = machine->query("p(X), build(18000, L), halt(3).");
+  mosa_test::check(stopped.kind == mosa::StopKind::Halt && stopped.halt_code == 3, "m7 heap halt");
+  mosa_test::check(impl.heap.size() > 35000U && !impl.bindings.empty(), "m7 heap used before load");
+  // drop_run でヒープを解放していなければ 512 KiB 上限で再度 build(18000, _) を実行すると heap_limit に達する。
+  mosa_test::check(machine->load_program("q(after_heap).\n:- build(18000, _).\n").ok,
+                   "m7 load_program frees halted heap before directive");
+  mosa_test::check(impl.heap.size() == 0 && impl.bindings.empty() && impl.ip == mosa::kNoFrame &&
+                       impl.pending_cleanups.empty(),
+                   "m7 runtime state cleared after load_program");
+  const auto next = machine->next();
+  mosa_test::check(next.kind == mosa::StopKind::Halt && next.halt_code == 3, "m7 heap next keeps halt(3)");
+  // portray/1 内からの halt(9) で継続枠 ip が残る経路も後続 load_program で安全に片付くことを確認する。
+  mosa_test::check(machine->load_program("portray(boom) :- halt(9).\n").ok, "m7 portray setup");
+  const auto p_halt = machine->query("print(boom).");
+  mosa_test::check(p_halt.kind == mosa::StopKind::Halt && p_halt.halt_code == 9, "m7 portray halted");
+  mosa_test::check(machine->load_program("portray_ok(yes).\n").ok && impl.ip == mosa::kNoFrame,
+                   "m7 load after portray halt");
+  const auto p_next = machine->next();
+  mosa_test::check(p_next.kind == mosa::StopKind::Halt && p_next.halt_code == 9, "m7 portray next keeps halt(9)");
+  mosa_test::check(machine->query("portray_ok(yes).").kind == mosa::StopKind::Success, "m7 query after portray halt");
 }
 
 // M-8: 未定義の別名取り込み述語への spy が取り込み元へ解決され leap で止まり、両名で nospy できる。
@@ -230,21 +262,134 @@ void check_m8_alias_spy_no_user_collision() {
   std::filesystem::remove(cli_file, ec);
 }
 
-// M-10: mosac 生成単位で全 4 述語が native 接続された状態でも、trace/leap で IR 実行へ切り替わり全 4 ポートが出る。
-void check_m10_inline_and_lib_ports() {
-  const std::string src = read_file_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "dbg_native.pl");
-  auto native = mosa::Machine::create();
-  auto interp = mosa::Machine::create();
+// M-8: default_import 先（user）の未定義・abolished 別名取り込みに別モジュールの spy(m2:p/1) が誤吸着しない。
+void check_m8_default_import_undef() {
+  const auto m1_file = tmp_file("w4_m8_di_m1.pl");
+  const auto m2_file = tmp_file("w4_m8_di_m2.pl");
+  write_file(m1_file, ":- module(m8_di1, [other/1]).\n");
+  write_file(m2_file, ":- module(m8_di2, []).\n");
+  for (const bool via_tombstone : {false, true}) {
+    auto machine = make_machine();
+    auto& impl = mosa::engine_impl(*machine);
+    std::string ports;
+    attach_creep(*machine, ports);
+    mosa_test::check(machine->load_program(":- use_module(" + prolog_path(m1_file) + ", [other/1 as p]).\n").ok &&
+                         machine->load_program(":- use_module(" + prolog_path(m2_file) + ", []).\n").ok,
+                     "m8 di undef setup");
+    if (via_tombstone) {
+      mosa_test::check(machine->query("m8_di1:assertz(other(a)), m8_di1:assertz(other(b)).").kind ==
+                           mosa::StopKind::Success,
+                       "m8 di tombstone setup");
+      const auto open = machine->query("m8_di1:other(X).");
+      mosa_test::check(open.kind == mosa::StopKind::Success && open.more, "m8 di tombstone open");
+      mosa_test::check(machine->load_program(":- abolish(m8_di1:other/1).\n").ok, "m8 di tombstone abolish");
+    }
+    std::ostringstream err;
+    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+    const bool spy_ok = machine->query("spy(m8_di2:p/1).").kind == mosa::StopKind::Success;
+    std::cerr.rdbuf(saved);
+    const auto m2_atom = impl.atoms.intern("m8_di2");
+    const auto p_atom = impl.atoms.intern("p");
+    mosa_test::check(spy_ok && impl.debug.spies.size() == 1 && impl.debug.spies[0].module == m2_atom &&
+                         impl.debug.spies[0].name == p_atom,
+                     "m8 di undef spy stays on m8_di2:p/1");
+    mosa_test::check(machine->query("m8_di2:assertz(p(ok)), debug, m8_di2:p(ok).").kind == mosa::StopKind::Success &&
+                         ports.find(" Call: (1) p(ok) ? ") != std::string::npos,
+                     "m8 di undef leap stops on m8_di2:p(ok), ports=[" + ports + "]");
+  }
+  std::error_code ec;
+  std::filesystem::remove(m1_file, ec);
+  std::filesystem::remove(m2_file, ec);
+}
+
+// M-8: 公開未定義述語が default_import の定義を実行するとき、spied_call が実呼び出し先（user:p/1）と一致する。
+void check_m8_export_undef_call() {
+  const auto exp_file = tmp_file("w4_m8_exp_m.pl");
+  const auto exp_cli = tmp_file("w4_m8_exp_c.pl");
+  write_file(exp_file, ":- module(m8_expm, [p/1, run/1]).\nrun(X) :- p(X).\n");
+  write_file(exp_cli, ":- module(m8_expc, []).\n:- use_module(" + prolog_path(exp_file) + ", [p/1 as q]).\n");
+  auto machine = make_machine();
+  std::string ports;
+  attach_creep(*machine, ports);
+  mosa_test::check(machine->load_program("p(from_user).\n").ok &&
+                       machine->load_program(":- use_module(" + prolog_path(exp_cli) + ", []).\n").ok,
+                   "m8 exp call setup");
+  std::ostringstream err;
+  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+  const bool hit = machine->query("spy(user:p/1), debug, m8_expm:run(X), X == from_user.").kind ==
+                   mosa::StopKind::Success;
+  mosa_test::check(hit && ports.find(" Call: (1) p(") != std::string::npos &&
+                       ports.find(" Exit: (1) p(from_user) ? ") != std::string::npos,
+                   "m8 exp call hits spy(user:p/1), ports=[" + ports + "]");
+  ports.clear();
+  const bool miss = machine->query("nospyall, spy(m8_expc:q/1), debug, m8_expm:run(X), X == from_user.").kind ==
+                    mosa::StopKind::Success;
+  std::cerr.rdbuf(saved);
+  mosa_test::check(miss && ports.empty(), "m8 exp call does not misfire spy(m8_expc:q/1), ports=[" + ports + "]");
+  std::error_code ec;
+  std::filesystem::remove(exp_file, ec);
+  std::filesystem::remove(exp_cli, ec);
+}
+
+// M-8: abolish/1 と再ロード（abolish_stale）で局所述語が消え default_import の別名が露出した際、
+// respell_spies が via を更新して別名先呼び出しでも leap が止まることを検証する。
+void check_m8_abolish_updates_spy_via() {
+  const auto m1_file = tmp_file("w4_m8_ab_m1.pl");
+  const auto m2_file = tmp_file("w4_m8_ab_m2.pl");
+  write_file(m1_file, ":- module(m8_ab1, [other/1]).\nother(ok).\n");
+  write_file(m2_file, ":- module(m8_ab2, []).\n:- dynamic(p/1).\np(local).\n");
+  auto machine = make_machine();
+  std::string ports;
+  attach_creep(*machine, ports);
+  mosa_test::check(machine->load_program(":- use_module(" + prolog_path(m1_file) + ", [other/1 as p]).\n").ok &&
+                       machine->consult(mosa::utf8_from_path(m2_file)),
+                   "m8 ab setup");
+  std::ostringstream err;
+  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+  const bool ab_ok = machine->query("spy(m8_ab2:p/1), abolish(m8_ab2:p/1), debug, m8_ab1:other(ok).").kind ==
+                     mosa::StopKind::Success;
+  std::cerr.rdbuf(saved);
+  mosa_test::check(ab_ok && ports.find(" Call: (1) other(ok) ? ") != std::string::npos,
+                   "m8 abolish updates spy via for default_import alias, ports=[" + ports + "]");
+  // 再ロードによる abolish_stale でも via が更新されることを確認する。
+  write_file(m2_file, ":- module(m8_ab2, []).\np(local).\n");
+  mosa_test::check(machine->consult(mosa::utf8_from_path(m2_file)), "m8 stale reload with p/1");
+  ports.clear();
+  saved = std::cerr.rdbuf(err.rdbuf());
+  const bool re_spy = machine->query("nospyall, spy(m8_ab2:p/1).").kind == mosa::StopKind::Success;
+  std::cerr.rdbuf(saved);
+  write_file(m2_file, ":- module(m8_ab2, []).\nkeep(1).\n");
+  mosa_test::check(re_spy && machine->consult(mosa::utf8_from_path(m2_file)), "m8 stale reload drops p/1");
+  mosa_test::check(machine->query("debug, m8_ab1:other(ok).").kind == mosa::StopKind::Success &&
+                       ports.find(" Call: (1) other(ok) ? ") != std::string::npos,
+                   "m8 abolish_stale updates spy via for default_import alias, ports=[" + ports + "]");
+  std::error_code ec;
+  std::filesystem::remove(m1_file, ec);
+  std::filesystem::remove(m2_file, ec);
+}
+
+// M-10: dbg_native を native 接続とインタプリタの 2 系統で構築し、5 述語すべての接続を確認する。
+void make_dbg_native_pair(std::unique_ptr<mosa::Machine>& native, std::unique_ptr<mosa::Machine>& interp) {
+  const std::string src =
+      read_file_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "dbg_native.pl");
+  native = mosa::Machine::create();
+  interp = mosa::Machine::create();
   mosa_test::check(native->load_program(":- use_module(library(lists)).\n").ok, "m10 native load lists");
   mosa_test::check(mosa::rt::install_unit(*native, mosa_gen::mdbg_5fnative::unit(src)), "m10 install dbg_native");
   mosa_test::check(interp->load_program(src).ok, "m10 interp load dbg_native");
   auto& n_impl = mosa::engine_impl(*native);
   const auto mod = n_impl.atoms.intern("dbg_native");
-  for (const auto& [name, arity] : std::array<std::pair<std::string_view, std::uint16_t>, 4>{
-           {{"calc", 2}, {"cmp_all", 2}, {"types_all", 1}, {"lib_call", 2}}}) {
+  for (const auto& [name, arity] : std::array<std::pair<std::string_view, std::uint16_t>, 5>{
+           {{"calc", 2}, {"cmp_all", 2}, {"types_all", 1}, {"lib_call", 2}, {"two_step", 2}}}) {
     const auto* pred = mosa::find_pred(n_impl, mosa::PredKey{mod, n_impl.atoms.intern(name), arity});
     mosa_test::check(pred != nullptr && pred->native != nullptr, "m10 attached " + std::string{name});
   }
+}
+
+// M-10: mosac 生成単位で全 5 述語が native 接続された状態でも、trace/leap で IR 実行へ切り替わり全 4 ポートが出る。
+void check_m10_inline_and_lib_ports() {
+  std::unique_ptr<mosa::Machine> native, interp;
+  make_dbg_native_pair(native, interp);
   std::string n_out, i_out;
   attach_creep(*native, n_out);
   attach_creep(*interp, i_out);
@@ -280,14 +425,50 @@ void check_m10_inline_and_lib_ports() {
                    "m10 succeeds after nodebug");
 }
 
+// M-10: debug_on == false で第 1 節がネイティブ選択点を積んだ後に trace/debug を有効化してバックトラックしても、
+// redo_native が第 2 節を IR 実行へ切り替えてインライン組込と Lib:G の 4 ポートを出す。
+void check_m10_mid_query_redo_native() {
+  std::unique_ptr<mosa::Machine> native, interp;
+  make_dbg_native_pair(native, interp);
+  std::string n_out, i_out;
+  attach_creep(*native, n_out);
+  attach_creep(*interp, i_out);
+  const std::string mid_trace =
+      "(nodebug, dbg_native:two_step(X, R), (X == 1 -> (trace, fail) ; R == [3, z])).";
+  mosa_test::check(native->query(mid_trace).kind == mosa::StopKind::Success &&
+                       interp->query(mid_trace).kind == mosa::StopKind::Success,
+                   "m10 mid-query trace succeeds on both");
+  mosa_test::check(n_out == i_out && n_out.find(" is ") != std::string::npos &&
+                       n_out.find("append([3],[z],") != std::string::npos,
+                   "m10 mid-query trace falls back to IR on redo_native, got [" + n_out + "]");
+  n_out.clear();
+  i_out.clear();
+  std::ostringstream err;
+  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+  const std::string mid_leap =
+      "(nodebug, nospyall, spy((is)/2), spy(lists:append/3), nodebug,"
+      " dbg_native:two_step(X, R), (X == 1 -> (debug, fail) ; R == [3, z])).";
+  const bool mid_leap_ok = native->query(mid_leap).kind == mosa::StopKind::Success &&
+                           interp->query(mid_leap).kind == mosa::StopKind::Success;
+  std::cerr.rdbuf(saved);
+  mosa_test::check(mid_leap_ok && n_out == i_out && n_out.find(" is ") != std::string::npos &&
+                       n_out.find("append([3],[z],") != std::string::npos,
+                   "m10 mid-query leap falls back to IR on redo_native, got [" + n_out + "]");
+}
+
 }  // namespace
 
 int main() {
   check_m7_after_halt();
   check_m7_after_abort();
+  check_m7_heap_limit_and_portray_halt();
   check_m8_alias_spy_undefined();
   check_m8_alias_spy_early_and_tombstone();
   check_m8_alias_spy_no_user_collision();
+  check_m8_default_import_undef();
+  check_m8_export_undef_call();
+  check_m8_abolish_updates_spy_via();
   check_m10_inline_and_lib_ports();
+  check_m10_mid_query_redo_native();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

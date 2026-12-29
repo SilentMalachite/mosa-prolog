@@ -64,6 +64,8 @@ LoadStatus reject_load(Impl& machine, const SavedLoad& saved, const LoadSnapshot
 
 // heap_base は load_source が RootScope に登録した変数を参照で受ける。初期化のゴールの GC が値を書き換える。
 LoadStatus finish_load(Impl& machine, const std::size_t& heap_base, const std::vector<Cell>& inits) {
+  // 新規述語定義や再定義で既設 spy の解決先が変わった場合、initialization/1 の前に via を同期する（M-8）。
+  if (!machine.debug.spies.empty()) respell_spies(machine);
   // 翻訳のときは initialization/1 のゴールを書き留めるだけで呼ばない。起動時の読み込みが呼ぶ。
   if (machine.translation == nullptr && !run_inits(machine, inits)) {
     machine.heap.truncate(heap_base);

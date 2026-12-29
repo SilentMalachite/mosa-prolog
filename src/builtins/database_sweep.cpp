@@ -194,10 +194,12 @@ void abolish_stale(Impl& machine, const std::vector<PredKey>& keys, const std::v
   const auto less = [](const PredKey& a, const PredKey& b) {
     return std::tie(a.module, a.name, a.arity) < std::tie(b.module, b.name, b.arity);
   };
+  bool changed = false;
   std::vector<PredKey> erased;
   for (const PredKey key : keys) {
     Predicate* predicate = find_pred(machine, key);
     if (predicate == nullptr) continue;
+    changed = true;
     detach_native(machine, *predicate);
     if (std::binary_search(metas.begin(), metas.end(), key, less)) pend_meta(machine, *predicate);
     retire_clauses(machine, *predicate);
@@ -216,22 +218,25 @@ void abolish_stale(Impl& machine, const std::vector<PredKey>& keys, const std::v
     predicate->meta.clear();
     predicate->meta_declared = false;
   }
-  if (erased.empty()) return;
-  std::sort(erased.begin(), erased.end(), less);
-  const auto gone = [&erased, &less](PredKey key) {
-    return std::binary_search(erased.begin(), erased.end(), key, less);
-  };
-  // erase_predicate と同じく、開いた走査を尽きた印にする。作り直した述語の節を指さない。
-  const auto exhaust = [&gone](std::vector<Entry>& stack) {
-    for (Entry& entry : stack) {
-      if (scans_clauses(entry.pick) && gone(PredKey{entry.pred_module, entry.pred_name, entry.pred_arity})) {
-        entry.cursor = kNoClause;
+  if (!erased.empty()) {
+    std::sort(erased.begin(), erased.end(), less);
+    const auto gone = [&erased, &less](PredKey key) {
+      return std::binary_search(erased.begin(), erased.end(), key, less);
+    };
+    // erase_predicate と同じく、開いた走査を尽きた印にする。作り直した述語の節を指さない。
+    const auto exhaust = [&gone](std::vector<Entry>& stack) {
+      for (Entry& entry : stack) {
+        if (scans_clauses(entry.pick) && gone(PredKey{entry.pred_module, entry.pred_name, entry.pred_arity})) {
+          entry.cursor = kNoClause;
+        }
       }
-    }
-  };
-  for (const ParkedScans& parked : machine.parked) exhaust(*parked.stack);
-  exhaust(machine.stack);
-  machine.predicates.erase_if([&gone](const Predicate& predicate) { return gone(key_of(predicate)); });
+    };
+    for (const ParkedScans& parked : machine.parked) exhaust(*parked.stack);
+    exhaust(machine.stack);
+    machine.predicates.erase_if([&gone](const Predicate& predicate) { return gone(key_of(predicate)); });
+  }
+  // 局所述語の廃止で default_import の別名取り込みが露出した場合、spy の via 解決を更新する（M-8）。
+  if (changed && !machine.debug.spies.empty()) respell_spies(machine);
 }
 
 // retire_clauses と同じく、全部に消した世代を付けてから一度に掃除する。開いた走査がまだ試す節は死んだ節で残る。

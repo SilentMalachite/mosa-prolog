@@ -300,6 +300,8 @@ void hold_native_scans(Impl& machine, Predicate& predicate) {
   count_vectors(machine);
 }
 
+}  // namespace
+
 // 生成コードの節の番号 clause（1 から）の節の位置。付けている間は節が付けたときの並びのままなので、番号がそのまま
 // 位置になる。外した後は外したときの番号で引く。その節が掃除で消えていれば、作り直した述語（番号を覚えていない）と
 // 同じく無い。
@@ -312,8 +314,6 @@ std::optional<std::size_t> native_position(const Predicate& predicate, std::uint
   if (clause > predicate.native_ids.size()) return std::nullopt;
   return clause_position(predicate, predicate.native_ids[clause - 1]);
 }
-
-}  // namespace
 
 std::uint64_t clause_fingerprint(const AtomTable& atoms, const Predicate& predicate) {
   Fnv hash;

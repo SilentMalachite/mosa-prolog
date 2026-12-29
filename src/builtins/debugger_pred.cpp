@@ -57,8 +57,10 @@ void say(Impl& machine, std::string_view key, std::initializer_list<std::string_
   say_line(machine, message_text(machine, key, args));
 }
 
-// 組込は system、定義がある述語は定義したモジュールとそこでの名前、未定義・abolished でも明示 import が
-// あれば取り込み元と元の名前で持つ（M-8）。as の別名で取り込んだ述語も定義の名前で持つ（レビュー H-14）。
+// 組込は system、定義がある述語は定義したモジュールとそこでの名前、自モジュール（step == 0）の
+// 未定義・abolished 明示 import は取り込み元と元の名前で持つ（M-8）。default_import 先（step > 0）は
+// resolve_user と同じく実在する非廃止定義・組込だけを辿り、未定義 import や公開枠へ誤吸着させない。
+// as の別名で取り込んだ述語も定義の名前で持つ（レビュー H-14）。
 SpyKey key_for(const Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
   if (is_builtin_procedure(machine, name, arity)) {
     return SpyKey{machine.system_module, name, arity, std::nullopt};
@@ -76,18 +78,32 @@ SpyKey key_for(const Impl& machine, std::uint32_t context, std::uint32_t name, s
       if (is_builtin_procedure(machine, item.name, arity)) {
         return SpyKey{machine.system_module, item.name, arity, std::nullopt};
       }
-      return SpyKey{item.from, item.name, arity, std::nullopt};
+      const Predicate* target = find_pred(machine, PredKey{item.from, item.name, arity});
+      if (step == 0 || (target != nullptr && !target->abolished)) {
+        return SpyKey{item.from, item.name, arity, std::nullopt};
+      }
+      return SpyKey{context, name, arity, std::nullopt};
     }
     // 自モジュール定義として公開している未定義述語は、default_import の同名述語へ落とさない（M-8）。
-    for (const Export& entry : module->exports) {
-      if (entry.from == current && entry.from_name == name && entry.arity == arity) {
-        return SpyKey{current, name, arity, std::nullopt};
+    if (step == 0) {
+      for (const Export& entry : module->exports) {
+        if (entry.from == current && entry.from_name == name && entry.arity == arity) {
+          return SpyKey{current, name, arity, std::nullopt};
+        }
       }
     }
     if (module->default_import == current) break;
     current = module->default_import;
   }
   return SpyKey{context, name, arity, std::nullopt};
+}
+
+// 実行時の呼び出し先と一致する鍵を返す。実在する定義・組込があればそれを優先し、未定義時のみ key_for へ落とす。
+SpyKey call_key(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
+  const auto [predicate, builtin] = resolve_pred(machine, context, name, arity);
+  if (builtin) return SpyKey{machine.system_module, *builtin, arity, std::nullopt};
+  if (predicate != nullptr) return SpyKey{predicate->module, predicate->name, arity, std::nullopt};
+  return key_for(machine, context, name, arity);
 }
 
 std::string name_text(const Impl& machine, std::uint32_t name) {
@@ -195,7 +211,8 @@ std::vector<SpyKey> visible_keys(Impl& machine, const SpyTarget& target) {
   std::vector<SpyKey> keys;
   for (const std::uint16_t arity : arities) {
     const auto [found, builtin] = resolve_pred(machine, target.module, target.name, arity);
-    if (builtin || (found != nullptr && !found->abolished)) keys.push_back(key_for(machine, target.module, target.name, arity));
+    if (builtin) keys.push_back(SpyKey{machine.system_module, *builtin, arity, std::nullopt});
+    else if (found != nullptr && !found->abolished) keys.push_back(SpyKey{found->module, found->name, arity, std::nullopt});
   }
   return keys;
 }
@@ -541,14 +558,14 @@ void restore_retargeted_spies(Impl& machine, std::size_t base) {
 bool spied_call(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity) {
   if (!spied_name(machine, context, name, arity)) return false;
   const auto& spies = machine.debug.spies;
-  const SpyKey key = key_for(machine, context, name, arity);
+  const SpyKey key = call_key(machine, context, name, arity);
   if (spied(machine, key.module, key.name, key.arity)) return true;
   return std::any_of(spies.begin(), spies.end(), [&](const SpyKey& placed) { return same_spy(machine, placed, key); });
 }
 
 std::string spy_command(Impl& machine, std::uint32_t context, std::uint32_t name, std::uint16_t arity, bool on) {
+  const SpyKey key = call_key(machine, context, name, arity);
   if (on) {
-    const SpyKey key = key_for(machine, context, name, arity);
     if (!debug_has_ports(machine.atoms.name(key.name), arity)) {
       return message_text(machine, "debug_spy_no_ports", {indicator_text(machine, key)}) + "\n";
     }
@@ -556,7 +573,7 @@ std::string spy_command(Impl& machine, std::uint32_t context, std::uint32_t name
     return place_key(machine, key) + "\n";
   }
   std::string text;
-  for (const std::string& line : remove_keys(machine, SpyTarget{context, name, arity})) text += line + "\n";
+  for (const std::string& line : remove_keys(machine, SpyTarget{key.module, key.name, key.arity})) text += line + "\n";
   return text;
 }
 

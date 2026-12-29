@@ -15,6 +15,9 @@
 
 namespace mosa {
 
+// 定義は engine.cpp（builtin_api.hpp を internal.hpp より先に読む変換単位からも見えるようここで前方宣言する）。
+void drop_run(Impl& machine);
+
 // 公開の入口（Machine::consult、load_program）の読み込みの間だけ、前の問い合わせが halt か abort で止まった印を脇に
 // 置く。残すと、この読み込みの誤りを halt と取り違えて診断を消し（run_load）、abort の印は指令の run_loop をすぐ
 // 止める。抜けるとき戻すのは、次の問い合わせが止まった問い合わせの後始末を動かさず（ADR 0016、open_query）、
@@ -26,14 +29,11 @@ class HaltSetAside {
     machine.halt_now = false;
     machine.abort_now = false;
     if (saved_ || saved_abort_) {
-      // 終了済み問い合わせの選択点は二度と再開されない。残すと後続の consult/load_program の
-      // 述語置換・削除が predicate_running で誤失敗するため、後始末を動かさずに破棄する（M-7）。
-      machine.stack.clear();
-      machine.catch_log.clear();
-      machine.scan_log.clear();
+      // 終了済み問い合わせの実行状態（選択点・ヒープ・束縛・保留後始末・開いた箱等）は二度と再開されない。
+      // 残すと後続の consult/load_program の述語置換が predicate_running で誤失敗し、ヒープや保留後始末も
+      // 持ち越すため、後始末を動かさずに drop_run でまとめて破棄する（M-7）。
+      drop_run(machine);
       machine.debug.open_boxes.clear();
-      end_skip(machine.debug);
-      count_vectors(machine);
     }
   }
   ~HaltSetAside() {
@@ -106,6 +106,8 @@ void report_goal_load_failure(Impl& machine);
 [[nodiscard]] bool native_eligible(const Impl& machine, const Predicate& predicate);
 // 付けたあとの節か meta への書き込みのたびに呼ぶ。述語と全単位の同じ鍵の calls を一度に空にする。
 void detach_native(Impl& machine, Predicate& predicate);
+// 定義は native.cpp。生成コードの節番号（1 から）を述語の節位置へ引く（detach_native 後は native_ids を辿る）。
+[[nodiscard]] std::optional<std::size_t> native_position(const Predicate& predicate, std::uint32_t clause);
 // 単位の表を作って（番号は単位の中だけ）その slot を返す。付けるのは原文を読み終えた後（ADR 0009）。
 [[nodiscard]] std::size_t prepare_native_unit(Impl& machine, const rt::NativeUnit& unit);
 void attach_native_unit(Impl& machine, std::size_t slot, const rt::NativeUnit& unit);
