@@ -122,6 +122,7 @@ std::string Printer::print(Cell term) {
     work_.pop_back();
     run(item);
   }
+  if (options_.max_bytes) written_before_ += out_.size();
   return std::move(out_);
 }
 
@@ -134,16 +135,16 @@ void Printer::run(Work& item) {
       if (item.then != Space::None) await(item.then, item.id);
       return;
     case Step::Infix:
-      if (left_glue(item.mark, item.text)) out_ += ' ';
+      if (left_glue(item.mark, item.text)) append_out(" ");
       emit(item.text);
       await(Space::Glue, item.id);
       return;
     case Step::Postfix:
-      if (left_glue(item.mark, item.text)) out_ += ' ';
+      if (left_glue(item.mark, item.text)) append_out(" ");
       emit(item.text);
       return;
     case Step::Bar:
-      if (glue(final_cp(out_), U'|')) out_ += ' ';
+      if (glue(final_cp(out_), U'|')) append_out(" ");
       emit("|");
       await(Space::Glue, item.id);
       return;
@@ -155,15 +156,26 @@ void Printer::run(Work& item) {
   }
 }
 
+void Printer::append_out(std::string_view text) {
+  if (text.empty()) return;
+  if (options_.max_bytes) {
+    const std::size_t used = written_before_ + out_.size();
+    if (used > *options_.max_bytes || text.size() > *options_.max_bytes - used) {
+      throw ResourceLimit("heap_limit");
+    }
+  }
+  out_.append(text);
+}
+
 void Printer::emit(std::string_view text) {
   if (text.empty()) return;
   if (pending_.active) {
     pending_.active = false;
     // `\+(` は関数表記になる。空白を置くと '(' は括弧であり、前置の引数のまま読み戻せる。
     const bool call_form = pending_.kind == Space::Prefix && text.front() == '(';
-    if (call_form || glue(pending_.left, first_cp(text)) || zero_quote(text)) out_ += ' ';
+    if (call_form || glue(pending_.left, first_cp(text)) || zero_quote(text)) append_out(" ");
   }
-  out_ += text;
+  append_out(text);
 }
 
 void Printer::await(Space kind, std::size_t id) {
@@ -182,13 +194,14 @@ bool Printer::zero_quote(std::string_view next) const {
 }
 
 // below は今書いている仕事の深さからの差。引数と演算子の被演算子は 1 つ深く、括弧を足し直す再入は同じ深さ。
-void Printer::push_term(Cell term, int parent, bool allow_equal, bool allow_hook, int below) {
+void Printer::push_term(Cell term, int parent, bool allow_equal, bool allow_hook, int below, bool wrap) {
   Work item;
   item.depth = depth_ + below;
   item.term = term;
   item.parent = parent;
   item.allow_equal = allow_equal;
   item.allow_hook = allow_hook;
+  item.wrap = wrap;
   work_.push_back(std::move(item));
 }
 
@@ -396,6 +409,12 @@ void Printer::render(const Work& item) {
     // 成功した portray は、変数名や '$VAR' より先にその字面を使う。
     if (cut == WriteCut::Swap) return emit(swapped);
   }
+  if (item.wrap) {
+    emit("(");
+    push_text(")");
+    push_term(term, 1200, true, false, 0, false);
+    return;
+  }
   if (term.tag() == Tag::Ref && var_name(term) != nullptr) return emit(var_name(term)->name);
   term = heap_.deref(term);
   if (heap_.unbound(term)) return emit(var_text(term));
@@ -467,9 +486,7 @@ void Printer::push_op(const OpDef& op, Cell term) {
 void Printer::push_operand(Cell arg, int priority, bool allow_equal) {
   // 深さで切る被演算子は ... で、演算子の原子ではない。括弧を付けると、隠した中身が演算子の原子だと分かってしまう。
   const bool wrap = !cut_at(depth_ + 1) && operator_atom(arg);
-  if (wrap) push_text(")");
-  push_term(arg, priority, allow_equal);
-  if (wrap) push_text("(");
+  push_term(arg, priority, allow_equal, true, 1, wrap);
 }
 
 void Printer::push_prefix(const OpDef& op, Cell term, std::string name) {
@@ -481,9 +498,7 @@ void Printer::push_prefix(const OpDef& op, Cell term, std::string name) {
                     (op.name == "-" && leftmost_unsigned_number(arg, op.priority, op.specifier == Specifier::Fy));
   const std::size_t id = next_id_++;
   push_clear(id);
-  if (wrap) push_text(")");
-  push_term(arg, op.priority, op.specifier == Specifier::Fy);
-  if (wrap) push_text("(");
+  push_term(arg, op.priority, op.specifier == Specifier::Fy, true, 1, wrap);
   emit(name);
   await(Space::Prefix, id);
 }

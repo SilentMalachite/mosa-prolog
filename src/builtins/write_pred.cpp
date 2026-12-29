@@ -30,6 +30,7 @@
 
 #include <array>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -458,6 +459,48 @@ Cell stream_handle(Impl& machine, std::size_t index) {
                                 std::array<Cell, 1>{machine.heap.integer(static_cast<std::int64_t>(index))});
 }
 
+// 既存領域の上書きで相殺できるバイト数を予算に加え、成長 0 の上書きを誤拒否しない（H-3）。
+std::size_t write_budget_for_stream(const Impl& machine, const Stream& stream) {
+  std::size_t budget = stream_byte_budget(machine);
+  if (keeps_written(stream) && stream.mode != Stream::Mode::Append && stream.cursor < stream.bytes.size()) {
+    const std::size_t overlap = stream.bytes.size() - stream.cursor;
+    const std::size_t room = std::numeric_limits<std::size_t>::max() - budget;
+    budget += overlap > room ? room : overlap;
+  }
+  return budget;
+}
+
+// portray なしの書き出しを予算付きで行い、超過時のみフラッシュ済み回収または追記自己回収見込みで再試行する（H-3）。
+std::string write_term_budgeted(Impl& machine, std::size_t index, OperatorView view, Cell term, WriteOptions options,
+                                const std::vector<VarName>& names) {
+  std::size_t budget = write_budget_for_stream(machine, machine.streams.at(index));
+  options.max_bytes = budget;
+  try {
+    return write_term(machine.heap, view, term, options, names);
+  } catch (const ResourceLimit&) {
+    if (reclaim_flushed_streams(machine) > 0) {
+      const std::size_t next = write_budget_for_stream(machine, machine.streams.at(index));
+      if (next > budget) {
+        budget = next;
+        options.max_bytes = budget;
+        try {
+          return write_term(machine.heap, view, term, options, names);
+        } catch (const ResourceLimit&) {
+        }
+      }
+    }
+    const Stream& stream = machine.streams.at(index);
+    if (stream.mode == Stream::Mode::Append && stream.cursor < stream.on_disk) {
+      const std::size_t next = stream_append_self_budget(machine, stream);
+      if (next > budget) {
+        options.max_bytes = next;
+        return write_term(machine.heap, view, term, options, names);
+      }
+    }
+    throw;
+  }
+}
+
 bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term, const WriteOptions& options,
                   const std::vector<VarName>& names, Kind kind) {
   const std::uint32_t module = goal.module;
@@ -471,8 +514,10 @@ bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term,
     PortrayHook hook;
     hook.machine = &machine;
     hook.name = name;
+    WriteOptions bounded = options;
+    bounded.max_bytes = stream_potential_write_budget(machine, machine.streams.at(index));
     const std::string text =
-        write_term(machine.heap, view, term, options, names, apply_portray, &hook);
+        write_term(machine.heap, view, term, bounded, names, apply_portray, &hook);
     if (hook.scratch_closed) {
       raise_exists(machine, goal, stream_handle(machine, hook.scratch));
       return false;
@@ -489,7 +534,7 @@ bool emit_written(Impl& machine, const Goal& goal, std::size_t index, Cell term,
     emit_text(machine, index, text);
     return !hook.stop;
   }
-  emit_text(machine, index, write_term(machine.heap, view, term, options, names));
+  emit_text(machine, index, write_term_budgeted(machine, index, view, term, options, names));
   return true;
 }
 

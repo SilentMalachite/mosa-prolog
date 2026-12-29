@@ -70,6 +70,13 @@ target_link_libraries(term_equal_test PRIVATE mosa_lib)
 add_test(NAME term_equal COMMAND $<TARGET_FILE:term_equal_test>)
 set_tests_properties(term_equal PROPERTIES TIMEOUT 30)
 
+add_executable(writer_budget_test tests/cpp/writer_budget_test.cpp)
+target_include_directories(writer_budget_test PRIVATE tests/cpp src)
+target_compile_definitions(writer_budget_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(writer_budget_test PRIVATE mosa_lib)
+add_test(NAME writer_budget COMMAND $<TARGET_FILE:writer_budget_test>)
+set_tests_properties(writer_budget PROPERTIES TIMEOUT 300)
+
 # writer の出力を golden のファイルで固定する。--write-golden を付けて動かすとファイルを書き直す。
 add_executable(writer_golden_test tests/cpp/writer_golden_test.cpp)
 target_include_directories(writer_golden_test PRIVATE tests/cpp)

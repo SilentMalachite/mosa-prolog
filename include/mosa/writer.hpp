@@ -7,6 +7,7 @@
 #include "mosa/operator_table.hpp"
 #include "mosa/reader.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -36,6 +37,9 @@ struct WriteOptions {
   // （7.10.5、6.3.4.2）。トップレベルの答えは値を = の右の被演算子として書き、貼り直せるようにする（レビュー M27）。
   // 無ければ write_term と同じく項だけを書き、優先度 1200 まで括弧を付けない。
   std::optional<int> operand_priority;
+  // 出力文字列の最大バイト数。超過すると書き出し途中で ResourceLimit("heap_limit") を投げる（H-3）。
+  // write_terms は全項の合計バイト数に適用する。nullopt は無制限。
+  std::optional<std::size_t> max_bytes;
 };
 
 // Swap の out がその項の字面で、子は書かない。Stop は残りの書き出しを捨てる。Last は out を Swap と同じく書いてから

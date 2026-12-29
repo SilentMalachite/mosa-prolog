@@ -1,0 +1,319 @@
+// Writer のバイト予算上限（H-3）、portray/1 の括弧遅延付与（L-6）、same_term の変数名 deref（L-8）を検証する。
+// 既存の 750 行超テストファイルに追記しないため新設した。
+
+#include "harness.hpp"
+#include "machine/internal.hpp"
+#include "mosa/heap.hpp"
+#include "mosa/machine.hpp"
+#include "mosa/path_text.hpp"
+#include "mosa/repl.hpp"
+#include "mosa/writer.hpp"
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <streambuf>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr std::size_t kLimit1MiB = std::size_t{1} << 17;
+
+class NullBuf final : public std::streambuf {
+ protected:
+  int_type overflow(int_type ch) override { return ch == traits_type::eof() ? traits_type::not_eof(ch) : ch; }
+  std::streamsize xsputn(const char*, std::streamsize count) override { return count; }
+};
+
+class CoutCapture {
+ public:
+  explicit CoutCapture(std::streambuf* buf) : saved_(std::cout.rdbuf(buf)) {}
+  CoutCapture(const CoutCapture&) = delete;
+  CoutCapture& operator=(const CoutCapture&) = delete;
+  ~CoutCapture() { std::cout.rdbuf(saved_); }
+
+ private:
+  std::streambuf* saved_;
+};
+
+std::string prolog_path_atom(const std::filesystem::path& path) {
+  const std::u8string text = path.generic_u8string();
+  std::string out = "'";
+  for (const char8_t unit : text) {
+    const char ch = static_cast<char>(unit);
+    if (ch == '\'') out += "''";
+    else out.push_back(ch);
+  }
+  out.push_back('\'');
+  return out;
+}
+
+std::string captured_atom(mosa::Machine& machine, std::string_view goal) {
+  const mosa::Stop stop = machine.query(goal);
+  if (stop.kind != mosa::StopKind::Success) return "<failed>";
+  for (const mosa::Binding& binding : stop.bindings) {
+    if (binding.name != "A") continue;
+    mosa::WriteOptions options;
+    options.quoted = false;
+    return mosa::write_term(machine.heap(), machine.operators(), machine.heap().deref(binding.variable), options, {});
+  }
+  return "<missing>";
+}
+
+double dag_time_limit(const mosa::Machine& machine) {
+  if (mosa::engine_impl(machine).gc_stress != 0) return 30.0;
+#ifdef NDEBUG
+  return 1.0;
+#else
+  return 30.0;
+#endif
+}
+
+void check_hits_heap_limit_query(mosa::Machine& machine, std::string_view goal, std::string_view label) {
+  NullBuf sink;
+  const CoutCapture capture(&sink);
+  const auto started = std::chrono::steady_clock::now();
+  bool limited = false;
+  try {
+    (void)machine.query(goal);
+  } catch (const mosa::ResourceLimit& error) {
+    limited = std::string_view{error.what()} == "heap_limit";
+  }
+  const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+  const double limit = dag_time_limit(machine);
+  mosa_test::check(limited, std::string{label} + " throws heap_limit");
+  mosa_test::check(took.count() < limit,
+                   std::string{label} + " finishes within " + std::to_string(limit) + "s (got " +
+                       std::to_string(took.count()) + "s)");
+}
+
+// H-3: WriteOptions::max_bytes 単体の境界（write_term / write_terms 合計）を確認する。
+void check_max_bytes_unit() {
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms);
+  const auto ops = mosa::OperatorTable::iso_core();
+  const auto f = atoms.intern("f");
+  const mosa::Cell term = heap.structure(f, std::array<mosa::Cell, 2>{heap.atom(atoms.intern("ab")),
+                                                                        heap.atom(atoms.intern("cd"))});
+  mosa::WriteOptions exact;
+  exact.max_bytes = 8;  // "f(ab,cd)"
+  mosa_test::check(mosa::write_term(heap, ops, term, exact, {}) == "f(ab,cd)", "max_bytes exact fits");
+  exact.max_bytes = 7;
+  bool threw = false;
+  try {
+    (void)mosa::write_term(heap, ops, term, exact, {});
+  } catch (const mosa::ResourceLimit& error) {
+    threw = std::string_view{error.what()} == "heap_limit";
+  }
+  mosa_test::check(threw, "max_bytes one short throws heap_limit");
+  const std::array<mosa::Cell, 2> pair{heap.atom(atoms.intern("abcd")), heap.atom(atoms.intern("efgh"))};
+  mosa::WriteOptions pair_opt;
+  pair_opt.max_bytes = 8;
+  mosa_test::check(mosa::write_terms(heap, ops, pair, pair_opt, {}).size() == 2, "write_terms exact sum fits");
+  pair_opt.max_bytes = 7;
+  threw = false;
+  try {
+    (void)mosa::write_terms(heap, ops, pair, pair_opt, {});
+  } catch (const mosa::ResourceLimit& error) {
+    threw = std::string_view{error.what()} == "heap_limit";
+  }
+  mosa_test::check(threw, "write_terms one short throws heap_limit");
+}
+
+// H-3: 1 MiB 上限下で 22/30 段の共有 DAG 書き出しと term_to_atom が 1 秒未満で heap_limit 停止・復旧する。
+void check_dag_budget_stops() {
+  const std::string program =
+      "dag(0, a).\n"
+      "dag(N, f(T, T)) :- N > 0, M is N - 1, dag(M, T).\n"
+      "ldag(0, a).\n"
+      "ldag(N, [T|T]) :- N > 0, M is N - 1, ldag(M, T).\n"
+      "portray(no_match) :- true.\n";
+  auto machine = mosa::Machine::create(kLimit1MiB);
+  mosa_test::check(machine->load_program(program).ok, "dag budget program loads");
+  for (const std::string_view builder : {"dag(22, T)", "dag(30, T)", "ldag(22, T)", "ldag(30, T)"}) {
+    const std::array<std::string, 6> goals{
+        std::string{builder} + ", write(T).",
+        std::string{builder} + ", write_term(T, [quoted(true)]).",
+        std::string{builder} + ", write_canonical(T).",
+        std::string{builder} + ", with_output_to(atom(_), write(T)).",
+        std::string{builder} + ", term_to_atom(T, _).",
+        std::string{builder} + ", print(T).",
+    };
+    for (const std::string& goal : goals) {
+      check_hits_heap_limit_query(*machine, goal, "dag stops quickly: " + goal);
+      mosa_test::check(machine->query("X = ok, X == ok.").kind == mosa::StopKind::Success,
+                       "machine recovers after dag stop");
+    }
+  }
+}
+
+// H-3: フラッシュ済みファイルがある場合、小出力では回収せず、大出力時のみ回収して成功する。
+void check_reclaim_on_budget_pressure() {
+  const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp";
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path path = dir / "writer-budget-reclaim.txt";
+  const std::string big_atom(200 * 1024, 'x');
+  const std::string helper = "portray(no_match) :- true.\n";
+  const std::array<std::string, 3> big_goals{
+      "with_output_to(atom(_), write('" + big_atom + "')).",
+      "with_output_to(atom(_), print('" + big_atom + "')).",
+      "term_to_atom('" + big_atom + "', _).",
+  };
+  for (const std::string& goal : big_goals) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    auto machine = mosa::Machine::create(kLimit1MiB);
+    mosa_test::check(machine->load_program(helper).ok, "reclaim helper loads");
+    const std::string setup =
+        "open(" + prolog_path_atom(path) + ", write, _, [alias(wb_s)]), tab(wb_s, 921600), flush_output(wb_s).";
+    mosa_test::check(machine->query(setup).kind == mosa::StopKind::Success, "reclaim setup flushes 900 KiB");
+    auto& impl = mosa::engine_impl(*machine);
+    mosa_test::check(impl.streams.at(3).disk_base == 0, "no reclaim before pressure");
+    {
+      NullBuf sink;
+      const CoutCapture capture(&sink);
+      mosa_test::check(machine->query("write(a).").kind == mosa::StopKind::Success, "small write succeeds");
+    }
+    mosa_test::check(impl.streams.at(3).disk_base == 0, "small write does not trigger unnecessary reclaim");
+    mosa_test::check(machine->query(goal).kind == mosa::StopKind::Success, "large write succeeds via reclaim");
+    mosa_test::check(impl.streams.at(3).disk_base > 0, "large write reclaimed flushed stream");
+    mosa_test::check(machine->query("close(wb_s).").kind == mosa::StopKind::Success, "reclaim stream closes");
+    std::filesystem::remove(path, ec);
+  }
+}
+
+// H-3: 予算残が 0 B でも Write モードの既存領域内への上書き（growth == 0）は成功する。
+void check_write_overwrite_at_zero_budget() {
+  const std::filesystem::path dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "tmp";
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path path = dir / "writer-budget-overwrite.txt";
+  auto machine = mosa::Machine::create(kLimit1MiB);
+  const auto prep = machine->query("open(" + prolog_path_atom(path) + ", write, _, [alias(ow_s), reposition(true)]), "
+                                   "write(ow_s, '0123456789'), set_stream_position(ow_s, stream_position(0, 1, 1)).");
+  mosa_test::check(prep.kind == mosa::StopKind::Success, "overwrite setup opens stream");
+  auto& impl = mosa::engine_impl(*machine);
+  const std::size_t total = mosa::heap_byte_budget(impl.heap.limit());
+  const std::size_t heap_used = mosa::heap_byte_budget(impl.heap.size());
+  const std::size_t fill = total > heap_used + 10 ? total - heap_used - 10 : 0;
+  mosa::Stream filler;
+  filler.kind = mosa::Stream::Kind::Memory;
+  filler.mode = mosa::Stream::Mode::Write;
+  filler.bytes.assign(fill, 'z');
+  const std::size_t filler_id = impl.streams.insert(std::move(filler));
+  mosa_test::check(mosa::stream_byte_budget(impl) == 0, "budget reaches zero");
+  mosa_test::check(machine->query("write(ow_s, 'ABCDE').").kind == mosa::StopKind::Success,
+                   "growth==0 overwrite succeeds at zero budget");
+  impl.streams.erase_unaliased(filler_id);
+  mosa_test::check(machine->query("close(ow_s).").kind == mosa::StopKind::Success, "overwrite stream closes");
+  std::ifstream input(path, std::ios::binary);
+  std::string content{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+  mosa_test::check(content == "ABCDE56789", "overwrite kept exact bytes: " + content);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+
+// L-6: portray の成功・失敗・GC・halt における括弧付与と呼び出し回数を確認する。
+void check_portray_wrap_behavior() {
+  {
+    auto machine = mosa::Machine::create();
+    const std::string program =
+        "portray(+) :- write(plus).\n"
+        "portray(1) :- write(one).\n"
+        "portray(1^2) :- write(pow).\n";
+    mosa_test::check(machine->load_program(program).ok, "l6 swap program loads");
+    mosa_test::check(captured_atom(*machine, "with_output_to(atom(A), print(a = +)).") == "a=plus", "l6 rhs op swap");
+    mosa_test::check(captured_atom(*machine, "with_output_to(atom(A), print((+) = a)).") == "plus=a", "l6 lhs op swap");
+    mosa_test::check(captured_atom(*machine, "with_output_to(atom(A), print(- (+))).") == "-plus", "l6 prefix op swap");
+    mosa_test::check(captured_atom(*machine, "with_output_to(atom(A), print(-(1))).") == "-one", "l6 minus num swap");
+    mosa_test::check(captured_atom(*machine, "with_output_to(atom(A), print(-(1^2))).") == "-pow", "l6 minus pow swap");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    const std::string program =
+        "portray(+) :- nb_getval(l6_n, N), M is N + 1, nb_setval(l6_n, M), garbage_collect, fail.\n"
+        "portray(1) :- nb_getval(l6_n, N), M is N + 1, nb_setval(l6_n, M), garbage_collect, fail.\n";
+    mosa_test::check(machine->load_program(program).ok, "l6 keep program loads");
+    mosa_test::check(
+        machine->query("nb_setval(l6_n, 0), with_output_to(atom(A), print(a = +)), A == 'a=(+)', nb_getval(l6_n, 1).")
+            .kind == mosa::StopKind::Success,
+        "l6 keep wraps rhs op once after gc");
+    mosa_test::check(
+        machine->query("nb_setval(l6_n, 0), with_output_to(atom(A), print(-(1))), A == '- (1)', nb_getval(l6_n, 1).")
+            .kind == mosa::StopKind::Success,
+        "l6 keep wraps minus num once after gc");
+  }
+  {
+    std::string dir = std::string(MOSA_SOURCE_DIR) + "/tests/tmp/l6_portray_halt.pl";
+    {
+      std::ofstream out(mosa::path_from_utf8(dir), std::ios::binary | std::ios::trunc);
+      out << "portray(+) :- write(p), halt(6).\n";
+    }
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"print(a = +).", "a=p"},
+        {"print(- (+)).", "-p"},
+    };
+    for (const auto& [goal, expected] : cases) {
+      std::ostringstream captured;
+      const CoutCapture guard(captured.rdbuf());
+      const std::vector<std::string_view> args{"mosa", dir, "-g", goal};
+      const mosa::SessionResult result = mosa::run_session(args, "", false);
+      std::cout.flush();
+      mosa_test::check(result.code == 6 && captured.str() == expected,
+                       "l6 halt without stray paren: got [" + captured.str() + "]");
+    }
+    std::error_code ec;
+    std::filesystem::remove(mosa::path_from_utf8(dir), ec);
+  }
+}
+
+void check_same_term_var_names(std::size_t pad_count, std::string_view label) {
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms);
+  const mosa::Cell v1 = heap.fresh_ref();
+  const mosa::Cell v2 = heap.fresh_ref();
+  const mosa::Cell v3 = heap.fresh_ref();
+  const mosa::Cell bound_atom = heap.fresh_ref();
+  heap.bind(v1, v2);
+  heap.bind(bound_atom, heap.atom(atoms.intern("a")));
+
+  std::vector<mosa::VarName> left_names;
+  left_names.push_back(mosa::VarName{"X", v1});
+  left_names.push_back(mosa::VarName{"FIRST_DUP", v1});
+  left_names.push_back(mosa::VarName{"BOUND_A", bound_atom});
+  for (std::size_t i = 0; i < pad_count; ++i) {
+    left_names.push_back(mosa::VarName{"P" + std::to_string(i), heap.fresh_ref()});
+  }
+  const std::array<mosa::VarName, 1> right_x{mosa::VarName{"X", v3}};
+  const std::array<mosa::VarName, 1> right_y{mosa::VarName{"Y", v3}};
+  const std::array<mosa::VarName, 1> right_dup{mosa::VarName{"FIRST_DUP", v3}};
+  const std::array<mosa::VarName, 1> right_bound{mosa::VarName{"BOUND_A", v3}};
+
+  mosa_test::check(mosa::same_term(heap, v2, left_names, heap, v3, right_x), std::string{label} + " deref matches X");
+  mosa_test::check(!mosa::same_term(heap, v2, left_names, heap, v3, right_y), std::string{label} + " deref rejects Y");
+  mosa_test::check(!mosa::same_term(heap, v2, left_names, heap, v3, {}), std::string{label} + " deref rejects unnamed");
+  mosa_test::check(!mosa::same_term(heap, v2, left_names, heap, v3, right_dup),
+                   std::string{label} + " first name wins after deref");
+  mosa_test::check(!mosa::same_term(heap, v2, left_names, heap, v3, right_bound),
+                   std::string{label} + " bound atom name ignored");
+}
+
+}  // namespace
+
+int main() {
+  check_max_bytes_unit();
+  check_dag_budget_stops();
+  check_reclaim_on_budget_pressure();
+  check_write_overwrite_at_zero_budget();
+  check_portray_wrap_behavior();
+  check_same_term_var_names(2, "linear");
+  check_same_term_var_names(40, "indexed");
+  return mosa_test::failures();
+}

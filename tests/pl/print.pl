@@ -100,3 +100,26 @@ test(bug07_cleanup_throw_unwind, (
   catch(print(bug07_cln(X)), E, true),
   retractall(portray(_)),
   var(X), E == bug07_err(mutated)), true).
+% L-6。portray/1 が成功したときは被演算子・前置 - の括弧を付けず、失敗したときだけ付ける。
+test(l6_portray_op_atom_swap, setup_call_cleanup(
+  assertz((portray(+) :- write(plus))),
+  ( with_output_to(atom(A), print(a = +)),
+    with_output_to(atom(B), print((+) = a)),
+    with_output_to(atom(C), print(- (+))) ),
+  retractall(portray(_))),
+  solutions([(A = 'a=plus', B = 'plus=a', C = '-plus')])).
+test(l6_portray_minus_operand_swap, setup_call_cleanup(
+  ( assertz((portray(1) :- write(one))), assertz((portray(1^2) :- write(pow))) ),
+  ( with_output_to(atom(A), print(-(1))),
+    with_output_to(atom(B), print(-(1^2))) ),
+  retractall(portray(_))),
+  solutions([(A = '-one', B = '-pow')])).
+test(l6_portray_keep_adds_parens, setup_call_cleanup(
+  assertz((portray(X) :- ( var(X) -> fail ; nb_setval(l6_keep_cnt, hit), fail ))),
+  ( with_output_to(atom(A), print(a = +)),
+    with_output_to(atom(B), print((+) = a)),
+    with_output_to(atom(C), print(- (+))),
+    with_output_to(atom(D), print(-(1))),
+    with_output_to(atom(E), print(-(1^2))) ),
+  retractall(portray(_))),
+  solutions([(A = 'a=(+)', B = '(+)=a', C = '- (+)', D = '- (1)', E = '- (1^2)')])).

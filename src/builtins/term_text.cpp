@@ -19,6 +19,7 @@
 #include "mosa/writer.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -33,7 +34,18 @@ std::string written(Impl& machine, const Goal& goal, Cell term) {
   WriteOptions options;
   options.quoted = true;
   options.fullwidth = machine.japanese_punct;
-  return write_term(machine.heap, op_view(machine, goal.module), term, options, {});
+  const OperatorView view = op_view(machine, goal.module);
+  const std::size_t first = stream_byte_budget(machine);
+  options.max_bytes = first;
+  try {
+    return write_term(machine.heap, view, term, options, {});
+  } catch (const ResourceLimit&) {
+    if (reclaim_flushed_streams(machine) == 0) throw;
+    const std::size_t retry = stream_byte_budget(machine);
+    if (retry <= first) throw;
+    options.max_bytes = retry;
+    return write_term(machine.heap, view, term, options, {});
+  }
 }
 
 // リストの要素がどれも文字コードか、どれも 1 字の原子なら、その字面。nullopt は字面にならないとき。

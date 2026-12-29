@@ -73,6 +73,11 @@ bool reclaimable_prefix(const Stream& stream) noexcept {
          (!stream.sink->identity().has_value() || stream.sink->can_read_prefix());
 }
 
+std::size_t saturating_add(std::size_t a, std::size_t b) noexcept {
+  const std::size_t room = std::numeric_limits<std::size_t>::max() - a;
+  return b > room ? std::numeric_limits<std::size_t>::max() : a + b;
+}
+
 // 読み戻した先頭 [0, restored_prefix) を noexcept で反映し、base_* と on_disk を先頭基準へ戻す。
 void apply_restored_prefix(Stream& stream, std::string& full, std::size_t restored_prefix) noexcept {
   stream.bytes.swap(full);
@@ -104,6 +109,39 @@ std::size_t stream_byte_budget(const Impl& machine) {
   const std::size_t total = heap_byte_budget(machine.heap.limit());
   const std::size_t used = stream_bytes_used(machine);
   return used >= total ? 0 : total - used;
+}
+
+// 対象が追記ストリームで未保存先頭を自己回収できるとき、その回収後の残余予算を副作用なしで返す（H-3）。
+std::size_t stream_append_self_budget(const Impl& machine, const Stream& stream) {
+  if (stream.mode != Stream::Mode::Append || !reclaimable_prefix(stream) || stream.cursor >= stream.on_disk) {
+    return stream_byte_budget(machine);
+  }
+  const std::size_t total = heap_byte_budget(machine.heap.limit());
+  std::size_t used = heap_byte_budget(machine.heap.size());
+  for (const auto& [id, item] : machine.streams) {
+    (void)id;
+    const std::size_t drop = &item == &stream ? std::min(item.on_disk, item.bytes.size()) : std::size_t{0};
+    used = saturating_add(used, item.bytes.size() - drop);
+  }
+  return used >= total ? 0 : total - used;
+}
+
+// portray ありの print/1,2（リトライ不可）向けに、全回収可能分と上書き相殺分を見込んだ予算上限を返す（H-3）。
+std::size_t stream_potential_write_budget(const Impl& machine, const Stream& target) {
+  const std::size_t total = heap_byte_budget(machine.heap.limit());
+  std::size_t used = heap_byte_budget(machine.heap.size());
+  for (const auto& [id, item] : machine.streams) {
+    (void)id;
+    const bool can_drop =
+        reclaimable_prefix(item) && (item.cursor >= item.on_disk || (&item == &target && item.mode == Stream::Mode::Append));
+    const std::size_t drop = can_drop ? std::min(item.on_disk, item.bytes.size()) : std::size_t{0};
+    used = saturating_add(used, item.bytes.size() - drop);
+  }
+  std::size_t budget = used >= total ? 0 : total - used;
+  if (keeps_written(target) && target.mode != Stream::Mode::Append && target.cursor < target.bytes.size()) {
+    budget = saturating_add(budget, target.bytes.size() - target.cursor);
+  }
+  return budget;
 }
 
 // 予算逼迫時のみ、通常ファイル出力ストリーム（sink 保有・非 overwrite）の保存済み先頭領域を RAM から回収する。

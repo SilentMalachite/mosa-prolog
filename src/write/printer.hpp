@@ -38,6 +38,8 @@ struct Work {
   bool allow_equal = true;
   // 括弧を足し直す再入では、失敗した portray を繰り返さない。
   bool allow_hook = true;
+  // 被演算子や - の直後で括弧が要る印。portray/1 が WriteCut::Keep のときだけ render で括弧を積む（L-6）。
+  bool wrap = false;
   Space then = Space::None;
   // Infix と Postfix で、左の被演算子を書き始めたときの out_ の長さ。
   std::size_t mark = 0;
@@ -98,10 +100,11 @@ class Printer final : public WriteHeld {
   [[nodiscard]] Cell spine_entry(Cell list) const;
   void push_bar(Cell rest);
   void push_functor(Cell term, std::string_view name);
-  void push_term(Cell term, int parent, bool allow_equal, bool allow_hook = true, int below = 1);
+  void push_term(Cell term, int parent, bool allow_equal, bool allow_hook = true, int below = 1, bool wrap = false);
   void push_text(std::string text, Space then = Space::None, std::size_t id = 0);
   void push_clear(std::size_t id);
   void push_comma(std::size_t id);
+  void append_out(std::string_view text);
   void emit(std::string_view text);
   void await(Space kind, std::size_t id);
   [[nodiscard]] bool left_glue(std::size_t mark, std::string_view next) const;
@@ -137,6 +140,7 @@ class Printer final : public WriteHeld {
   std::unordered_set<std::uint64_t> open_;
   std::vector<Work> work_;
   std::string out_;
+  std::size_t written_before_ = 0;
   Pending pending_;
   std::size_t next_id_ = 1;
   std::size_t zero_end_ = std::string::npos;  // 最後に書いた整数 0 の終わりの out_ の長さ

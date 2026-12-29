@@ -64,14 +64,17 @@ struct Side {
     if (names.empty()) return std::nullopt;
     if (names.size() <= kLinearNames) {
       for (const VarName& var : names) {
-        if (var.cell.raw() == cell.raw()) return std::string_view{var.name};
+        if (heap.deref(var.cell).raw() == cell.raw()) return std::string_view{var.name};
       }
       return std::nullopt;
     }
     if (!name_index) {
       name_index.emplace();
       name_index->reserve(names.size());
-      for (const VarName& var : names) name_index->emplace(var.cell.raw(), std::string_view{var.name});
+      for (const VarName& var : names) {
+        const Cell target = heap.deref(var.cell);
+        if (heap.unbound(target)) name_index->emplace(target.raw(), std::string_view{var.name});
+      }
     }
     const auto found = name_index->find(cell.raw());
     if (found == name_index->end()) return std::nullopt;

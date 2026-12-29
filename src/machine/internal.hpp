@@ -495,6 +495,8 @@ struct StagedWriter {
 };
 [[nodiscard]] std::size_t stream_bytes_used(const Impl& machine);
 [[nodiscard]] std::size_t stream_byte_budget(const Impl& machine);
+[[nodiscard]] std::size_t stream_append_self_budget(const Impl& machine, const Stream& stream);
+[[nodiscard]] std::size_t stream_potential_write_budget(const Impl& machine, const Stream& target);
 std::size_t reclaim_flushed_streams(Impl& machine, const Stream* skip_stream = nullptr,
                                     const FileIdentity* skip_file = nullptr);
 void ensure_stream_budget(Impl& machine, std::size_t needed, const Stream* skip_stream = nullptr,
