@@ -126,26 +126,71 @@ void check_null_device_read_alias_conflict() {
         "E == permission_error(open, source_sink, " + dev_ns + ").");
     mosa_test::check(dev_repo.kind == mosa::StopKind::Success,
                      "h2: device-namespace NUL read rejects explicit reposition(true)");
+    // Windows 実機で拡張ローカルパイプの WaitNamedPipeW 正規化（Missing）と空パイプ名（Denied）を確認する。
+    const std::string missing_pipe = prolog_path(mosa::path_from_utf8("\\\\?\\pipe\\mosa_nonexistent_pipe_test"));
+    const auto pipe_missing = machine->query(
+        "catch(open(" + missing_pipe + ", read, _, [reposition(true)]), error(E, _), true), "
+        "E == existence_error(source_sink, " + missing_pipe + ").");
+    mosa_test::check(pipe_missing.kind == mosa::StopKind::Success,
+                     "h2: nonexistent verbatim local pipe reports existence_error");
+    const std::string empty_pipe = prolog_path(mosa::path_from_utf8("\\\\.\\pipe\\"));
+    const auto pipe_empty = machine->query(
+        "catch(open(" + empty_pipe + ", read, _, [reposition(true)]), error(E, _), true), "
+        "E == permission_error(open, source_sink, " + empty_pipe + ").");
+    mosa_test::check(pipe_empty.kind == mosa::StopKind::Success,
+                     "h2: empty pipe root reports permission_error instead of existence_error");
   }
 }
 
-void check_win_pipe_path_classifier() {
+void check_win_pipe_path_matches() {
+  using mosa::file_identity_detail::parse_win_pipe_path;
+  struct Case {
+    std::wstring_view input;
+    std::wstring_view expected_wait;
+  };
+  for (const Case& entry : {
+           Case{L"\\\\.\\pipe\\mosa", L"\\\\.\\pipe\\mosa"},
+           Case{L"\\\\?\\pipe\\mosa", L"\\\\.\\pipe\\mosa"},
+           Case{L"\\\\server\\pipe\\mosa", L"\\\\server\\pipe\\mosa"},
+           Case{L"\\\\?\\UNC\\server\\pipe\\mosa", L"\\\\server\\pipe\\mosa"},
+           Case{L"\\\\?\\unc\\srv\\PIPE\\nested\\name", L"\\\\srv\\pipe\\nested\\name"},
+           Case{L"\\\\.\\UNC\\server\\pipe\\mosa", L"\\\\server\\pipe\\mosa"},
+           Case{L"//./unc/srv/PIPE/nested/name", L"\\\\srv\\pipe\\nested\\name"},
+           Case{L"//./PiPe/a", L"\\\\.\\pipe\\a"},
+           Case{L"//srv/PIPE/a", L"\\\\srv\\pipe\\a"},
+           Case{L"\\\\?\\UNC\\pipe\\pipe\\a", L"\\\\pipe\\pipe\\a"},
+           Case{L"\\\\.\\\\pipe\\foo", L"\\\\.\\pipe\\foo"},
+           Case{L"//.//pipe//sub/foo", L"\\\\.\\pipe\\sub\\foo"},
+           Case{L"\\\\.\\.\\pipe\\foo", L"\\\\.\\pipe\\foo"},
+           Case{L"\\\\server\\\\pipe\\\\foo", L"\\\\server\\pipe\\foo"},
+       }) {
+    const std::wstring owned{entry.input};
+    const auto parsed = parse_win_pipe_path(owned);
+    mosa_test::check(parsed.is_pipe_namespace && parsed.wait_name == entry.expected_wait,
+                     "win pipe path must match and normalize wait name");
+  }
+  const auto utf8 = parse_win_pipe_path(std::string{"\\\\?\\UNC\\srv\\pipe\\mosa"});
+  mosa_test::check(utf8.is_pipe_namespace && utf8.wait_name == "\\\\srv\\pipe\\mosa",
+                   "utf8 unc pipe matches and normalizes wait name");
+}
+
+void check_win_pipe_path_rejects() {
   using mosa::file_identity_detail::is_win_pipe_path;
+  using mosa::file_identity_detail::parse_win_pipe_path;
   for (const std::wstring_view path : {
-           std::wstring_view{L"\\\\.\\pipe\\mosa"},
-           std::wstring_view{L"\\\\?\\pipe\\mosa"},
-           std::wstring_view{L"\\\\server\\pipe\\mosa"},
-           std::wstring_view{L"\\\\?\\UNC\\server\\pipe\\mosa"},
-           std::wstring_view{L"\\\\.\\UNC\\server\\pipe\\mosa"},
-           std::wstring_view{L"//?/unc/srv/PIPE/nested/name"},
-           std::wstring_view{L"//./PiPe/a"},
-           std::wstring_view{L"//srv/PIPE/a"},
-           std::wstring_view{L"\\\\?\\UNC\\pipe\\pipe\\a"},
            std::wstring_view{L"\\\\.\\pipe\\"},
+           std::wstring_view{L"\\\\.\\pipe\\\\"},
+           std::wstring_view{L"\\\\?\\pipe\\"},
            std::wstring_view{L"\\\\?\\UNC\\srv\\pipe\\"},
+           std::wstring_view{L"\\\\?\\UNC\\.\\pipe\\a"},
+           std::wstring_view{L"\\\\?\\UNC\\?\\pipe\\a"},
+           std::wstring_view{L"\\\\?\\pipe\\a/b"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\pipe\\a/b"},
        }) {
     const std::wstring owned{path};
-    mosa_test::check(is_win_pipe_path(owned), "win pipe path must match");
+    const auto parsed = parse_win_pipe_path(owned);
+    mosa_test::check(parsed.is_pipe_namespace && parsed.wait_name.empty(),
+                     "empty or unsupported pipe path stays in pipe namespace with empty wait_name");
   }
   for (const std::wstring_view path : {
            std::wstring_view{L""},
@@ -159,17 +204,22 @@ void check_win_pipe_path_classifier() {
            std::wstring_view{L"\\\\?\\UNC\\pipe\\a\\b"},
            std::wstring_view{L"\\\\?\\UNC\\\\pipe\\a"},
            std::wstring_view{L"\\\\srv\\UNC\\host\\pipe\\a"},
+           std::wstring_view{L"\\\\srv\\.\\pipe\\a"},
            std::wstring_view{L"\\\\.\\pipex\\a"},
            std::wstring_view{L"\\\\?\\UNC\\srv\\pipex\\a"},
            std::wstring_view{L"\\\\\\pipe\\a"},
            std::wstring_view{L"\\\\?\\C:\\pipe\\a"},
            std::wstring_view{L"C:\\pipe\\a"},
            std::wstring_view{L"/pipe/a"},
+           std::wstring_view{L"//?/pipe/a"},
+           std::wstring_view{L"//?/unc/srv/PIPE/nested/name"},
+           std::wstring_view{L"\\\\?\\\\pipe\\a"},
+           std::wstring_view{L"\\\\?\\.\\pipe\\a"},
        }) {
     const std::wstring owned{path};
-    mosa_test::check(!is_win_pipe_path(owned), "non-pipe path must not match");
+    const auto parsed = parse_win_pipe_path(owned);
+    mosa_test::check(!parsed.is_pipe_namespace && parsed.wait_name.empty(), "non-pipe path must not match");
   }
-  mosa_test::check(is_win_pipe_path(std::string{"\\\\?\\UNC\\srv\\pipe\\mosa"}), "utf8 unc pipe matches");
   mosa_test::check(!is_win_pipe_path(std::string{"\\\\.\\NUL"}), "utf8 NUL does not match");
 }
 
@@ -227,7 +277,8 @@ int main() {
   check_null_device_dual_and_bom();
   check_null_device_reposition();
   check_null_device_read_alias_conflict();
-  check_win_pipe_path_classifier();
+  check_win_pipe_path_matches();
+  check_win_pipe_path_rejects();
   check_write_only_regular_skips_reclaim(dir / "m13_write_only.txt", dir / "m13_peer.txt");
   return mosa_test::failures();
 }

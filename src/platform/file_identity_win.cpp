@@ -184,8 +184,10 @@ HANDLE open_write_handle_win(const std::filesystem::path& path, bool allow_non_r
   }
   if (!allow_non_regular) return INVALID_HANDLE_VALUE;
   const DWORD err = GetLastError();
-  // 名前付きパイプ（\\.\pipe\...）等は OPEN_ALWAYS を拒むため OPEN_EXISTING で再試行する。
-  if (err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED) return INVALID_HANDLE_VALUE;
+  // 名前付きパイプ（\\.\pipe\...）や一部キャラクタデバイスは OPEN_ALWAYS を拒むため OPEN_EXISTING で再試行する。
+  if (err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED && err != ERROR_INVALID_FUNCTION) {
+    return INVALID_HANDLE_VALUE;
+  }
   handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
@@ -278,9 +280,34 @@ HANDLE open_matching_handle(const std::filesystem::path& path, const std::filesy
   return open_by_id_handle(path, volume_root, expected, desired_access);
 }
 
+// 非 verbatim のデバイス・UNC パスは .. によるパイプ迂回も防ぐため GetFullPathNameW で正規化する。
+// //?/... は GetFullPathNameW が \\?\... へ誤変換するため除外する。
+std::wstring normalize_non_verbatim_win_path(const std::filesystem::path& path) {
+  const std::wstring_view raw = path.native();
+  if (raw.size() < 2 || !file_identity_detail::is_win_sep(raw[0]) || !file_identity_detail::is_win_sep(raw[1]) ||
+      file_identity_detail::is_win_verbatim_prefix(raw) || (raw.size() >= 3 && raw[2] == L'?')) {
+    return {};
+  }
+  const DWORD need = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+  if (need == 0) return {};
+  std::wstring buf(need, L'\0');
+  const DWORD len = GetFullPathNameW(path.c_str(), need, buf.data(), nullptr);
+  if (len == 0 || len >= need) return {};
+  buf.resize(len);
+  return buf;
+}
+
+file_identity_detail::WinPipePath<wchar_t> resolve_win_pipe_path(const std::filesystem::path& path) {
+  const std::wstring normalized = normalize_non_verbatim_win_path(path);
+  return file_identity_detail::parse_win_pipe_path(normalized.empty() ? std::wstring_view{path.native()}
+                                                                      : std::wstring_view{normalized});
+}
+
 // 名前付きパイプには GetFileAttributesW を使わず、サーバーへ接続しない WaitNamedPipeW(1ms) で存在だけを判定する。
-OpenReadStatus probe_win_pipe_exists(const std::filesystem::path& path) {
-  if (WaitNamedPipeW(path.c_str(), 1)) return OpenReadStatus::Ok;
+// 空パイプ名や WaitNamedPipeW 非対応構文（wait_name 空）は即 Denied を返し、NPFS ルートが Missing に化けるのを防ぐ。
+OpenReadStatus probe_win_pipe_exists(const file_identity_detail::WinPipePath<wchar_t>& pipe) {
+  if (pipe.wait_name.empty()) return OpenReadStatus::Denied;
+  if (WaitNamedPipeW(pipe.wait_name.c_str(), 1)) return OpenReadStatus::Ok;
   const DWORD err = GetLastError();
   if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return OpenReadStatus::Missing;
   if (err == ERROR_SEM_TIMEOUT || err == ERROR_PIPE_BUSY) return OpenReadStatus::Ok;
@@ -306,8 +333,9 @@ OpenReadStatus probe_special_read_exists(const std::filesystem::path& path) {
 
 // reposition(true) の read open で待機中の単一インスタンス名前付きパイプへ実接続→即切断しないよう事前判定する。
 std::optional<OpenReadStatus> precheck_win_read_regular_only(const std::filesystem::path& path) {
-  if (!file_identity_detail::is_win_pipe_path(path.native())) return std::nullopt;
-  const OpenReadStatus exists = probe_win_pipe_exists(path);
+  const auto pipe = resolve_win_pipe_path(path);
+  if (!pipe.is_pipe_namespace) return std::nullopt;
+  const OpenReadStatus exists = probe_win_pipe_exists(pipe);
   if (exists != OpenReadStatus::Ok) return exists;
   if (const auto forced = run_probe_hook(); forced && forced->status == IdentityProbeStatus::Error) {
     return OpenReadStatus::Error;
@@ -317,8 +345,9 @@ std::optional<OpenReadStatus> precheck_win_read_regular_only(const std::filesyst
 
 // reposition(true) の write / append open で名前付きパイプ（UNC 含む）へ誤接続しないよう事前拒否する。
 std::optional<OpenWriteStatus> precheck_win_write_regular_only(const std::filesystem::path& path) {
-  if (!file_identity_detail::is_win_pipe_path(path.native())) return std::nullopt;
-  if (probe_win_pipe_exists(path) == OpenReadStatus::Ok) {
+  const auto pipe = resolve_win_pipe_path(path);
+  if (!pipe.is_pipe_namespace) return std::nullopt;
+  if (probe_win_pipe_exists(pipe) == OpenReadStatus::Ok) {
     if (const auto forced = run_probe_hook(); forced && forced->status == IdentityProbeStatus::Error) {
       return OpenWriteStatus::Error;
     }
@@ -339,7 +368,8 @@ void close_raw(std::uintptr_t raw, bool& open) noexcept {
 }  // namespace file_identity_detail
 
 OpenReadStatus ReadFileHandle::probe_read_exists(const std::filesystem::path& path) {
-  if (file_identity_detail::is_win_pipe_path(path.native())) return probe_win_pipe_exists(path);
+  const auto pipe = resolve_win_pipe_path(path);
+  if (pipe.is_pipe_namespace) return probe_win_pipe_exists(pipe);
   const DWORD attrs = GetFileAttributesW(path.c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) {
     const DWORD err = GetLastError();
