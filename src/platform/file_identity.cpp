@@ -41,7 +41,9 @@ WriteTargetHandle::WriteTargetHandle(WriteTargetHandle&& other) noexcept
     : raw_(other.raw_),
       open_(std::exchange(other.open_, false)),
       created_new_(std::exchange(other.created_new_, false)),
-      identity_(other.identity_) {}
+      can_read_prefix_(std::exchange(other.can_read_prefix_, false)),
+      identity_(other.identity_),
+      volume_root_(std::move(other.volume_root_)) {}
 
 WriteTargetHandle& WriteTargetHandle::operator=(WriteTargetHandle&& other) noexcept {
   if (this == &other) return *this;
@@ -49,7 +51,9 @@ WriteTargetHandle& WriteTargetHandle::operator=(WriteTargetHandle&& other) noexc
   raw_ = other.raw_;
   open_ = std::exchange(other.open_, false);
   created_new_ = std::exchange(other.created_new_, false);
+  can_read_prefix_ = std::exchange(other.can_read_prefix_, false);
   identity_ = other.identity_;
+  volume_root_ = std::move(other.volume_root_);
   return *this;
 }
 
@@ -298,10 +302,14 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
 
 WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
   bool created_new = false;
+  bool can_read = true;
   // 回収済み先頭の読み戻し（BUG-11 レビュー H1/H2）のため O_RDWR|O_NONBLOCK を優先し、
   // 書き込み専用ファイルや非通常デバイスで開けないときだけ O_WRONLY へ戻す。
   int fd = open_creating_fd(path, O_RDWR | O_NONBLOCK, created_new);
-  if (fd < 0 && should_fallback_wronly(errno)) fd = open_creating_fd(path, O_WRONLY, created_new);
+  if (fd < 0 && should_fallback_wronly(errno)) {
+    can_read = false;
+    fd = open_creating_fd(path, O_WRONLY, created_new);
+  }
   if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
   const ProbeResult probed = probe_fd(fd);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error) {
@@ -310,10 +318,11 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
-  if (probed.status == IdentityProbeStatus::Regular) clear_nonblock(fd);
-  const std::optional<FileIdentity> id =
-      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
-  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, created_new}};
+  // 通常・非通常を問わず、確認後に O_NONBLOCK を解除して FIFO 等の書込時 EAGAIN を防ぐ（H-2）。
+  clear_nonblock(fd);
+  const bool is_regular = probed.status == IdentityProbeStatus::Regular;
+  const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
+  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, created_new, is_regular && can_read}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {
@@ -329,7 +338,7 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
     return {status, std::nullopt};
   }
   clear_nonblock(fd);
-  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), probed.identity, created_new}};
+  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), probed.identity, created_new, true}};
 }
 
 ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer) const {
@@ -340,7 +349,7 @@ ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer
 
 bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span<char> buffer) const {
   if (buffer.empty()) return true;
-  if (!open_ || !identity_) return false;
+  if (!open_ || !identity_ || !can_read_prefix_) return false;
   const int fd = to_fd(raw_);
   if (fd_replaced_by_dir(fd, path)) return false;
   struct stat st{};
@@ -348,6 +357,11 @@ bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span
   if (st.st_size < 0 || static_cast<std::size_t>(st.st_size) < buffer.size()) return false;
   const ReadResult got = pread_regular_fd(fd, 0, buffer);
   return got.status == ReadStatus::Ok && got.bytes == buffer.size();
+}
+
+bool WriteTargetHandle::write_stream(std::string_view delta) {
+  if (!open_ || identity_.has_value()) return false;
+  return write_all_fd(to_fd(raw_), delta);
 }
 
 void WriteTargetHandle::finish_append_open() noexcept { created_new_ = false; }
@@ -427,6 +441,7 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     file_identity_detail::close_raw(raw_, open_);
     raw_ = static_cast<std::uintptr_t>(fresh);
     open_ = true;
+    can_read_prefix_ = true;
     identity_ = probed.identity;
     recreated = true;
     contiguous = true;
@@ -452,6 +467,7 @@ bool WriteTargetHandle::rebind_matching(const std::filesystem::path& path, const
   file_identity_detail::close_raw(raw_, open_);
   raw_ = static_cast<std::uintptr_t>(fd);
   open_ = true;
+  can_read_prefix_ = true;
   identity_ = expected;
   return true;
 }

@@ -96,6 +96,11 @@ bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::
 
 bool save_file(Stream& stream, bool& recreated) {
   recreated = false;
+  // 非通常ファイル（FIFO・/dev/null 等）は未保存差分だけを順次書き出し、先頭全量重複と早期 EOF を防ぐ（H-2）。
+  if (stream.sink && !stream.sink->identity()) {
+    if (stream.on_disk > stream.bytes.size()) return false;
+    return stream.sink->write_stream(std::string_view{stream.bytes}.substr(stream.on_disk));
+  }
   const auto path = path_from_utf8(stream.path);
   if (stream.mode == Stream::Mode::Append && !stream.overwrite) {
     if (stream.sink) {
@@ -161,7 +166,8 @@ bool same_file(const Stream& left, const Stream& right) {
 // 後に保存する流れが全体を書き、続きだけを相手の文の上に足さない（レビュー R-M08）。
 void settle_same_file(Impl& machine, std::size_t index, bool drop, bool pure_append) {
   const Stream& saved = machine.streams.at(index);
-  if (saved.kind != Stream::Kind::File || saved.mode == Stream::Mode::Read) return;
+  // 非通常ファイルは共有ディスク実体を持たないため、他ストリームの on_disk / unsaved を精算しない（H-2）。
+  if (saved.kind != Stream::Kind::File || saved.mode == Stream::Mode::Read || !saved.file_id) return;
   for (auto& [other, stream] : machine.streams) {
     if (other == index || stream.kind != Stream::Kind::File) continue;
     // 純粋な末尾追記（std::ios::app）は既存の先頭を切り詰めないため、他の純粋追記ストリームの追記基準位置と未保存分を保つ。

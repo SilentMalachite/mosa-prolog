@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <system_error>
 #include <windows.h>
 
@@ -113,8 +114,53 @@ bool resize_handle(HANDLE handle, std::size_t size) {
   return SetFilePointerEx(handle, pos, nullptr, FILE_BEGIN) != 0 && SetEndOfFile(handle) != 0;
 }
 
-// 親ディレクトリが改名・削除されていても同一ボリューム上の既存祖先（最終的に C:\ 等）を hVolumeHint に使う（P2-08）。
-HANDLE open_volume_hint(const std::filesystem::path& path) {
+std::wstring query_final_path(HANDLE handle, DWORD flags) {
+  const DWORD need = GetFinalPathNameByHandleW(handle, nullptr, 0, flags);
+  if (need == 0) return {};
+  std::wstring buf(need, L'\0');
+  const DWORD len = GetFinalPathNameByHandleW(handle, buf.data(), need, flags);
+  if (len == 0 || len >= need) return {};
+  buf.resize(len);
+  return buf;
+}
+
+std::filesystem::path volume_root_from_final_path(std::wstring_view final_path) {
+  if (final_path.empty()) return {};
+  constexpr std::wstring_view kUncPrefix = L"\\\\?\\UNC\\";
+  if (final_path.starts_with(kUncPrefix)) {
+    const std::size_t server_end = final_path.find(L'\\', kUncPrefix.size());
+    if (server_end == std::wstring_view::npos) return {};
+    const std::size_t share_end = final_path.find(L'\\', server_end + 1);
+    std::wstring root{share_end == std::wstring_view::npos ? final_path : final_path.substr(0, share_end + 1)};
+    if (!root.ends_with(L'\\')) root.push_back(L'\\');
+    return std::filesystem::path{std::move(root)};
+  }
+  constexpr std::wstring_view kExtPrefix = L"\\\\?\\";
+  if (final_path.starts_with(kExtPrefix)) {
+    const std::size_t sep = final_path.find(L'\\', kExtPrefix.size());
+    if (sep == std::wstring_view::npos) return {};
+    return std::filesystem::path{final_path.substr(0, sep + 1)};
+  }
+  return std::filesystem::path{final_path}.root_path();
+}
+
+std::filesystem::path final_volume_root(HANDLE handle) {
+  std::wstring path = query_final_path(handle, VOLUME_NAME_GUID);
+  if (path.empty()) path = query_final_path(handle, VOLUME_NAME_DOS);
+  return volume_root_from_final_path(path);
+}
+
+bool should_fallback_win_wronly(DWORD err) noexcept {
+  return err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION;
+}
+
+// 実ボリュームルートがあれば優先して開き、無ければ親ディレクトリが改名・削除されていても同一ボリューム上の既存祖先を hVolumeHint に使う（P2-08・M-13）。
+HANDLE open_volume_hint(const std::filesystem::path& path, const std::filesystem::path& volume_root) {
+  if (!volume_root.empty()) {
+    const HANDLE hint = CreateFileW(volume_root.c_str(), FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (hint != INVALID_HANDLE_VALUE) return hint;
+  }
   std::error_code ec;
   std::filesystem::path cur = std::filesystem::absolute(path, ec);
   if (ec || cur.empty()) cur = path;
@@ -152,9 +198,10 @@ void delete_if_created_empty(const std::filesystem::path& path, const std::optio
   CloseHandle(handle);
 }
 
-// 改名された同一ボリューム上の実体を、既存祖先ディレクトリをヒントに OpenFileById で開き直す（P1-12・P2-08）。
-HANDLE open_by_id_handle(const std::filesystem::path& path, const FileIdentity& expected, DWORD desired_access) {
-  const HANDLE hint = open_volume_hint(path);
+// 改名された同一ボリューム上の実体を、実ボリュームルートまたは既存祖先ディレクトリをヒントに OpenFileById で開き直す（P1-12・P2-08・M-13）。
+HANDLE open_by_id_handle(const std::filesystem::path& path, const std::filesystem::path& volume_root,
+                         const FileIdentity& expected, DWORD desired_access) {
+  const HANDLE hint = open_volume_hint(path, volume_root);
   if (hint == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
   FILE_ID_DESCRIPTOR desc{};
   desc.dwSize = sizeof(desc);
@@ -177,8 +224,9 @@ HANDLE open_by_id_handle(const std::filesystem::path& path, const FileIdentity& 
   return handle;
 }
 
-// 元のパスをまず確認し、改名や入れ替えで別ファイルになっていれば OpenFileById で元実体へ書き戻す（P1-04・P1-12）。
-HANDLE open_matching_handle(const std::filesystem::path& path, const FileIdentity& expected, DWORD desired_access) {
+// 元のパスをまず確認し、改名や入れ替えで別ファイルになっていれば OpenFileById で元実体へ書き戻す（P1-04・P1-12・M-13）。
+HANDLE open_matching_handle(const std::filesystem::path& path, const std::filesystem::path& volume_root,
+                            const FileIdentity& expected, DWORD desired_access) {
   const HANDLE handle = CreateFileW(path.c_str(), desired_access, kWinShare, nullptr, OPEN_EXISTING,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle != INVALID_HANDLE_VALUE) {
@@ -186,7 +234,7 @@ HANDLE open_matching_handle(const std::filesystem::path& path, const FileIdentit
     if (probed.status == IdentityProbeStatus::Regular && probed.identity == expected) return handle;
     CloseHandle(handle);
   }
-  return open_by_id_handle(path, expected, desired_access);
+  return open_by_id_handle(path, volume_root, expected, desired_access);
 }
 
 }  // namespace
@@ -241,9 +289,15 @@ ReadResult ReadFileHandle::read_at(std::size_t offset, std::span<char> buffer) c
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& path) {
-  // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。先読み完了後に truncate_to_zero() で同一ハンドルを切り詰める。
-  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
-                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // OPEN_ALWAYS は既存ファイルを切り詰めずに開く。読み戻し可能な権限を優先し、書込専用や非通常デバイスでは書込専用へ戻す（M-13）。
+  bool can_read = true;
+  HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE && should_fallback_win_wronly(GetLastError())) {
+    can_read = false;
+    handle = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, kWinShare, nullptr, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  }
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
   const bool created_new = GetLastError() != ERROR_ALREADY_EXISTS;
   const ProbeResult probed = probe_handle(handle);
@@ -253,9 +307,11 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
-  const std::optional<FileIdentity> id =
-      probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
-  return {OpenWriteStatus::Ok, WriteTargetHandle{from_handle(handle), id, created_new}};
+  const bool is_regular = probed.status == IdentityProbeStatus::Regular;
+  const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
+  std::filesystem::path volume_root = is_regular ? final_volume_root(handle) : std::filesystem::path{};
+  return {OpenWriteStatus::Ok,
+          WriteTargetHandle{from_handle(handle), id, created_new, is_regular && can_read, std::move(volume_root)}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {
@@ -271,7 +327,8 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
-  return {OpenWriteStatus::Ok, WriteTargetHandle{from_handle(handle), probed.identity, created_new}};
+  return {OpenWriteStatus::Ok,
+          WriteTargetHandle{from_handle(handle), probed.identity, created_new, true, final_volume_root(handle)}};
 }
 
 ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer) const {
@@ -282,8 +339,8 @@ ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer
 
 bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span<char> buffer) const {
   if (buffer.empty()) return true;
-  if (!identity_) return false;
-  const HANDLE handle = open_matching_handle(path, *identity_, GENERIC_READ | FILE_READ_ATTRIBUTES);
+  if (!identity_ || !can_read_prefix_) return false;
+  const HANDLE handle = open_matching_handle(path, volume_root_, *identity_, GENERIC_READ | FILE_READ_ATTRIBUTES);
   if (handle == INVALID_HANDLE_VALUE) return false;
   LARGE_INTEGER size_li{};
   bool ok = GetFileSizeEx(handle, &size_li) != 0 && size_li.QuadPart >= 0 &&
@@ -294,6 +351,11 @@ bool WriteTargetHandle::read_prefix(const std::filesystem::path& path, std::span
   }
   CloseHandle(handle);
   return ok;
+}
+
+bool WriteTargetHandle::write_stream(std::string_view delta) {
+  if (!open_ || identity_.has_value()) return false;
+  return write_stream_handle(to_handle(raw_), delta);
 }
 
 void WriteTargetHandle::finish_append_open() noexcept {
@@ -314,7 +376,7 @@ bool WriteTargetHandle::truncate_to_zero() {
 
 bool WriteTargetHandle::write_all(const std::filesystem::path& path, std::string_view bytes) {
   if (!identity_) return false;
-  const HANDLE handle = open_matching_handle(path, *identity_, GENERIC_WRITE | FILE_READ_ATTRIBUTES);
+  const HANDLE handle = open_matching_handle(path, volume_root_, *identity_, GENERIC_WRITE | FILE_READ_ATTRIBUTES);
   if (handle == INVALID_HANDLE_VALUE) return false;
   const bool ok = write_at_handle(handle, 0, bytes) && resize_handle(handle, bytes.size());
   CloseHandle(handle);
@@ -328,7 +390,7 @@ bool WriteTargetHandle::write_rest(const std::filesystem::path& path, std::strin
   if (disk_base > (std::numeric_limits<std::size_t>::max)() - bytes.size()) return false;
   const std::size_t file_offset = disk_base + on_disk;
   const std::size_t total_size = disk_base + bytes.size();
-  const HANDLE handle = open_matching_handle(path, *identity_, GENERIC_WRITE | FILE_READ_ATTRIBUTES);
+  const HANDLE handle = open_matching_handle(path, volume_root_, *identity_, GENERIC_WRITE | FILE_READ_ATTRIBUTES);
   if (handle == INVALID_HANDLE_VALUE) return false;
   LARGE_INTEGER size_li{};
   bool ok = GetFileSizeEx(handle, &size_li) != 0;
@@ -353,7 +415,7 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
   const std::size_t expected_before = disk_base + on_disk;
   const std::size_t expected_after = disk_base + bytes.size();
   constexpr DWORD kAppendAccess = FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-  const HANDLE existing = open_matching_handle(path, *identity_, kAppendAccess);
+  const HANDLE existing = open_matching_handle(path, volume_root_, *identity_, kAppendAccess);
   if (existing != INVALID_HANDLE_VALUE) {
     const bool ok = append_handle_checked(existing, bytes.substr(on_disk), expected_before, expected_after, contiguous);
     CloseHandle(existing);
@@ -376,7 +438,9 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     CloseHandle(fresh);
     return false;
   }
+  volume_root_ = final_volume_root(fresh);
   CloseHandle(fresh);
+  can_read_prefix_ = true;
   identity_ = probed.identity;
   recreated = true;
   contiguous = true;
@@ -384,8 +448,9 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
 }
 
 bool WriteTargetHandle::rebind_matching(const std::filesystem::path& path, const FileIdentity& expected) {
-  const HANDLE handle = open_matching_handle(path, expected, FILE_READ_ATTRIBUTES);
+  const HANDLE handle = open_matching_handle(path, volume_root_, expected, FILE_READ_ATTRIBUTES);
   if (handle == INVALID_HANDLE_VALUE) return false;
+  volume_root_ = final_volume_root(handle);
   CloseHandle(handle);
   identity_ = expected;
   return true;

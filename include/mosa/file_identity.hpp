@@ -81,6 +81,8 @@ class WriteTargetHandle {
   // append モード専用。読み書き両用で開き、通常ファイル確認・書き込み権限検査・既存読込を単一ハンドルで行う（P1-10・P1-13）。
   [[nodiscard]] static Opened open_append(const std::filesystem::path& path);
   [[nodiscard]] const std::optional<FileIdentity>& identity() const noexcept { return identity_; }
+  // 予算逼迫で回収した先頭領域を同一実体から読み戻す権限があるか（書込専用時は false、M-13）。
+  [[nodiscard]] bool can_read_prefix() const noexcept { return can_read_prefix_; }
   // open_append で開いた直後の既存データ読み込みに使う。
   [[nodiscard]] ReadResult read_at(std::size_t offset, std::span<char> buffer) const;
   // append の既存読込完了後に呼ぶ（Windows は削除・改名競合を避けるため HANDLE を閉じ、ID だけ保持する）。
@@ -89,6 +91,8 @@ class WriteTargetHandle {
   [[nodiscard]] bool truncate_to_zero();
   // 予算逼迫で回収した先頭領域 [0, buffer.size()) を同一実体から読み戻す（BUG-11 レビュー H1/H2）。
   [[nodiscard]] bool read_prefix(const std::filesystem::path& path, std::span<char> buffer) const;
+  // 非通常ファイル（FIFO・/dev/null・キャラクタデバイス）へ未保存差分だけを順次書き出す（H-2）。
+  [[nodiscard]] bool write_stream(std::string_view delta);
   // 開いた同一実体へ全量または on_disk 以降の差分を書き戻す。
   [[nodiscard]] bool write_all(const std::filesystem::path& path, std::string_view bytes);
   [[nodiscard]] bool write_rest(const std::filesystem::path& path, std::string_view bytes, std::size_t disk_base,
@@ -105,13 +109,22 @@ class WriteTargetHandle {
   void close() noexcept;
 
  private:
-  WriteTargetHandle(std::uintptr_t raw, std::optional<FileIdentity> identity, bool created_new) noexcept
-      : raw_(raw), open_(true), created_new_(created_new), identity_(identity) {}
+  WriteTargetHandle(std::uintptr_t raw, std::optional<FileIdentity> identity, bool created_new, bool can_read_prefix,
+                    std::filesystem::path volume_root = {}) noexcept
+      : raw_(raw),
+        open_(true),
+        created_new_(created_new),
+        can_read_prefix_(can_read_prefix),
+        identity_(identity),
+        volume_root_(std::move(volume_root)) {}
 
   std::uintptr_t raw_ = 0;
   bool open_ = false;
   bool created_new_ = false;
+  bool can_read_prefix_ = false;
   std::optional<FileIdentity> identity_;
+  // Windows でボリューム跨ぎシンボリックリンク先が改名されても OpenFileById できるよう実ボリュームルートを保持（M-13）。
+  std::filesystem::path volume_root_;
 };
 
 struct WriteTargetHandle::Opened {

@@ -67,8 +67,10 @@ std::size_t trim_flushed_prefix(Stream& stream) {
 }
 
 bool reclaimable_prefix(const Stream& stream) noexcept {
+  // 非通常ファイルは読戻し不要で回収を許可し、書込専用通常ファイルは read_prefix 失敗を防ぐため抑止する（H-2・M-13）。
   return stream.kind == Stream::Kind::File && stream.mode != Stream::Mode::Read &&
-         stream.sink.has_value() && !stream.overwrite && stream.on_disk > 0 && stream.on_disk >= stream.bom_bytes;
+         stream.sink.has_value() && !stream.overwrite && stream.on_disk > 0 && stream.on_disk >= stream.bom_bytes &&
+         (!stream.sink->identity().has_value() || stream.sink->can_read_prefix());
 }
 
 // 読み戻した先頭 [0, restored_prefix) を noexcept で反映し、base_* と on_disk を先頭基準へ戻す。

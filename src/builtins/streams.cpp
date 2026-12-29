@@ -434,10 +434,9 @@ bool open_write_target(Impl& machine, const Goal& goal, Cell source, const std::
   if (target_id != nullptr) {
     commit_staged_writers(machine, staged_writers);
     mark_truncated_writers(machine, *target_id);
-    made.sink.emplace(std::move(target));
-  } else {
-    target.close();
   }
+  // 非通常ファイル（FIFO・/dev/null 等）も開いたハンドルを保持し、未保存差分だけを順次書き出す（H-2）。
+  made.sink.emplace(std::move(target));
   commit_staged_readers(machine, staged_readers);
   return false;
 }
