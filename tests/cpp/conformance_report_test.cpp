@@ -163,7 +163,7 @@ void check_side_only(const std::filesystem::path& root) {
   mosa_test::check(write_text(prolog / "unbounded" / "tests.lgt", "% test(nope, true).\n"), "write unbounded");
   // 別欄は tests.lgt だけを数える。test( を含む別の名前のファイルは読まない（範囲の外の木でも）。
   mosa_test::check(write_text(prolog / "unicode" / "encodings" / "skip.txt", "test(nope, true).\n"), "write skip");
-  mosa_test::check(write_text(report, "OLD\n"), "seed report");
+  mosa_test::check(write_text(report, std::string{kBanner} + "\nOLD\n"), "seed report");
   const int code = mosa::run_iso_suite(suite.string(), report.string());
   mosa_test::check(code == 1, "side returns 1");
   const std::string body = read_text(report);
