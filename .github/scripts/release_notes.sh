@@ -37,18 +37,109 @@ fi
 
 # 「](先)」の先が http://、https://、#、mailto: のどれでもなければ、タグの木の URL を前に付ける。] ( ) を角括弧で
 # 書くのは、\] や \( の意味が awk の実装で違いうるため（ランナーは mawk、手元の macOS は BSD awk）。
+# コードスパン（同じ個数のバッククォートで囲まれた区間）とフェンスコードブロック内は書き換えない。
 base="https://github.com/SilentMalachite/mosa-prolog/blob/v${version}/"
 section=$(printf '%s\n' "$section" | awk -v base="$base" '
-  {
-    rest = $0
-    out = ""
-    while (match(rest, /[]][(][^)]*[)]/)) {
-      target = substr(rest, RSTART + 2, RLENGTH - 3)
-      if (target !~ /^(http:\/\/|https:\/\/|#|mailto:)/) target = base target
-      out = out substr(rest, 1, RSTART - 1) "](" target ")"
-      rest = substr(rest, RSTART + RLENGTH)
+  function fence_run(line, ch,    i, len, k, rest) {
+    len = length(line)
+    i = 1
+    while (i <= len && i <= 4 && substr(line, i, 1) == " ") i++
+    if (i > 4) return 0
+    k = 0
+    while (i + k <= len && substr(line, i + k, 1) == ch) k++
+    if (k < 3) return 0
+    # 情報文字列に ` を含む行（1 行の ```code``` 等）はフェンス開始ではなくインラインコードスパンへ回す。
+    if (ch == "`") {
+      rest = substr(line, i + k)
+      if (index(rest, "`") > 0) return 0
     }
-    print out rest
+    return k
+  }
+  function is_fence_close(line, ch, min_len,    i, len, k, rest) {
+    len = length(line)
+    i = 1
+    while (i <= len && i <= 4 && substr(line, i, 1) == " ") i++
+    if (i > 4) return 0
+    k = 0
+    while (i + k <= len && substr(line, i + k, 1) == ch) k++
+    if (k < min_len) return 0
+    rest = substr(line, i + k)
+    return rest ~ /^[ \t\r]*$/
+  }
+  function rewrite_links(seg,    out, target) {
+    out = ""
+    while (match(seg, /[]][(][^)]*[)]/)) {
+      target = substr(seg, RSTART + 2, RLENGTH - 3)
+      if (target !~ /^(http:\/\/|https:\/\/|#|mailto:)/) target = base target
+      out = out substr(seg, 1, RSTART - 1) "](" target ")"
+      seg = substr(seg, RSTART + RLENGTH)
+    }
+    return out seg
+  }
+  function find_closing_ticks(line, start, tick_len,    len, j, r) {
+    len = length(line)
+    j = start
+    while (j <= len) {
+      if (substr(line, j, 1) != "`") {
+        j++
+        continue
+      }
+      r = 0
+      while (j + r <= len && substr(line, j + r, 1) == "`") r++
+      if (r == tick_len) return j
+      j += r
+    }
+    return 0
+  }
+  function rewrite_line(line,    len, pos, plain, out, k, close_at) {
+    len = length(line)
+    pos = 1
+    plain = ""
+    out = ""
+    while (pos <= len) {
+      if (substr(line, pos, 1) != "`") {
+        plain = plain substr(line, pos, 1)
+        pos++
+        continue
+      }
+      k = 0
+      while (pos + k <= len && substr(line, pos + k, 1) == "`") k++
+      close_at = find_closing_ticks(line, pos + k, k)
+      if (close_at > 0) {
+        out = out rewrite_links(plain) substr(line, pos, close_at + k - pos)
+        plain = ""
+        pos = close_at + k
+      } else {
+        plain = plain substr(line, pos, k)
+        pos += k
+      }
+    }
+    return out rewrite_links(plain)
+  }
+  {
+    if (fence_ch != "") {
+      print $0
+      if (is_fence_close($0, fence_ch, fence_len)) {
+        fence_ch = ""
+        fence_len = 0
+      }
+      next
+    }
+    n = fence_run($0, "`")
+    if (n > 0) {
+      fence_ch = "`"
+      fence_len = n
+      print $0
+      next
+    }
+    n = fence_run($0, "~")
+    if (n > 0) {
+      fence_ch = "~"
+      fence_len = n
+      print $0
+      next
+    }
+    print rewrite_line($0)
   }
 ')
 printf '%s\n' "$section"
