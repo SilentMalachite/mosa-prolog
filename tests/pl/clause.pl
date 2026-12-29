@@ -41,6 +41,10 @@ test(clause_number, clause(1, Y), error(type_error(callable, 1))).
 test(clause_body, clause(insect(X), 1), error(type_error(callable, 1))).
 test(clause_builtin, clause(true, B), error(permission_error(access, private_procedure, true/0))).
 test(clause_builtin_body, clause(true, 1), error(type_error(callable, 1))).
+test(clause_neck2, clause((a :- b), B), error(permission_error(access, private_procedure, (:-)/2))).
+test(clause_neck1, clause((:- a), B), error(permission_error(access, private_procedure, (:-)/1))).
+test(clause_neck_body, clause((a :- b), 1), error(type_error(callable, 1))).
+test(clause_neck_user, clause(user:(a :- b), B), error(permission_error(access, private_procedure, (:-)/2))).
 test(clause_missing, clause(no_such_pred_phase3(X), B), fail).
 test(clause_empty, clause(none(X), B), fail).
 test(clause_asserta, (asserta(insect(gnat)), clause(insect(X), true)), solutions([X = gnat, X = ant, X = bee])).

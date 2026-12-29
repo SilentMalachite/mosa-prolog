@@ -211,6 +211,10 @@ void abolish_stale(Impl& machine, const std::vector<PredKey>& keys, const std::v
     begin_definition(machine, *predicate, true);
     predicate->abolished = true;
     predicate->dynamic = true;
+    predicate->seen = false;
+    predicate->dynamic_declared = false;
+    predicate->meta.clear();
+    predicate->meta_declared = false;
   }
   if (erased.empty()) return;
   std::sort(erased.begin(), erased.end(), less);

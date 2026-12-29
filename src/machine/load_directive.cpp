@@ -191,13 +191,13 @@ bool mark_dynamic(Impl& machine, LoadSnapshots& snapshots, PredKey key) {
   }
   Predicate* predicate = find_pred(machine, key);
   // 宣言で作る述語も局所の述語である。取り込みとぶつかる順序によらず同じエラーにする。
-  if (predicate == nullptr) {
+  if (predicate == nullptr || predicate->abolished) {
     if (const auto formal = check_local(machine, key.module, name, arity)) {
       fail_load(machine, write_term(machine.heap, machine.operators, *formal, {}, {}));
       return false;
     }
   }
-  if (predicate != nullptr && !predicate->dynamic && !predicate->clauses.empty()) {
+  if (predicate != nullptr && !predicate->abolished && !predicate->dynamic && !predicate->clauses.empty()) {
     fail_load(machine, message_text(machine, "static_to_dynamic"));
     return false;
   }
@@ -215,13 +215,20 @@ bool mark_dynamic(Impl& machine, LoadSnapshots& snapshots, PredKey key) {
     note_defined(machine, snapshots, made, false);
     return true;
   }
-  if (predicate->abolished) begin_definition(machine, *predicate, false);
+  if (predicate->abolished) {
+    begin_definition(machine, *predicate, false);
+    predicate->abolished = false;
+    predicate->seen = false;
+    predicate->meta.clear();
+    predicate->meta_declared = false;
+    adopt_meta(machine, *predicate);
+    sweep_dead(machine, *predicate);
+  }
   // 宣言のたびに書き留める。別のファイルが同じ読み込みで宣言し直すと、後のファイルのものになる（L11 の Codex
   // レビュー P2）。
   note_defined(machine, snapshots, *predicate, false);
   predicate->dynamic = true;
   predicate->dynamic_declared = true;
-  predicate->abolished = false;
   return true;
 }
 

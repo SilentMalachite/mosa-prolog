@@ -197,9 +197,11 @@ void revive(Impl& machine, Predicate& predicate) {
   if (!predicate.abolished) return;
   begin_definition(machine, predicate, true);
   predicate.abolished = false;
+  predicate.seen = false;
   predicate.dynamic = true;
   predicate.dynamic_declared = false;
   predicate.meta.clear();
+  predicate.meta_declared = false;
   adopt_meta(machine, predicate);
 }
 
@@ -211,8 +213,13 @@ void abolish_open(Impl& machine, Predicate& predicate) {
     return;
   }
   // 枠を残しても定義は無くなる。失敗した読み込みが、abolish の前の写しをこの枠へ戻さないようにする（ADR 0017）。
+  // 表から消した場合と揃えるため、古い宣言印や meta 情報もここで落とす（H-5）。
   begin_definition(machine, predicate, true);
   predicate.abolished = true;
+  predicate.seen = false;
+  predicate.dynamic_declared = false;
+  predicate.meta.clear();
+  predicate.meta_declared = false;
 }
 
 bool unify_stored(Impl& machine, const Clause& clause, const ClauseView& view) {

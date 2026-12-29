@@ -71,7 +71,7 @@ bool declare_meta(Impl& machine, LoadSnapshots& snapshots, Cell head) {
                                                 cell_functor(machine, key.name, key.arity)));
   }
   Predicate* predicate = find_pred(machine, key);
-  if (predicate == nullptr) {
+  if (predicate == nullptr || predicate->abolished) {
     if (const auto conflict = check_local(machine, key.module, key.name, key.arity)) {
       return fail_with(machine, *conflict);
     }

@@ -87,18 +87,20 @@ Cell skip_module(const Impl& machine, Cell term) {
 }
 
 Predicate* owned_pred(Impl& machine, std::uint32_t& module, std::uint32_t& name, std::uint16_t arity) {
-  if (Predicate* own = find_pred(machine, PredKey{module, name, arity})) return own;
+  Predicate* own = find_pred(machine, PredKey{module, name, arity});
+  if (own != nullptr && !own->abolished) return own;
   const Module* target = find_module(machine, module);
-  if (target == nullptr) return nullptr;
-  // 明示の取り込みだけをたどる。既定の取り込み元まで行くと、モジュールの assert が user を書き換える。
-  for (const Import& item : target->imports) {
-    if (item.alias != name || item.arity != arity) continue;
-    // 取り込み元に定義がまだ無くても、作る先は取り込み元。ここで作ると取り込みを局所の述語が隠す。
-    module = item.from;
-    name = item.name;
-    return find_pred(machine, PredKey{item.from, item.name, arity});
+  if (target != nullptr) {
+    // 明示の取り込みだけをたどる。既定の取り込み元まで行くと、モジュールの assert が user を書き換える。
+    for (const Import& item : target->imports) {
+      if (item.alias != name || item.arity != arity) continue;
+      // 取り込み元に定義がまだ無くても、作る先は取り込み元。ここで作ると取り込みを局所の述語が隠す。
+      module = item.from;
+      name = item.name;
+      return find_pred(machine, PredKey{item.from, item.name, arity});
+    }
   }
-  return nullptr;
+  return own;
 }
 
 Cell named_head(Impl& machine, Cell term, std::uint32_t name) {

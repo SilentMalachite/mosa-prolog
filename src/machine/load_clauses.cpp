@@ -162,19 +162,38 @@ void remember_pred(const Impl& machine, LoadSnapshots& snapshots, PredKey key, c
 }
 
 // 節は module に入る。頭部に M: が無ければ読み込み中のモジュールで、module/2 の無いテキストでは user。
+namespace {
+
+// abolish 済みの枠を新しい読み込み定義に使い直す。旧 meta 情報を捨てて保留中の meta_predicate を引き取る。
+void revive_loaded_pred(Impl& machine, Predicate& predicate) {
+  // ADR 0008。abolish 済みの枠を新しい定義に使い直す。死んだ節は開いた走査のために残す。
+  begin_definition(machine, predicate, false);
+  predicate.abolished = false;
+  predicate.dynamic = predicate.dynamic_declared;
+  predicate.meta.clear();
+  predicate.meta_declared = false;
+  adopt_meta(machine, predicate);
+  // 開いた走査が届かない死んだ節を一度に消す。sweep_dead は述語を表から消さないので、index は外れない。
+  sweep_dead(machine, predicate);
+}
+
+}  // namespace
+
 bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshots& snapshots,
                 std::optional<PredKey>& last, const std::vector<Apart>& apart) {
   const auto name = head_name(clause);
   const auto arity = head_arity(clause);
   Predicate* found = find_pred(machine, PredKey{module, name, arity});
-  // 失敗した読み込みは、この節を足す前の述語へ戻す。
-  remember_pred(machine, snapshots, PredKey{module, name, arity}, found);
-  if (found == nullptr) {
-    // 取り込んだ名前と同じ局所の述語は作らない（iso-notes 第5節の取り込みの衝突）。
+  // 取り込んだ名前と同じ局所の述語は作らない（iso-notes 第5節の取り込みの衝突）。abolished 墓標でも検証する（H-5）。
+  if (found == nullptr || found->abolished) {
     if (const auto formal = check_local(machine, module, name, arity)) {
       fail_load(machine, write_term(machine.heap, machine.operators, *formal, {}, {}));
       return false;
     }
+  }
+  // 失敗した読み込みは、この節を足す前の述語へ戻す。
+  remember_pred(machine, snapshots, PredKey{module, name, arity}, found);
+  if (found == nullptr) {
     Predicate created;
     created.module = module;
     created.name = name;
@@ -187,19 +206,13 @@ bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshot
   // last は直前に節を足した述語の名前。印（seen）と同じく名前で持つ。添字で持つと、間の consult が述語を表から
   // 消したとき、同じ述語の続きの節を離れた節と取り違える（M19 で見つけた不具合）。
   const bool next_to = last && last->module == module && last->name == name && last->arity == arity;
-  if (predicate.seen && !next_to && !allows_gap(apart, PredKey{module, name, arity})) {
+  if (!predicate.abolished && predicate.seen && !next_to && !allows_gap(apart, PredKey{module, name, arity})) {
     const std::string indicator = std::string(machine.atoms.name(name)) + "/" + std::to_string(arity);
     fail_load(machine, message_text(machine, "clauses_apart", {indicator}));
     return false;
   }
   if (predicate.abolished) {
-    // ADR 0008。abolish 済みの枠を新しい定義に使い直す。死んだ節は開いた走査のために残す。
-    begin_definition(machine, predicate, false);
-    predicate.abolished = false;
-    predicate.dynamic = predicate.dynamic_declared;
-    if (!predicate.meta_declared) predicate.meta.clear();
-    // 開いた走査が届かない死んだ節を一度に消す。sweep_dead は述語を表から消さないので、index は外れない。
-    sweep_dead(machine, predicate);
+    revive_loaded_pred(machine, predicate);
   } else if (!predicate.seen && live_count(predicate) > 0) {
     // 死んだ節だけの述語は空の述語と同じに扱う。死んだ節は開いた走査のためだけにあり、置き換えても消すものは無く、
     // 走査は後から足す節を見ない。分けると、選択点の確かめと dynamic を戻すかが、開いた走査がまだ節を持つかで

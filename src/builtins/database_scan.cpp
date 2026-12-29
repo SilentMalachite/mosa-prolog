@@ -126,7 +126,8 @@ void run_clause(Impl& machine, const Goal& goal) {
   std::uint32_t module = 0;
   if (!clause_head_ok(machine, goal, indicator, module)) return;
   const Predicate* predicate = owned_pred(machine, module, indicator.name, indicator.arity);
-  if (is_builtin_procedure(machine, indicator.name, indicator.arity)) {
+  if (is_builtin_procedure(machine, indicator.name, indicator.arity) ||
+      neck_static(machine, indicator.name, indicator.arity)) {
     raise_private(machine, goal, indicator.name, indicator.arity);
     return;
   }

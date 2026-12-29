@@ -126,7 +126,8 @@ std::optional<Cell> add_import(Impl& machine, std::uint32_t into, const Import& 
       (is_builtin_procedure(machine, item.alias, item.arity) || neck_static(machine, item.alias, item.arity))) {
     return conflict(machine, item.from, item.name, item.arity);
   }
-  if (find_pred(machine, PredKey{into, item.alias, item.arity}) != nullptr) {
+  if (const Predicate* own = find_pred(machine, PredKey{into, item.alias, item.arity});
+      own != nullptr && !own->abolished) {
     return conflict(machine, item.from, item.name, item.arity);
   }
   Module* target = find_module(machine, into);

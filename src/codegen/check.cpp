@@ -219,7 +219,8 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
                                  (from != nullptr && (from->untaken_branch || from->skipped_goal));
       if (maybe_runtime != untaken) continue;
       // 組込を公開し直す export（library(lists) の length/2。SPEC 第5節の表）は定義がある物とみなす。
-      if (find_pred(machine, key) != nullptr || declared_only(machine, key.module, key.name, key.arity) ||
+      const Predicate* found = find_pred(machine, key);
+      if ((found != nullptr && !found->abolished) || declared_only(machine, key.module, key.name, key.arity) ||
           is_builtin_procedure(machine, key.name, key.arity)) {
         continue;
       }
@@ -239,7 +240,7 @@ std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,
   for (const TranslationLog::Site& site : log.sites) {
     if (log.files[site.file].library) continue;
     const Predicate* predicate = find_pred(machine, site.pred);
-    if (predicate == nullptr || site.clause >= predicate->clauses.size()) continue;
+    if (predicate == nullptr || predicate->abolished || site.clause >= predicate->clauses.size()) continue;
     std::vector<PredKey> goals;
     collect_goals(machine, *predicate->clauses[site.clause].body, site.pred.module, dot, goals);
     std::vector<std::string> seen;

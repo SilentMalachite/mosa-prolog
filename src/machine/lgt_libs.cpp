@@ -33,7 +33,8 @@ Cell local_names(Impl& impl, const Module& library) {
   Heap& heap = impl.heap;
   Cell list = heap.atom(impl.atoms.intern("[]"));
   for (auto key = library.exports.rbegin(); key != library.exports.rend(); ++key) {
-    if (find_pred(impl, PredKey{impl.user_module, key->name, key->arity}) == nullptr) continue;
+    const Predicate* own = find_pred(impl, PredKey{impl.user_module, key->name, key->arity});
+    if (own == nullptr || own->abolished) continue;
     const std::array<Cell, 2> parts{heap.atom(key->name), heap.integer(key->arity)};
     list = heap.list(heap.structure(impl.atoms.intern("/"), parts), list);
   }

@@ -470,7 +470,7 @@ void respell_spies(Impl& machine) {
 
 namespace {
 
-// resolve_user と同じく、ローカル述語があれば abolished でもそこで探索を止めて書き換え先 spy と照合する（BUG-12B）。
+// resolve_user と同じく、abolished 墓標は未存在として扱い探索を止めない（H-5）。
 bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& target) {
   if (old.arity != target.arity) return false;
   if (old.module == target.module && old.name == target.name) return true;
@@ -479,8 +479,9 @@ bool resolves_to_target(const Impl& machine, const SpyKey& old, const SpyKey& ta
   }
   std::uint32_t current = old.module;
   for (std::size_t step = 0; step <= machine.modules.size(); ++step) {
-    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity}); own != nullptr) {
-      return !own->abolished && own->module == target.module && own->name == target.name;
+    if (const Predicate* own = find_pred(machine, PredKey{current, old.name, old.arity});
+        own != nullptr && !own->abolished) {
+      return own->module == target.module && own->name == target.name;
     }
     const Module* module = find_module(machine, current);
     if (module == nullptr) return false;

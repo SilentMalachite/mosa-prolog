@@ -263,6 +263,13 @@ target_include_directories(reconsult_test PRIVATE tests/cpp src)
 target_link_libraries(reconsult_test PRIVATE mosa_lib)
 target_compile_definitions(reconsult_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME reconsult COMMAND $<TARGET_FILE:reconsult_test>)
+# Review 0.5.9 H-5: abolished 墓標の未存在扱い統一（resolve_user / add_import / owned_pred / meta / dynamic / lgt_libs / check）。
+add_executable(abolished_tombstone_test tests/cpp/abolished_tombstone_test.cpp)
+target_include_directories(abolished_tombstone_test PRIVATE tests/cpp src)
+target_link_libraries(abolished_tombstone_test PRIVATE mosa_lib)
+target_compile_definitions(abolished_tombstone_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME abolished_tombstone COMMAND $<TARGET_FILE:abolished_tombstone_test>)
+set_tests_properties(abolished_tombstone PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 # Muse のレビューの中。壊れた docs/agreement.json を捨てて書き直す。
 add_executable(agreement_json_test tests/cpp/agreement_json_test.cpp)
 target_include_directories(agreement_json_test PRIVATE tests/cpp src)
