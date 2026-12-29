@@ -3,10 +3,13 @@
 #include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 #include "mosa/path_text.hpp"
+#include "platform/file_identity_internal.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -97,6 +100,79 @@ void check_null_device_reposition() {
   mosa_test::check(r_true.kind == mosa::StopKind::Success, "h2: null device read rejects explicit reposition(true)");
 }
 
+void check_null_device_read_alias_conflict() {
+  auto machine = mosa::Machine::create(16384);
+  const auto check_dev = [&](std::string_view raw_dev, const std::string& label) {
+    const std::string dev = prolog_path(mosa::path_from_utf8(raw_dev));
+    const auto std_alias = machine->query(
+        "catch(open(" + dev + ", read, _, [alias(user_input)]), error(E, _), true), "
+        "E == permission_error(open, source_sink, alias(user_input)).");
+    mosa_test::check(std_alias.kind == mosa::StopKind::Success,
+                     "h2: " + label + " read alias(user_input) conflict reports alias error");
+    const auto dup_alias = machine->query(
+        "open(" + dev + ", read, S, [alias(null_r)]), "
+        "catch(open(" + dev + ", read, _, [alias(null_r)]), error(E, _), true), "
+        "E == permission_error(open, source_sink, alias(null_r)), close(S).");
+    mosa_test::check(dup_alias.kind == mosa::StopKind::Success,
+                     "h2: " + label + " duplicate read alias reports alias error");
+  };
+  check_dev(kNullDevice, "null device");
+  if (std::string_view{kNullDevice} == "NUL") {
+    // Windows の \\.\NUL は GetFileAttributesW がデバイス未対応エラーを返すため、実在判定フォールバックも検証する。
+    check_dev("\\\\.\\NUL", "device-namespace NUL");
+    const std::string dev_ns = prolog_path(mosa::path_from_utf8("\\\\.\\NUL"));
+    const auto dev_repo = machine->query(
+        "catch(open(" + dev_ns + ", read, _, [reposition(true)]), error(E, _), true), "
+        "E == permission_error(open, source_sink, " + dev_ns + ").");
+    mosa_test::check(dev_repo.kind == mosa::StopKind::Success,
+                     "h2: device-namespace NUL read rejects explicit reposition(true)");
+  }
+}
+
+void check_win_pipe_path_classifier() {
+  using mosa::file_identity_detail::is_win_pipe_path;
+  for (const std::wstring_view path : {
+           std::wstring_view{L"\\\\.\\pipe\\mosa"},
+           std::wstring_view{L"\\\\?\\pipe\\mosa"},
+           std::wstring_view{L"\\\\server\\pipe\\mosa"},
+           std::wstring_view{L"\\\\?\\UNC\\server\\pipe\\mosa"},
+           std::wstring_view{L"\\\\.\\UNC\\server\\pipe\\mosa"},
+           std::wstring_view{L"//?/unc/srv/PIPE/nested/name"},
+           std::wstring_view{L"//./PiPe/a"},
+           std::wstring_view{L"//srv/PIPE/a"},
+           std::wstring_view{L"\\\\?\\UNC\\pipe\\pipe\\a"},
+           std::wstring_view{L"\\\\.\\pipe\\"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\pipe\\"},
+       }) {
+    const std::wstring owned{path};
+    mosa_test::check(is_win_pipe_path(owned), "win pipe path must match");
+  }
+  for (const std::wstring_view path : {
+           std::wstring_view{L""},
+           std::wstring_view{L"NUL"},
+           std::wstring_view{L"\\\\.\\NUL"},
+           std::wstring_view{L"\\\\.\\pipe"},
+           std::wstring_view{L"\\\\server\\pipe"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\pipe"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\share\\a"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\share\\pipe\\a"},
+           std::wstring_view{L"\\\\?\\UNC\\pipe\\a\\b"},
+           std::wstring_view{L"\\\\?\\UNC\\\\pipe\\a"},
+           std::wstring_view{L"\\\\srv\\UNC\\host\\pipe\\a"},
+           std::wstring_view{L"\\\\.\\pipex\\a"},
+           std::wstring_view{L"\\\\?\\UNC\\srv\\pipex\\a"},
+           std::wstring_view{L"\\\\\\pipe\\a"},
+           std::wstring_view{L"\\\\?\\C:\\pipe\\a"},
+           std::wstring_view{L"C:\\pipe\\a"},
+           std::wstring_view{L"/pipe/a"},
+       }) {
+    const std::wstring owned{path};
+    mosa_test::check(!is_win_pipe_path(owned), "non-pipe path must not match");
+  }
+  mosa_test::check(is_win_pipe_path(std::string{"\\\\?\\UNC\\srv\\pipe\\mosa"}), "utf8 unc pipe matches");
+  mosa_test::check(!is_win_pipe_path(std::string{"\\\\.\\NUL"}), "utf8 NUL does not match");
+}
+
 void check_write_only_regular_skips_reclaim(const std::filesystem::path& path,
                                             const std::filesystem::path& peer_path) {
   FileCleanup guard_target{path};
@@ -150,6 +226,8 @@ int main() {
   check_null_device_sink_and_reclaim();
   check_null_device_dual_and_bom();
   check_null_device_reposition();
+  check_null_device_read_alias_conflict();
+  check_win_pipe_path_classifier();
   check_write_only_regular_skips_reclaim(dir / "m13_write_only.txt", dir / "m13_peer.txt");
   return mosa_test::failures();
 }
