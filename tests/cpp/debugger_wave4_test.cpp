@@ -150,6 +150,41 @@ void check_m7_heap_limit_and_portray_halt() {
   mosa_test::check(machine->query("portray_ok(yes).").kind == mosa::StopKind::Success, "m7 query after portray halt");
 }
 
+// M-7: 埋め込み API の Machine::halt()（halt_pending）直後に next() を挟まず consult/load_program しても
+// 選択点・後始末・ヒープを破棄して成功し、元の halt_code（または新ディレクティブの halt）を保つ。
+void check_m7_after_embedding_halt() {
+  const auto file = tmp_file("w4_m7_embed_halt.pl");
+  write_file(file, "p(1).\np(2).\nq(1).\n");
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  impl.message_lang = mosa::MessageLanguage::En;
+  mosa_test::check(machine->load_program(":- dynamic(ran_cleanup/0).\n").ok, "m7 embed load ran_cleanup");
+  mosa_test::check(machine->consult(mosa::utf8_from_path(file)), "m7 embed load");
+  const auto first = machine->query("setup_call_cleanup(true, p(X), assertz(ran_cleanup)).");
+  mosa_test::check(first.kind == mosa::StopKind::Success && first.more, "m7 embed open choice");
+  machine->halt(17);
+  write_file(file, "p(after_embed).\n");
+  mosa_test::check(machine->consult(mosa::utf8_from_path(file)), "m7 embed consult succeeds without next()");
+  mosa_test::check(machine->load_program("p(after_embed_load).\n").ok, "m7 embed load_program succeeds");
+  const auto next = machine->next();
+  mosa_test::check(next.kind == mosa::StopKind::Halt && next.halt_code == 17, "m7 embed next keeps halt(17)");
+  mosa_test::check(machine->query("p(after_embed_load), \\+ current_predicate(q/1), \\+ ran_cleanup.").kind ==
+                       mosa::StopKind::Success,
+                   "m7 embed query sees new definition and cleanup did not run");
+  // halt_pending 中の load_program 内で新たな halt(5) が発生した場合は新しい halt_code が優先される。
+  const auto open2 = machine->query("(X = 1 ; X = 2).");
+  mosa_test::check(open2.kind == mosa::StopKind::Success && open2.more, "m7 embed open2");
+  machine->halt(17);
+  mosa_test::check(!machine->load_program(":- halt(5).\n").ok, "m7 embed directive halt(5) stops load");
+  const auto next2 = machine->next();
+  mosa_test::check(next2.kind == mosa::StopKind::Halt && next2.halt_code == 5 && !impl.halt_pending,
+                   "m7 embed directive halt(5) overrides old halt_pending(17)");
+  mosa_test::check(machine->query("p(after_embed_load).").kind == mosa::StopKind::Success,
+                   "m7 embed query runs after directive halt(5)");
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
+}
+
 // M-8: 未定義の別名取り込み述語への spy が取り込み元へ解決され leap で止まり、両名で nospy できる。
 void check_m8_alias_spy_undefined() {
   const auto mod_file = tmp_file("w4_m8_mod.pl");
@@ -368,7 +403,51 @@ void check_m8_abolish_updates_spy_via() {
   std::filesystem::remove(m2_file, ec);
 }
 
-// M-10: dbg_native を native 接続とインタプリタの 2 系統で構築し、5 述語すべての接続を確認する。
+// M-8: 読み込み途中（finish_load 前）の add_clause・mark_dynamic（新規作成・墓標復活の計 4 経路）でも
+// respell_spies が走り、同一読み込み内の後続ディレクティブで default_import 越しの別名 spy が止まる。
+void check_m8_mid_load_directive_updates_spy_via() {
+  const auto m1_file = tmp_file("w4_m8_mid_m1.pl");
+  const auto m2_file = tmp_file("w4_m8_mid_m2.pl");
+  write_file(m1_file, ":- module(m8_mid1, [other/1]).\n");
+  write_file(m2_file, ":- module(m8_mid2, []).\n");
+  const std::string setup = ":- use_module(" + prolog_path(m1_file) + ", [other/1 as p]).\n"
+                            ":- use_module(" + prolog_path(m2_file) + ", []).\n";
+  for (const bool is_dynamic : {false, true}) {
+    for (const bool via_tombstone : {false, true}) {
+      auto machine = make_machine();
+      auto& impl = mosa::engine_impl(*machine);
+      std::string ports;
+      attach_creep(*machine, ports);
+      std::ostringstream err;
+      std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+      bool ok = machine->load_program(setup).ok;
+      if (via_tombstone) {
+        ok = ok && machine->query("m8_mid1:assertz(other(a)), m8_mid1:assertz(other(b)).").kind ==
+                       mosa::StopKind::Success;
+        const auto open = machine->query("m8_mid1:other(X).");
+        ok = ok && open.kind == mosa::StopKind::Success && open.more &&
+             machine->load_program(":- abolish(m8_mid1:other/1).\n").ok;
+      }
+      ok = ok && machine->query("spy(m8_mid2:p/1).").kind == mosa::StopKind::Success;
+      const auto* before =
+          mosa::find_pred(impl, mosa::PredKey{impl.atoms.intern("m8_mid1"), impl.atoms.intern("other"), 1});
+      mosa_test::check(via_tombstone ? (before != nullptr && before->abolished) : (before == nullptr),
+                       "m8 mid-load precondition state");
+      const std::string prog =
+          is_dynamic ? ":- dynamic(m8_mid1:other/1).\n:- debug, (m8_mid1:other(ok) -> true ; true).\n"
+                     : "m8_mid1:other(ok).\n:- debug, m8_mid1:other(ok).\n";
+      ok = ok && machine->load_program(prog).ok;
+      std::cerr.rdbuf(saved);
+      const std::string_view end_port = is_dynamic ? " Fail: (1) other(ok) ? " : " Exit: (1) other(ok) ? ";
+      mosa_test::check(ok && ports.find(" Call: (1) other(ok) ? ") != std::string::npos &&
+                           ports.find(end_port) != std::string::npos,
+                       "m8 mid-load updates spy via before directive, ports=[" + ports + "]");
+    }
+  }
+  std::error_code ec;
+  std::filesystem::remove(m1_file, ec);
+  std::filesystem::remove(m2_file, ec);
+}
 void make_dbg_native_pair(std::unique_ptr<mosa::Machine>& native, std::unique_ptr<mosa::Machine>& interp) {
   const std::string src =
       read_file_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "dbg_native.pl");
@@ -462,12 +541,14 @@ int main() {
   check_m7_after_halt();
   check_m7_after_abort();
   check_m7_heap_limit_and_portray_halt();
+  check_m7_after_embedding_halt();
   check_m8_alias_spy_undefined();
   check_m8_alias_spy_early_and_tombstone();
   check_m8_alias_spy_no_user_collision();
   check_m8_default_import_undef();
   check_m8_export_undef_call();
   check_m8_abolish_updates_spy_via();
+  check_m8_mid_load_directive_updates_spy_via();
   check_m10_inline_and_lib_ports();
   check_m10_mid_query_redo_native();
   return mosa_test::failures() == 0 ? 0 : 1;

@@ -193,6 +193,7 @@ bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshot
   }
   // 失敗した読み込みは、この節を足す前の述語へ戻す。
   remember_pred(machine, snapshots, PredKey{module, name, arity}, found);
+  const bool created_or_revived = found == nullptr || found->abolished;
   if (found == nullptr) {
     Predicate created;
     created.module = module;
@@ -221,6 +222,8 @@ bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshot
   }
   // 置き換え、multifile の追加、abolish 済みの枠の使い直しのどれでも、付けた生成関数の知らない節になる。
   detach_native(machine, predicate);
+  // 同一読み込み内の後続ディレクティブが finish_load より先に実行されても、別名 spy の via 解決を同期する（M-8）。
+  if (created_or_revived && !machine.debug.spies.empty()) respell_spies(machine);
   // 節ごとに渡し、同じ書き留めが続く間は note_defined が足さない。discontiguous か multifile の述語へ別のファイルが
   // 同じ読み込みで足すと後のファイルのものになり（L11 の Codex レビュー P2）、入れ子の consult の後で親が同じ述語の
   // 節を続けると親のものになる（同じ敵対的レビュー A5）。

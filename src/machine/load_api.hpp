@@ -25,10 +25,14 @@ void drop_run(Impl& machine);
 class HaltSetAside {
  public:
   explicit HaltSetAside(Impl& machine)
-      : machine_(machine), saved_(machine.halt_now), saved_abort_(machine.abort_now) {
+      : machine_(machine),
+        saved_(machine.halt_now),
+        saved_abort_(machine.abort_now),
+        saved_pending_(machine.halt_pending) {
     machine.halt_now = false;
     machine.abort_now = false;
-    if (saved_ || saved_abort_) {
+    machine.halt_pending = false;
+    if (saved_ || saved_abort_ || saved_pending_) {
       // 終了済み問い合わせの実行状態（選択点・ヒープ・束縛・保留後始末・開いた箱等）は二度と再開されない。
       // 残すと後続の consult/load_program の述語置換が predicate_running で誤失敗し、ヒープや保留後始末も
       // 持ち越すため、後始末を動かさずに drop_run でまとめて破棄する（M-7）。
@@ -39,6 +43,8 @@ class HaltSetAside {
   ~HaltSetAside() {
     machine_.halt_now = machine_.halt_now || saved_;
     machine_.abort_now = machine_.abort_now || saved_abort_;
+    // 読み込み中の指令が新たに halt_now を立てた場合は新しい終了コードを優先し、旧 halt_pending は戻さない。
+    if (!machine_.halt_now) machine_.halt_pending = machine_.halt_pending || saved_pending_;
   }
   HaltSetAside(const HaltSetAside&) = delete;
   HaltSetAside& operator=(const HaltSetAside&) = delete;
@@ -47,6 +53,7 @@ class HaltSetAside {
   Impl& machine_;
   bool saved_;
   bool saved_abort_;
+  bool saved_pending_;
 };
 
 // directory が空でなければ、相対の include はそのディレクトリから開く。

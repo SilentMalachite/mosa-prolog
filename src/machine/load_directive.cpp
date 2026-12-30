@@ -213,9 +213,12 @@ bool mark_dynamic(Impl& machine, LoadSnapshots& snapshots, PredKey key) {
     Predicate& made = add_predicate(machine, std::move(created));
     adopt_meta(machine, made);
     note_defined(machine, snapshots, made, false);
+    // 同一読み込み内の後続ディレクティブでも別名 spy の via 解決を同期する（M-8）。
+    if (!machine.debug.spies.empty()) respell_spies(machine);
     return true;
   }
-  if (predicate->abolished) {
+  const bool revived = predicate->abolished;
+  if (revived) {
     begin_definition(machine, *predicate, false);
     predicate->abolished = false;
     predicate->seen = false;
@@ -229,6 +232,7 @@ bool mark_dynamic(Impl& machine, LoadSnapshots& snapshots, PredKey key) {
   note_defined(machine, snapshots, *predicate, false);
   predicate->dynamic = true;
   predicate->dynamic_declared = true;
+  if (revived && !machine.debug.spies.empty()) respell_spies(machine);
   return true;
 }
 
