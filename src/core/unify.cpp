@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -130,6 +131,20 @@ void undo_attempt(Heap& heap, Attempt& attempt, std::size_t heap_mark) {
   heap.truncate(heap_mark);
 }
 
+// 毎回ちょうど必要サイズだけ reserve すると 1 要素ずつの連続追記が O(N^2) になるため、
+// 容量不足時だけ幾何級数的に拡張する（L-4）。
+template <typename T>
+void reserve_geometric(std::vector<T>& vec, std::size_t base, std::size_t extra) {
+  if (extra == 0) return;
+  const std::size_t max_size = vec.max_size();
+  if (extra > max_size - base) throw std::bad_alloc{};
+  const std::size_t need = base + extra;
+  if (need <= vec.capacity()) return;
+  const std::size_t cap = vec.capacity();
+  const std::size_t grown = cap == 0 ? std::size_t{8} : (cap > max_size / 2 ? max_size : cap * 2);
+  vec.reserve(std::max(grown, need));
+}
+
 bool unify_attempt(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_mark, Cell left, Cell right,
                    Attempt& attempt, std::vector<Cell>* bound = nullptr) {
   if (trail_mark > trail.slots.size() || heap_mark > heap.size()) [[unlikely]] std::abort();
@@ -140,8 +155,8 @@ bool unify_attempt(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t
       return false;
     }
     // trail 更新前に bound と trail の必要容量を先行確保し、例外時は変更前の要素を失わず巻き戻す（L-4）。
-    if (bound != nullptr) bound->reserve(bound->size() + attempt.undo.size());
-    trail.slots.reserve(trail_mark + attempt.keep.size());
+    if (bound != nullptr) reserve_geometric(*bound, bound->size(), attempt.undo.size());
+    reserve_geometric(trail.slots, trail_mark, attempt.keep.size());
     trail.slots.resize(trail_mark);
     trail.slots.insert(trail.slots.end(), attempt.keep.begin(), attempt.keep.end());
     if (bound != nullptr) {

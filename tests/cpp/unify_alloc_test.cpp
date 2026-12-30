@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -388,6 +389,44 @@ void check_seven_arg_shrink_mark_preserves_trail() {
   mosa_test::check(failures > 0 && succeeded, "shrink mark: exercised failures and succeeded");
 }
 
+// 1 要素ずつの連続 unify で trail.slots と bound が幾何級数的に拡張され、
+// 毎回再確保する O(N^2) に退化しないことを検証する。
+void check_trail_and_bound_geometric_growth() {
+  constexpr std::size_t kSteps = 4096;
+  mosa::AtomTable atoms;
+  mosa::Heap heap{atoms};
+  const mosa::Cell val = heap.atom(atoms.intern("ok"));
+  std::vector<mosa::Cell> vars;
+  vars.reserve(kSteps);
+  for (std::size_t i = 0; i < kSteps; ++i) vars.push_back(heap.fresh_ref());
+  const std::size_t heap_mark = heap.size();
+  mosa::Trail trail;
+  trail.mark = heap.data() + heap_mark;
+  std::vector<mosa::Cell> bound;
+  std::size_t last_trail_cap = trail.slots.capacity();
+  std::size_t last_bound_cap = bound.capacity();
+  std::size_t trail_grows = 0;
+  std::size_t bound_grows = 0;
+  bool all_ok = true;
+  for (std::size_t i = 0; i < kSteps; ++i) {
+    if (!mosa::unify(heap, trail, trail.slots.size(), heap_mark, vars[i], val, bound)) all_ok = false;
+    if (trail.slots.capacity() != last_trail_cap) {
+      ++trail_grows;
+      last_trail_cap = trail.slots.capacity();
+    }
+    if (bound.capacity() != last_bound_cap) {
+      ++bound_grows;
+      last_bound_cap = bound.capacity();
+    }
+  }
+  mosa_test::check(all_ok && trail.slots.size() == kSteps && bound.size() == kSteps,
+                   "geometric growth: all 4096 bindings recorded");
+  // cap=0→8 から 2 倍成長なら 4096 到達までの拡張回数は 10 回前後（余裕を見て 32 回以下を要求）。
+  mosa_test::check(trail_grows <= 32 && bound_grows <= 32,
+                   "geometric growth: capacity grows O(log N), got trail=" + std::to_string(trail_grows) +
+                       " bound=" + std::to_string(bound_grows));
+}
+
 }  // namespace
 
 int main() {
@@ -396,5 +435,6 @@ int main() {
   check_seven_arg_trail_and_bound_rollback();
   check_seven_arg_shrink_mark_preserves_trail();
   check_six_arg_rollback();
+  check_trail_and_bound_geometric_growth();
   return mosa_test::failures();
 }
