@@ -721,32 +721,34 @@ void check_broken_symlink_open_cleanup() {
   fresh(link2);
 }
 
-// H-6-1: 元の実体削除後にパスが壊れたシンボリックリンクへ差し替わった場合、append 再作成でリンク先を作らない。
+// H-6-1: 元の実体削除後にパスが壊れた・循環シンボリックリンクへ差し替わった場合、append 再作成でリンク先を作らず失敗する。
 void check_append_refuses_broken_symlink_recreate() {
   const auto path_a = tmp_path("wave7_h61_a.txt");
   const auto target = tmp_path("wave7_h61_missing.txt");
   const auto fs_a = mosa::path_from_utf8(path_a);
   const auto fs_target = mosa::path_from_utf8(target);
-  put_file(path_a, "INIT,");
-  fresh(target);
-  auto machine = mosa::Machine::create();
-  const auto opened = machine->query("open('" + path_a + "', append, _, [alias(h61_ap)]).");
-  mosa_test::check(opened.kind == mosa::StopKind::Success, "h61: open append");
-  fresh(path_a);
-  std::error_code ec;
-  std::filesystem::create_symlink(fs_target, fs_a, ec);
-  if (!ec) {
-    const auto res = machine->query("write(h61_ap, tail), catch((flush_output(h61_ap), fail), error(E, _), true), "
-                                    "nonvar(E), E = system_error.");
-    mosa_test::check(res.kind == mosa::StopKind::Success, "h61: flush raises system_error on broken symlink");
-    mosa_test::check(std::filesystem::symlink_status(fs_target, ec).type() == std::filesystem::file_type::not_found,
-                     "h61: broken symlink target is never created");
-    mosa_test::check(std::filesystem::is_symlink(std::filesystem::symlink_status(fs_a, ec)),
-                     "h61: broken symlink stays intact");
-    (void)machine->query("close(h61_ap, [force(true)]).");
+  for (const auto& dest : {fs_target, fs_a}) {
+    put_file(path_a, "INIT,");
+    fresh(target);
+    auto machine = mosa::Machine::create();
+    const auto opened = machine->query("open('" + path_a + "', append, _, [alias(h61_ap)]).");
+    mosa_test::check(opened.kind == mosa::StopKind::Success, "h61: open append");
+    fresh(path_a);
+    std::error_code ec;
+    std::filesystem::create_symlink(dest, fs_a, ec);
+    if (!ec) {
+      const auto res = machine->query("write(h61_ap, tail), catch((flush_output(h61_ap), fail), error(E, _), true), "
+                                      "nonvar(E), E = system_error.");
+      mosa_test::check(res.kind == mosa::StopKind::Success, "h61: flush raises system_error on broken/cyclic symlink");
+      mosa_test::check(std::filesystem::symlink_status(fs_target, ec).type() == std::filesystem::file_type::not_found,
+                       "h61: broken symlink target is never created");
+      mosa_test::check(std::filesystem::is_symlink(std::filesystem::symlink_status(fs_a, ec)),
+                       "h61: broken symlink stays intact");
+      (void)machine->query("close(h61_ap, [force(true)]).");
+    }
+    fresh(path_a);
+    fresh(target);
   }
-  fresh(path_a);
-  fresh(target);
 }
 
 }  // namespace

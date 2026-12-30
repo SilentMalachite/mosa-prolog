@@ -401,6 +401,18 @@ bool should_fallback_wronly(int err) noexcept {
   return err == EACCES || err == EPERM || err == ENXIO || err == EOPNOTSUPP || err == EINVAL;
 }
 
+// unlink 済み append 先のパスが元実体への追記フォールバックを拒否すべき差し替え先か判定する（H-6-1）。
+// lstat 失敗・ディレクトリ・壊れた／循環／解決不能／ディレクトリ先のシンボリックリンクでは false でなく失敗させる。
+bool path_rejects_append_fallback(const std::filesystem::path& path, std::filesystem::file_type ltype,
+                                  std::error_code lstat_ec) {
+  if (lstat_ec || ltype == std::filesystem::file_type::directory) return true;
+  if (ltype != std::filesystem::file_type::symlink) return false;
+  std::error_code target_ec;
+  const auto tstatus = std::filesystem::status(path, target_ec);
+  return target_ec || tstatus.type() == std::filesystem::file_type::not_found ||
+         tstatus.type() == std::filesystem::file_type::directory;
+}
+
 }  // namespace
 
 namespace file_identity_detail {
@@ -619,9 +631,9 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
   if (::fstat(fd, &st) != 0) return false;
   const bool before_matches = st.st_size >= 0 && static_cast<std::size_t>(st.st_size) == expected_before;
   if (st.st_nlink > 0) return append_fd_checked(fd, bytes.substr(on_disk), before_matches, expected_after, contiguous);
-  std::error_code ec;
-  const bool exists = std::filesystem::exists(path, ec);
-  if (!ec && !exists) {
+  std::error_code lstat_ec;
+  const auto lstatus = std::filesystem::symlink_status(path, lstat_ec);
+  if (lstatus.type() == std::filesystem::file_type::not_found) {
     // 元の実体が削除済みで回収済み先頭も失われている場合、不完全な再作成はせず失敗させる（BUG-11 レビュー M1）。
     if (disk_base > 0) return false;
     // 元の実体が削除済みで同じパスにも別ファイルが無ければ、m5_tail_gone 互換で O_EXCL 新規作成して復元する。
@@ -649,7 +661,7 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     contiguous = true;
     return true;
   }
-  if (std::filesystem::is_directory(path, ec) && !ec) return false;
+  if (path_rejects_append_fallback(path, lstatus.type(), lstat_ec)) return false;
   // 別ファイルへ差し替わった場合は、入れ替え先を汚染せず開いている元の実体へ追記する。
   return append_fd_checked(fd, bytes.substr(on_disk), before_matches, expected_after, contiguous);
 }

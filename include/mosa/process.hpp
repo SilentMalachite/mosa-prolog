@@ -48,7 +48,7 @@ void prepare_abort_probe();
     std::span<const std::pair<std::string, std::string>> set, std::span<const std::string> unset);
 
 // Windows の CreateProcessW（CREATE_UNICODE_ENVIRONMENT）に渡す環境の塊を作る。
-// 変数名の大文字小文字を無視した Unicode 昇順（大文字化コード単位順）に並べ、NAME=VALUE\0...\0（空時は \0\0）を返す（M-12）。
+// 大小無視の Unicode 昇順（大文字化コード単位順）に並べて重複名を後勝ち統合し、NAME=VALUE\0...\0（空時は \0\0）を返す（M-12）。
 [[nodiscard]] std::u16string windows_environment_block(std::span<const std::pair<std::string, std::string>> env);
 
 }

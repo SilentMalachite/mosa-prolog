@@ -53,30 +53,36 @@ bool valid_win_env_entry(std::string_view name, std::string_view value) {
   return name.find('\0') == std::string_view::npos && value.find('\0') == std::string_view::npos;
 }
 
-// UTF-8 1 文字を復号して UTF-16 へ追記する。不正バイト列・冗長符号・サロゲート・範囲外は U+FFFD にする。
-void append_utf16_from_utf8(std::string_view text, std::size_t& at, std::u16string& out) {
-  const auto byte = static_cast<unsigned char>(text[at]);
+struct Utf8Unit {
   char32_t code = 0xFFFD;
-  std::size_t width = 1;
+  unsigned char raw_invalid = 0;
+  bool valid = false;
+};
+
+// UTF-8 を 1 単位復号する。不正バイト・冗長符号・サロゲート・範囲外は valid=false かつ raw_invalid 保持で返す。
+Utf8Unit next_utf8_unit(std::string_view text, std::size_t& at) {
+  const auto byte = static_cast<unsigned char>(text[at]);
   auto cont = [&](std::size_t off) {
     return at + off < text.size() && (static_cast<unsigned char>(text[at + off]) & 0xC0) == 0x80;
   };
   if (byte < 0x80) {
-    code = byte;
-  } else if ((byte & 0xE0) == 0xC0 && cont(1)) {
+    ++at;
+    return {byte, 0, true};
+  }
+  if ((byte & 0xE0) == 0xC0 && cont(1)) {
     const char32_t candidate = (static_cast<char32_t>(byte & 0x1F) << 6) |
                                static_cast<char32_t>(static_cast<unsigned char>(text[at + 1]) & 0x3F);
     if (candidate >= 0x80U) {
-      code = candidate;
-      width = 2;
+      at += 2;
+      return {candidate, 0, true};
     }
   } else if ((byte & 0xF0) == 0xE0 && cont(1) && cont(2)) {
     const char32_t candidate = (static_cast<char32_t>(byte & 0x0F) << 12) |
                                (static_cast<char32_t>(static_cast<unsigned char>(text[at + 1]) & 0x3F) << 6) |
                                static_cast<char32_t>(static_cast<unsigned char>(text[at + 2]) & 0x3F);
     if (candidate >= 0x800U && (candidate < 0xD800U || candidate > 0xDFFFU)) {
-      code = candidate;
-      width = 3;
+      at += 3;
+      return {candidate, 0, true};
     }
   } else if ((byte & 0xF8) == 0xF0 && cont(1) && cont(2) && cont(3)) {
     const char32_t candidate = (static_cast<char32_t>(byte & 0x07) << 18) |
@@ -84,11 +90,15 @@ void append_utf16_from_utf8(std::string_view text, std::size_t& at, std::u16stri
                                (static_cast<char32_t>(static_cast<unsigned char>(text[at + 2]) & 0x3F) << 6) |
                                static_cast<char32_t>(static_cast<unsigned char>(text[at + 3]) & 0x3F);
     if (candidate >= 0x10000U && candidate <= 0x10FFFFU) {
-      code = candidate;
-      width = 4;
+      at += 4;
+      return {candidate, 0, true};
     }
   }
-  at += width;
+  ++at;
+  return {0xFFFD, byte, false};
+}
+
+void append_codepoint_utf16(char32_t code, std::u16string& out) {
   if (code <= 0xFFFFU) {
     out.push_back(static_cast<char16_t>(code));
     return;
@@ -102,8 +112,16 @@ std::u16string utf16_from_utf8(std::string_view text) {
   std::u16string out;
   out.reserve(text.size());
   std::size_t at = 0;
-  while (at < text.size()) append_utf16_from_utf8(text, at, out);
+  while (at < text.size()) append_codepoint_utf16(next_utf8_unit(text, at).code, out);
   return out;
+}
+
+bool is_valid_utf8(std::string_view text) {
+  std::size_t at = 0;
+  while (at < text.size()) {
+    if (!next_utf8_unit(text, at).valid) return false;
+  }
+  return true;
 }
 
 // Windows の RtlUpcaseUnicodeChar 相当の単純大文字化（'A'..'Z' < '_' となる）。
@@ -166,11 +184,11 @@ int compare_env_name_win(const std::wstring& left, const std::wstring& right) {
   return 0;
 }
 
-bool same_env_name_fold(std::string_view left, std::string_view right) {
-  return compare_env_name_win(to_wstring(utf16_from_utf8(left)), to_wstring(utf16_from_utf8(right))) == 0;
+bool same_env_name_u16_fold(std::u16string_view left, std::u16string_view right) {
+  return compare_env_name_win(to_wstring(left), to_wstring(right)) == 0;
 }
 
-// CreateProcessW の環境の塊。変数名の大文字小文字無視 Unicode 昇順に並べ、NAME=VALUE を NUL で区切り最後に NUL を置く。
+// CreateProcessW の環境の塊。変数名の大文字小文字無視 Unicode 昇順に並べ、重複名を後勝ち統合して NUL 区切りで返す。
 std::wstring environment_block(std::span<const std::pair<std::string, std::string>> env) {
   std::vector<std::pair<std::wstring, std::wstring>> items;
   items.reserve(env.size());
@@ -183,6 +201,17 @@ std::wstring environment_block(std::span<const std::pair<std::string, std::strin
   // NAME=VALUE 全体で並べると FOO-1 が FOO より前に来るため、必ず変数名だけで比べる（M-12）。
   std::stable_sort(items.begin(), items.end(),
                    [](const auto& a, const auto& b) { return compare_env_name_win(a.first, b.first) < 0; });
+  // 直接 env が渡された場合でも大小違いの重複変数を環境ブロックへ残さない（先頭表記を保ち値は後勝ち）。
+  std::size_t kept = 0;
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    if (kept > 0 && compare_env_name_win(items[kept - 1].first, items[index].first) == 0) {
+      items[kept - 1].second = std::move(items[index].second);
+    } else {
+      if (kept != index) items[kept] = std::move(items[index]);
+      ++kept;
+    }
+  }
+  items.resize(kept);
   std::wstring block;
   for (const auto& [name, value] : items) {
     block += name;
@@ -461,8 +490,8 @@ int compare_env_name_u16(std::u16string_view left, std::u16string_view right) {
   return 0;
 }
 
-bool same_env_name_fold(std::string_view left, std::string_view right) {
-  return compare_env_name_u16(utf16_from_utf8(left), utf16_from_utf8(right)) == 0;
+bool same_env_name_u16_fold(std::u16string_view left, std::u16string_view right) {
+  return compare_env_name_u16(left, right) == 0;
 }
 
 }  // namespace
@@ -477,6 +506,16 @@ std::u16string windows_environment_block(std::span<const std::pair<std::string, 
   if (items.empty()) return std::u16string(2, u'\0');
   std::stable_sort(items.begin(), items.end(),
                    [](const auto& a, const auto& b) { return compare_env_name_u16(a.first, b.first) < 0; });
+  std::size_t kept = 0;
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    if (kept > 0 && compare_env_name_u16(items[kept - 1].first, items[index].first) == 0) {
+      items[kept - 1].second = std::move(items[index].second);
+    } else {
+      if (kept != index) items[kept] = std::move(items[index]);
+      ++kept;
+    }
+  }
+  items.resize(kept);
   std::u16string block;
   for (const auto& [name, value] : items) {
     block += name;
@@ -491,6 +530,32 @@ std::u16string windows_environment_block(std::span<const std::pair<std::string, 
 #endif
 
 namespace {
+
+// 大小無視の名前比較。有効 UTF-8 同士は一括比較し、不正 UTF-8 を含む場合は
+// 異なる不正バイトや正当な U+FFFD が U+FFFD へ潰れて衝突しないよう 1 単位ずつ照合する。
+bool same_env_name_fold(std::string_view left, std::string_view right) {
+  if (is_valid_utf8(left) && is_valid_utf8(right)) {
+    return same_env_name_u16_fold(utf16_from_utf8(left), utf16_from_utf8(right));
+  }
+  std::size_t at_left = 0;
+  std::size_t at_right = 0;
+  std::u16string unit_left;
+  std::u16string unit_right;
+  while (at_left < left.size() && at_right < right.size()) {
+    const Utf8Unit a = next_utf8_unit(left, at_left);
+    const Utf8Unit b = next_utf8_unit(right, at_right);
+    if (!a.valid || !b.valid) {
+      if (a.valid != b.valid || a.raw_invalid != b.raw_invalid) return false;
+      continue;
+    }
+    unit_left.clear();
+    unit_right.clear();
+    append_codepoint_utf16(a.code, unit_left);
+    append_codepoint_utf16(b.code, unit_right);
+    if (!same_env_name_u16_fold(unit_left, unit_right)) return false;
+  }
+  return at_left == left.size() && at_right == right.size();
+}
 
 bool same_name(std::string_view left, std::string_view right, bool fold_case) {
   return fold_case ? same_env_name_fold(left, right) : left == right;

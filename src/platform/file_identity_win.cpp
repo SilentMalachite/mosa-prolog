@@ -256,10 +256,13 @@ void delete_if_created_empty(const std::filesystem::path& path, const std::optio
 }
 
 // 新規作成した実体の最終パスをハンドルから直接取得する（L-10）。
-// パス再問い合わせの TOCTOU を避け、シンボリックリンク以外のジャンクション等を経由した場合も実体だけを掃除するため。
+// パス再問い合わせの TOCTOU を避け、親の列挙権限が無い環境やドライブ文字無しのマウント先でも実体だけを掃除する。
 std::filesystem::path created_target_path(HANDLE handle) {
   if (GetFileType(handle) != FILE_TYPE_DISK) return {};
-  const std::wstring target = query_final_path(handle, VOLUME_NAME_DOS);
+  std::wstring target = query_final_path(handle, VOLUME_NAME_DOS);
+  if (target.empty()) target = query_final_path(handle, VOLUME_NAME_DOS | FILE_NAME_OPENED);
+  if (target.empty()) target = query_final_path(handle, VOLUME_NAME_GUID);
+  if (target.empty()) target = query_final_path(handle, VOLUME_NAME_GUID | FILE_NAME_OPENED);
   return target.empty() ? std::filesystem::path{} : std::filesystem::path{target};
 }
 

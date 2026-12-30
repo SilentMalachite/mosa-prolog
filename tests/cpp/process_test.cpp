@@ -100,6 +100,13 @@ void check_windows_environment_block() {
       u"Z=z",          u"Ä=a2",     u"ö=o2",       u"𠀋=sur",
   };
   mosa_test::check(got == expected, "windows_environment_block sorts by case-insensitive Unicode name");
+  const std::vector<std::pair<std::string, std::string>> dup_env{
+      {"Path", "C:\\a"}, {"Ä", "1"}, {"PATH", "C:\\b"}, {"ä", "2"}, {"FOO", "x"},
+  };
+  const auto deduped = split_env_block(mosa::windows_environment_block(dup_env));
+  const std::vector<std::u16string> expected_dedup{u"FOO=x", u"Path=C:\\b", u"Ä=2"};
+  mosa_test::check(deduped == expected_dedup,
+                   "windows_environment_block deduplicates case-insensitive names keeping last value");
 }
 
 void check_merge_environment() {
@@ -114,6 +121,14 @@ void check_merge_environment() {
   const Env exact = mosa::merge_environment(parent, set, unset, false);
   const Env expected_exact{{"Ä", "old"}, {"Ö", "drop"}, {"KEEP", "k"}, {"ä", "new"}, {"Ü", "first"}, {"ü", "second"}};
   mosa_test::check(exact == expected_exact, "merge_environment preserves Unicode case distinctions when fold_case=false");
+  // 不正 UTF-8 バイト列や実際の U+FFFD を含む別変数名同士が U+FFFD 経由で衝突しないこと。
+  const Env invalid_parent{{"FOO_\x80", "raw80"}, {"FOO_\xEF\xBF\xBD", "fffd"}};
+  const Env invalid_set{{"FOO_\x81", "raw81"}, {"foo_\x80", "updated80"}};
+  const std::vector<std::string> invalid_unset{"FOO_\x82"};
+  const Env invalid_merged = mosa::merge_environment(invalid_parent, invalid_set, invalid_unset, true);
+  const Env expected_invalid{{"FOO_\x80", "updated80"}, {"FOO_\xEF\xBF\xBD", "fffd"}, {"FOO_\x81", "raw81"}};
+  mosa_test::check(invalid_merged == expected_invalid,
+                   "merge_environment does not collide distinct invalid UTF-8 bytes or U+FFFD");
 }
 
 void check_run_process_inheritance(const std::string& self) {

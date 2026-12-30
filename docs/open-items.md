@@ -110,7 +110,7 @@ All items below currently run on **default A**.
 
 ## Maintenance and technical debt
 
-- **Split before next edit**: `tests/cpp/stream_open_safety_test.cpp` (777 lines),
+- **Split before next edit**: `tests/cpp/stream_open_safety_test.cpp` (779 lines),
   `tests/cpp/stream_budget_test.cpp` (772 lines), `tests/cpp/native_reg_test.cpp` (772 lines),
   `tests/cpp/file_flush_test.cpp` (766 lines), `src/machine/manual_check.cpp` (757 lines),
   `tests/cpp/native_test.cpp` (750 lines), and `tests/cpp/choice_slim_test.cpp` (749 lines).
