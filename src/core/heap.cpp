@@ -109,11 +109,12 @@ Cell Heap::fresh_ref() {
 }
 
 bool Heap::unbound(Cell cell) const {
-  return cell.tag() == Tag::Ref && *pointer(cell) == cell.raw();
+  // 既定の空セル Cell{}（raw() == 0）の NULL 逆参照を避ける（M-9）。
+  return cell.raw() != 0 && cell.tag() == Tag::Ref && *pointer(cell) == cell.raw();
 }
 
 Cell Heap::deref(Cell cell) const {
-  while (cell.tag() == Tag::Ref) {
+  while (cell.raw() != 0 && cell.tag() == Tag::Ref) {
     const Cell next{*pointer(cell)};
     if (next.raw() == cell.raw()) return cell;
     cell = next;
@@ -122,6 +123,7 @@ Cell Heap::deref(Cell cell) const {
 }
 
 void Heap::bind(Cell variable, Cell value) {
+  if (variable.raw() == 0 || variable.tag() != Tag::Ref) [[unlikely]] std::abort();
   // 未束縛のスロットはヒープの語そのもの。const の番地計算から書き戻す。
   auto* slot = const_cast<std::uint64_t*>(pointer(variable));
   *slot = value.raw();
@@ -192,6 +194,9 @@ double Heap::float_value(Cell cell) const {
 }
 
 Cell Heap::structure(std::uint32_t functor, std::span<const Cell> args) {
+  // 正規形を守る（ADR 0001）。0 引数は Atom、'.'/2 は Lis にし、非正規形の Str をヒープに置かない（M-9）。
+  if (args.empty()) return atom(functor);
+  if (args.size() == 2 && atoms_.name(functor) == ".") return list(args[0], args[1]);
   // 項数欄を超えたら、slot_number と同じくヒープ上限の止め方にする（全体レビュー推奨4）。
   if (args.size() > kMaxFunctorArity) throw ResourceLimit("heap_limit");
   auto* slot = allocate(1 + args.size());
@@ -200,11 +205,22 @@ Cell Heap::structure(std::uint32_t functor, std::span<const Cell> args) {
   return Cell{tagged(std::bit_cast<std::uint64_t>(slot), Tag::Str)};
 }
 
-std::uint16_t Heap::functor_arity(Cell cell) const { return mosa::functor_arity(*pointer(cell)); }
+std::uint16_t Heap::functor_arity(Cell cell) const {
+  if (cell.tag() != Tag::Str || pointer(cell) == nullptr) [[unlikely]] std::abort();
+  return mosa::functor_arity(*pointer(cell));
+}
 
-std::uint32_t Heap::functor_atom(Cell cell) const { return functor_atom_id(*pointer(cell)); }
+std::uint32_t Heap::functor_atom(Cell cell) const {
+  if (cell.tag() != Tag::Str || pointer(cell) == nullptr) [[unlikely]] std::abort();
+  return functor_atom_id(*pointer(cell));
+}
 
-Cell Heap::arg(Cell cell, std::size_t index) const { return Cell{pointer(cell)[index + 1]}; }
+Cell Heap::arg(Cell cell, std::size_t index) const {
+  if (cell.tag() != Tag::Str || pointer(cell) == nullptr) [[unlikely]] std::abort();
+  const std::uint64_t* head = pointer(cell);
+  if (index >= mosa::functor_arity(*head)) [[unlikely]] std::abort();
+  return Cell{head[index + 1]};
+}
 
 Cell Heap::list(Cell head, Cell tail) {
   auto* slot = allocate(2);
@@ -213,8 +229,14 @@ Cell Heap::list(Cell head, Cell tail) {
   return Cell{tagged(std::bit_cast<std::uint64_t>(slot), Tag::Lis)};
 }
 
-Cell Heap::list_head(Cell cell) const { return Cell{*pointer(cell)}; }
+Cell Heap::list_head(Cell cell) const {
+  if (cell.tag() != Tag::Lis || pointer(cell) == nullptr) [[unlikely]] std::abort();
+  return Cell{*pointer(cell)};
+}
 
-Cell Heap::list_tail(Cell cell) const { return Cell{pointer(cell)[1]}; }
+Cell Heap::list_tail(Cell cell) const {
+  if (cell.tag() != Tag::Lis || pointer(cell) == nullptr) [[unlikely]] std::abort();
+  return Cell{pointer(cell)[1]};
+}
 
 }

@@ -103,8 +103,10 @@ class Heap {
   void set_word(std::size_t index, std::uint64_t value);
 
   [[nodiscard]] Cell fresh_ref();
+  // 既定の空セル Cell{}（raw() == 0）は安全に扱い、deref はそのまま返し unbound は false を返す（M-9）。
   [[nodiscard]] bool unbound(Cell cell) const;
   [[nodiscard]] Cell deref(Cell cell) const;
+  // raw() != 0 の Ref 以外は std::abort() で止まる。
   void bind(Cell variable, Cell value);
 
   [[nodiscard]] Cell atom(std::uint32_t id) const;
@@ -120,8 +122,10 @@ class Heap {
   [[nodiscard]] Cell floating(double value);
   // Float だけを受ける。それ以外は integer_value と同じく std::abort() で止まる。
   [[nodiscard]] double float_value(Cell cell) const;
+  // 正規形で作る（ADR 0001）。0 引数は Atom、'.'/2 は Lis になる。
   // args が kMaxFunctorArity（関数語の項数欄）を超えたら ResourceLimit。黙って詰めると関数子が壊れる。
   [[nodiscard]] Cell structure(std::uint32_t functor, std::span<const Cell> args);
+  // 以下 5 つはタグ不一致（arg は添字範囲外も含む）で integer_value と同じく std::abort() で止まる（M-9）。
   [[nodiscard]] std::uint16_t functor_arity(Cell cell) const;
   [[nodiscard]] std::uint32_t functor_atom(Cell cell) const;
   [[nodiscard]] Cell arg(Cell cell, std::size_t index) const;

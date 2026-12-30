@@ -1,12 +1,16 @@
+#include "abort_probe.hpp"
 #include "harness.hpp"
 #include "mosa/atom.hpp"
 #include "mosa/cell.hpp"
 #include "mosa/heap.hpp"
+#include "mosa/path_text.hpp"
 #include "mosa/runtime.hpp"
 
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <filesystem>
+#include <iostream>
 #include <limits>
 #include <span>
 #include <string>
@@ -133,10 +137,131 @@ void check_structure_limit() {
                    "put_struct arity 2047 fits");
 }
 
-int main() {
+// M-9: 空セル Cell{} の deref/unbound 安全化と、Heap::structure による Atom / Lis 正規形強制。
+void check_null_and_canonical_structure() {
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms);
+  const mosa::Cell empty{};
+  mosa_test::check(heap.deref(empty).raw() == 0 && !heap.unbound(empty),
+                   "default empty cell is safe in deref and unbound");
+  const auto f = atoms.intern("f");
+  const auto dot = atoms.intern(".");
+  const auto a = heap.atom(atoms.intern("a"));
+  const auto b = heap.atom(atoms.intern("b"));
+  const auto c = heap.atom(atoms.intern("c"));
+  const auto zero = heap.structure(f, {});
+  mosa_test::check(zero.tag() == mosa::Tag::Atom && zero.raw() == heap.atom(f).raw(),
+                   "0-arg structure returns canonical Atom");
+  const auto pair = heap.structure(dot, std::array<mosa::Cell, 2>{a, b});
+  mosa_test::check(pair.tag() == mosa::Tag::Lis && heap.list_head(pair).raw() == a.raw() &&
+                       heap.list_tail(pair).raw() == b.raw(),
+                   "dot/2 structure returns canonical Lis");
+  const auto dot1 = heap.structure(dot, std::array<mosa::Cell, 1>{a});
+  const auto dot3 = heap.structure(dot, std::array<mosa::Cell, 3>{a, b, c});
+  mosa_test::check(dot1.tag() == mosa::Tag::Str && heap.functor_arity(dot1) == 1 &&
+                       dot3.tag() == mosa::Tag::Str && heap.functor_arity(dot3) == 3,
+                   "dot/1 and dot/3 stay Str");
+}
+
+int run_str_probe(std::string_view mode, mosa::Heap& heap, mosa::AtomTable& atoms) {
+  const auto a = heap.atom(atoms.intern("a"));
+  const auto b = heap.atom(atoms.intern("b"));
+  const auto list = heap.list(a, b);
+  const auto str = heap.structure(atoms.intern("p"), std::array<mosa::Cell, 2>{a, b});
+  const mosa::Cell null_str{static_cast<std::uint64_t>(mosa::Tag::Str)};
+  if (mode == "--abort-arity-atom") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.functor_arity(a) << '\n'; });
+  }
+  if (mode == "--abort-arity-list") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.functor_arity(list) << '\n'; });
+  }
+  if (mode == "--abort-arity-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.functor_arity(null_str) << '\n'; });
+  }
+  if (mode == "--abort-fatom-atom") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.functor_atom(a) << '\n'; });
+  }
+  if (mode == "--abort-fatom-list") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.functor_atom(list) << '\n'; });
+  }
+  if (mode == "--abort-arg-atom") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.arg(a, 0).raw() << '\n'; });
+  }
+  if (mode == "--abort-arg-oob") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.arg(str, 2).raw() << '\n'; });
+  }
+  if (mode == "--abort-arg-oob-far") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.arg(str, 3).raw() << '\n'; });
+  }
+  return -1;
+}
+
+int run_list_and_bind_probe(std::string_view mode, mosa::Heap& heap, mosa::AtomTable& atoms) {
+  const auto a = heap.atom(atoms.intern("a"));
+  const auto b = heap.atom(atoms.intern("b"));
+  const auto str = heap.structure(atoms.intern("p"), std::array<mosa::Cell, 2>{a, b});
+  const mosa::Cell null_lis{static_cast<std::uint64_t>(mosa::Tag::Lis)};
+  if (mode == "--abort-head-atom") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.list_head(a).raw() << '\n'; });
+  }
+  if (mode == "--abort-head-str") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.list_head(str).raw() << '\n'; });
+  }
+  if (mode == "--abort-head-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.list_head(null_lis).raw() << '\n'; });
+  }
+  if (mode == "--abort-tail-atom") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.list_tail(a).raw() << '\n'; });
+  }
+  if (mode == "--abort-tail-str") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.list_tail(str).raw() << '\n'; });
+  }
+  if (mode == "--abort-bind-null") {
+    return mosa_test::invoke_abort_target([&] { heap.bind(mosa::Cell{}, a); });
+  }
+  if (mode == "--abort-bind-atom") {
+    return mosa_test::invoke_abort_target([&] { heap.bind(a, a); });
+  }
+  return 2;
+}
+
+int run_probe(std::string_view mode) {
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms);
+  const int first = run_str_probe(mode, heap, atoms);
+  if (first >= 0) return first;
+  return run_list_and_bind_probe(mode, heap, atoms);
+}
+
+void check_heap_guard_aborts(const std::filesystem::path& dir) {
+  constexpr std::array<std::string_view, 15> kModes{{
+      "--abort-arity-atom",
+      "--abort-arity-list",
+      "--abort-arity-null",
+      "--abort-fatom-atom",
+      "--abort-fatom-list",
+      "--abort-arg-atom",
+      "--abort-arg-oob",
+      "--abort-arg-oob-far",
+      "--abort-head-atom",
+      "--abort-head-str",
+      "--abort-head-null",
+      "--abort-tail-atom",
+      "--abort-tail-str",
+      "--abort-bind-null",
+      "--abort-bind-atom",
+  }};
+  mosa_test::check_abort_modes("cell", dir, kModes);
+}
+
+int main(int argc, char** argv) {
+  if (argc == 2) return run_probe(argv[1]);
+  const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "cell_abort";
   check_functor_and_atoms();
   check_heap_cap_and_ref();
   check_numbers_and_terms();
   check_structure_limit();
+  check_null_and_canonical_structure();
+  check_heap_guard_aborts(dir);
   return mosa_test::failures();
 }

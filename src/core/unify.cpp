@@ -129,15 +129,21 @@ void undo_attempt(Heap& heap, Attempt& attempt, std::size_t heap_mark) {
 }
 
 bool unify_attempt(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_mark, Cell left, Cell right,
-                   Attempt& attempt) {
+                   Attempt& attempt, std::vector<Cell>* bound = nullptr) {
   attempt.boundary = trail.mark != nullptr ? trail.mark : heap.data() + heap_mark;
   try {
     if (!unify_cells(heap, left, right, attempt, 0)) {
       undo_attempt(heap, attempt, heap_mark);
       return false;
     }
+    // bound の確保失敗時も束縛とトレイルを完全に戻すため、trail 更新前に必要容量を確保する（L-4）。
+    if (bound != nullptr) bound->reserve(bound->size() + attempt.undo.size());
     trail.slots.resize(trail_mark);
     trail.slots.insert(trail.slots.end(), attempt.keep.begin(), attempt.keep.end());
+    if (bound != nullptr) {
+      // 未束縛の REF は自分の番地を値に持つ。束縛した後も、その番地の REF を辿れば束縛した値になる。
+      for (const auto* slot : attempt.undo) bound->emplace_back(std::bit_cast<std::uint64_t>(slot));
+    }
     return true;
   } catch (...) {
     // undo/keep の vector や辿り表の確保が bad_alloc で投げても、辿り表が上限で投げても（ADR 0010 の改訂 4）、
@@ -166,10 +172,7 @@ bool unify(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_ma
 bool unify(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_mark, Cell left, Cell right,
            std::vector<Cell>& bound) {
   Attempt attempt;
-  if (!unify_attempt(heap, trail, trail_mark, heap_mark, left, right, attempt)) return false;
-  // 未束縛の REF は自分の番地を値に持つ。束縛した後も、その番地の REF を辿れば束縛した値になる。
-  for (const auto* slot : attempt.undo) bound.emplace_back(std::bit_cast<std::uint64_t>(slot));
-  return true;
+  return unify_attempt(heap, trail, trail_mark, heap_mark, left, right, attempt, &bound);
 }
 
 }

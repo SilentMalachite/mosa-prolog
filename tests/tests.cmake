@@ -27,8 +27,10 @@ add_test(NAME operator_test COMMAND $<TARGET_FILE:operator_test>)
 
 add_executable(cell_test tests/cpp/cell_test.cpp)
 target_include_directories(cell_test PRIVATE tests/cpp)
+target_compile_definitions(cell_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(cell_test PRIVATE mosa_lib)
 add_test(NAME cell COMMAND $<TARGET_FILE:cell_test>)
+set_tests_properties(cell PROPERTIES TIMEOUT 60)
 
 add_executable(bigint_test tests/cpp/bigint_test.cpp)
 target_include_directories(bigint_test PRIVATE tests/cpp src)
@@ -53,6 +55,11 @@ add_executable(unify_test tests/cpp/unify_test.cpp)
 target_include_directories(unify_test PRIVATE tests/cpp)
 target_link_libraries(unify_test PRIVATE mosa_lib)
 add_test(NAME unify COMMAND $<TARGET_FILE:unify_test>)
+
+add_executable(unify_alloc_test tests/cpp/unify_alloc_test.cpp)
+target_include_directories(unify_alloc_test PRIVATE tests/cpp)
+target_link_libraries(unify_alloc_test PRIVATE mosa_lib)
+add_test(NAME unify_alloc COMMAND $<TARGET_FILE:unify_alloc_test>)
 
 add_executable(reader_test tests/cpp/reader_test.cpp)
 target_include_directories(reader_test PRIVATE tests/cpp)
