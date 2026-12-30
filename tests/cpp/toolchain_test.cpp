@@ -587,7 +587,7 @@ void windows_unc_path_preserved() {
                      "native_path_text preserves quoted UNC path");
   }
   if (mosa::host_os() == mosa::HostOs::windows) {
-    const std::filesystem::path unc_raw{unc_list};
+    const std::filesystem::path unc_raw = mosa::path_from_utf8(unc_list);
     mosa_test::check(mosa::native_path_text(unc_raw).find(R"(;\\server\share\bin)") != std::string::npos,
                      "native_path_text keeps semicolon-prefixed UNC path");
   }

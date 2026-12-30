@@ -106,6 +106,7 @@ enum class SymlinkTargetKind { Missing, Exists, Error };
 struct SymlinkTarget {
   SymlinkTargetKind kind = SymlinkTargetKind::Error;
   std::filesystem::path path;
+  int err = 0;
 };
 
 // 壊れたシンボリックリンクの最終先を上限 40 段で辿る。新規作成した実体パスを覚えて失敗時の 0B 掃除に使う（L-10）。
@@ -115,17 +116,45 @@ SymlinkTarget resolve_symlink_target(const std::filesystem::path& path) {
     std::error_code ec;
     const auto status = std::filesystem::symlink_status(current, ec);
     if (status.type() == std::filesystem::file_type::not_found) {
-      return {SymlinkTargetKind::Missing, std::move(current)};
+      return {SymlinkTargetKind::Missing, std::move(current), 0};
     }
-    if (ec) return {SymlinkTargetKind::Error, {}};
+    if (ec) return {SymlinkTargetKind::Error, {}, ec.value() != 0 ? ec.value() : EIO};
     if (status.type() != std::filesystem::file_type::symlink) {
-      return {SymlinkTargetKind::Exists, {}};
+      return {SymlinkTargetKind::Exists, {}, 0};
     }
     const auto next = std::filesystem::read_symlink(current, ec);
-    if (ec || next.empty()) return {SymlinkTargetKind::Error, {}};
+    if (ec || next.empty()) {
+      return {SymlinkTargetKind::Error, {}, (ec && ec.value() != 0) ? ec.value() : ENOENT};
+    }
     current = next.is_absolute() ? next : current.parent_path() / next;
   }
-  return {SymlinkTargetKind::Error, {}};
+  return {SymlinkTargetKind::Error, {}, ELOOP};
+}
+
+enum class BrokenLinkOpen { Created, Retry, Error };
+
+// 壊れたシンボリックリンクの最終先へ O_CREAT|O_EXCL で作成し、失敗時の errno をローカル破棄を跨いで保持する。
+BrokenLinkOpen open_broken_symlink_target(const std::filesystem::path& path, int open_flags, int& fd_out,
+                                          std::filesystem::path& created_path, int& err_out) {
+  SymlinkTarget resolved = resolve_symlink_target(path);
+  if (resolved.kind == SymlinkTargetKind::Error) {
+    err_out = resolved.err != 0 ? resolved.err : EIO;
+    return BrokenLinkOpen::Error;
+  }
+  if (resolved.kind == SymlinkTargetKind::Exists) return BrokenLinkOpen::Retry;
+  int fd = -1;
+  do {
+    fd = ::open(resolved.path.c_str(), open_flags | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+  } while (fd < 0 && errno == EINTR);
+  if (fd >= 0) {
+    fd_out = fd;
+    created_path = std::move(resolved.path);
+    return BrokenLinkOpen::Created;
+  }
+  const int saved_errno = errno;
+  if (saved_errno == EEXIST) return BrokenLinkOpen::Retry;
+  err_out = saved_errno;
+  return BrokenLinkOpen::Error;
 }
 
 // 既存オープンと O_CREAT|O_EXCL を分け、この呼び出しが新規作成したかを原子的に判別する（P2-06）。
@@ -151,21 +180,19 @@ int open_creating_fd(const std::filesystem::path& path, int open_flags, bool& cr
     // 壊れたシンボリックリンクは O_CREAT|O_EXCL で EEXIST になるため、最終先へ O_CREAT|O_EXCL で作成する（L-10）。
     std::error_code ec;
     if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::symlink) {
-      SymlinkTarget resolved = resolve_symlink_target(path);
-      if (resolved.kind == SymlinkTargetKind::Error) return -1;
-      if (resolved.kind == SymlinkTargetKind::Exists) continue;
-      do {
-        fd = ::open(resolved.path.c_str(), open_flags | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-      } while (fd < 0 && errno == EINTR);
-      if (fd >= 0) {
+      int err = 0;
+      const BrokenLinkOpen outcome = open_broken_symlink_target(path, open_flags, fd, created_path, err);
+      if (outcome == BrokenLinkOpen::Created) {
         created_new = true;
-        created_path = std::move(resolved.path);
         return fd;
       }
-      if (errno == EEXIST) continue;
+      if (outcome == BrokenLinkOpen::Retry) continue;
+      // ローカルの path 破棄後に errno を復元し、呼び出し元の should_fallback_wronly(errno) へ正確に伝える。
+      errno = err;
       return -1;
     }
   }
+  errno = EEXIST;
   return -1;
 }
 

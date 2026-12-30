@@ -36,13 +36,19 @@ void prepare_abort_probe();
 // exit(128 + SIGABRT) や Windows の exit(3) とは終了コードだけでは区別できない（呼び手はログの到達印等と併用する）。
 [[nodiscard]] bool exited_by_abort(int code);
 
+// parent を基に set の値を差し替え（無ければ後ろに足し）、unset の名前を除く。名前と値は UTF-8。
+// fold_case が真のときは Windows の環境変数と同じく Unicode の大小を無視して突き合わせる。
+[[nodiscard]] std::vector<std::pair<std::string, std::string>> merge_environment(
+    std::span<const std::pair<std::string, std::string>> parent,
+    std::span<const std::pair<std::string, std::string>> set, std::span<const std::string> unset, bool fold_case);
+
 // 親の環境の写し。set の名前は値を差し替え（無ければ後ろに足し）、unset の名前は除く。名前と値は UTF-8。
-// Windows の名前は大文字と小文字を区別しないので、そこでは ASCII の大小を同じに見る。
+// Windows の名前は大文字と小文字を区別しないので、そこでは Unicode の大小を同じに見る。
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> environment_with(
     std::span<const std::pair<std::string, std::string>> set, std::span<const std::string> unset);
 
 // Windows の CreateProcessW（CREATE_UNICODE_ENVIRONMENT）に渡す環境の塊を作る。
-// 変数名の大文字小文字を無視した Unicode 昇順（大文字化コード単位順）に並べ、NAME=VALUE\0...\0 を返す（M-12）。
+// 変数名の大文字小文字を無視した Unicode 昇順（大文字化コード単位順）に並べ、NAME=VALUE\0...\0（空時は \0\0）を返す（M-12）。
 [[nodiscard]] std::u16string windows_environment_block(std::span<const std::pair<std::string, std::string>> env);
 
 }

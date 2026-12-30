@@ -76,11 +76,23 @@ int run_child_mode(int argc, char** argv) {
 void check_windows_environment_block() {
   const std::vector<std::pair<std::string, std::string>> empty;
   const std::u16string empty_block = mosa::windows_environment_block(empty);
-  mosa_test::check(empty_block.size() == 1 && empty_block[0] == u'\0', "empty environment block is single NUL");
+  mosa_test::check(empty_block.size() == 2 && empty_block[0] == u'\0' && empty_block[1] == u'\0',
+                   "empty environment block is double NUL");
+  mosa_test::check(split_env_block(empty_block).empty(), "empty environment block parses to zero entries");
+  const std::vector<std::pair<std::string, std::string>> invalid_only{
+      {"", "empty_name"},
+      {"=", "bare_equals"},
+      {"BAD=NAME", "extra_equals"},
+      {std::string{"NUL\0NAME", 8}, "nul_in_name"},
+      {"NUL_VAL", std::string{"a\0b", 3}},
+  };
+  const std::u16string skipped_block = mosa::windows_environment_block(invalid_only);
+  mosa_test::check(skipped_block.size() == 2 && skipped_block[0] == u'\0' && skipped_block[1] == u'\0',
+                   "invalid-only environment entries produce double NUL empty block");
   // 大文字化コード単位順: "=C:" < "FOO" < "FOO-1" < "FOOa" < "FOO_BAR" < "Z" < "Ä" < "ö" < "𠀋"
   const std::vector<std::pair<std::string, std::string>> env{
-      {"𠀋", "sur"}, {"FOO_BAR", "u"}, {"ö", "o2"}, {"FOO-1", "dash"}, {"FOOa", "a"},
-      {"Z", "z"},     {"FOO", "base"}, {"Ä", "a2"}, {"=C:", "C:\\work"},
+      {"", "ignored"}, {"𠀋", "sur"}, {"FOO_BAR", "u"}, {"ö", "o2"}, {"FOO-1", "dash"},
+      {"FOOa", "a"},   {"Z", "z"},     {"FOO", "base"}, {"Ä", "a2"}, {"=C:", "C:\\work"},
   };
   const auto got = split_env_block(mosa::windows_environment_block(env));
   const std::vector<std::u16string> expected{
@@ -88,6 +100,20 @@ void check_windows_environment_block() {
       u"Z=z",          u"Ä=a2",     u"ö=o2",       u"𠀋=sur",
   };
   mosa_test::check(got == expected, "windows_environment_block sorts by case-insensitive Unicode name");
+}
+
+void check_merge_environment() {
+  using Env = std::vector<std::pair<std::string, std::string>>;
+  const Env parent{{"Ä", "old"}, {"Ö", "drop"}, {"KEEP", "k"}};
+  const Env set{{"ä", "new"}, {"Ü", "first"}, {"ü", "second"}};
+  const std::vector<std::string> unset{"ö"};
+  const Env folded = mosa::merge_environment(parent, set, unset, true);
+  const Env expected_folded{{"Ä", "new"}, {"KEEP", "k"}, {"Ü", "second"}};
+  mosa_test::check(folded == expected_folded,
+                   "merge_environment folds Unicode case consistently for replace, unset, and dedup");
+  const Env exact = mosa::merge_environment(parent, set, unset, false);
+  const Env expected_exact{{"Ä", "old"}, {"Ö", "drop"}, {"KEEP", "k"}, {"ä", "new"}, {"Ü", "first"}, {"ü", "second"}};
+  mosa_test::check(exact == expected_exact, "merge_environment preserves Unicode case distinctions when fold_case=false");
 }
 
 void check_run_process_inheritance(const std::string& self) {
@@ -134,6 +160,7 @@ int main(int argc, char** argv) {
   const auto self = mosa::executable_path();
   mosa_test::check(self.has_value(), "executable_path available for process_test");
   check_windows_environment_block();
+  check_merge_environment();
   if (self) {
     const std::string self_utf8 = mosa::utf8_from_path(*self);
     check_run_process_inheritance(self_utf8);

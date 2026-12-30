@@ -140,6 +140,16 @@ std::string first_nonempty_line(std::string_view text) {
   return first;
 }
 
+// make_preferred() で区切りを書き換えずに UTF-8 文字列へ戻す。
+// PATH の ;\\server\share を壊さず、MOSA_CXX や CXX の / 指定も診断表示用にそのまま保つため（M-12）。
+std::string raw_path_text(const std::filesystem::path& path) {
+  const std::u8string bytes = path.u8string();
+  std::string text;
+  text.reserve(bytes.size());
+  for (const char8_t byte : bytes) text.push_back(static_cast<char>(byte));
+  return text;
+}
+
 }  // namespace
 
 std::filesystem::path default_runtime_dir() {
@@ -214,11 +224,7 @@ std::vector<std::pair<std::string, std::string>> parse_set_dump(std::string_view
 std::string native_path_text(const std::filesystem::path& path) {
   std::filesystem::path native = path;
   native.make_preferred();
-  const std::u8string bytes = native.u8string();
-  std::string text;
-  text.reserve(bytes.size());
-  for (const char8_t byte : bytes) text.push_back(static_cast<char>(byte));
-  return text;
+  return raw_path_text(native);
 }
 
 // cl を引数なしで起こしてファイルに向けると、使い方の行が見出しより先に出る。Microsoft で始まる最初の行を見出しとし、
@@ -413,8 +419,8 @@ std::vector<std::pair<std::string, std::string>> build_process_env(const Toolcha
   const std::filesystem::path dir = toolchain.cxx.parent_path();
   if (toolchain.env.empty()) {
     const auto path = environment_path("PATH");
-    // utf8_from_path は generic_u8string() で UNC の \\server\share を /server/share に潰すため native_path_text を使う（M-12）。
-    if (path && path_starts_with_dir(native_path_text(*path), dir, HostOs::windows)) return {};
+    // utf8_from_path は generic_u8string() で UNC の \\server\share を /server/share に潰すため raw_path_text を使う（M-12）。
+    if (path && path_starts_with_dir(raw_path_text(*path), dir, HostOs::windows)) return {};
     return prepend_path_in_env(environment_with({}, {}), dir, HostOs::windows);
   }
   return prepend_path_in_env(toolchain.env, dir, HostOs::windows);
@@ -475,8 +481,8 @@ namespace {
 std::optional<std::string> environment_text(std::string_view name) {
   const auto value = environment_path(name);
   if (!value) return std::nullopt;
-  // PATH の ;\\server\share や "\\server\share" を崩さないよう native_path_text で読む（M-12）。
-  return native_path_text(*value);
+  // PATH の ;\\server\share を壊さず、MOSA_CXX / CXX の / 指定も診断表示用に書き換えないため raw_path_text で読む（M-12）。
+  return raw_path_text(*value);
 }
 
 // set は PATH を Path と書く。

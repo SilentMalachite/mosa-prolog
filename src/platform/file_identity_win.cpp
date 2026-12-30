@@ -29,9 +29,8 @@ DWORD clamp_dword(std::size_t count) noexcept {
   return static_cast<DWORD>(count < limit ? count : limit);
 }
 
-// 開いた HANDLE 自身から通常・非通常・ディレクトリ・失敗の 4 状態を区別する（P1-03・P1-09）。
-ProbeResult probe_handle(HANDLE handle) {
-  if (const auto forced = run_probe_hook()) return *forced;
+// フックを経由せず開いた HANDLE 自身から通常・非通常・ディレクトリ・失敗の 4 状態を区別する（P1-03・P1-09）。
+ProbeResult probe_handle_raw(HANDLE handle) noexcept {
   SetLastError(NO_ERROR);
   const DWORD type = GetFileType(handle);
   if (type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR) return {IdentityProbeStatus::Error, {}};
@@ -55,6 +54,18 @@ ProbeResult probe_handle(HANDLE handle) {
   out.id_low = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
                static_cast<std::uint64_t>(info.nFileIndexLow);
   return {IdentityProbeStatus::Regular, out};
+}
+
+// フックを経由して開いた HANDLE を検査する。テストから強制 Error を注入する経路。
+ProbeResult probe_handle(HANDLE handle) {
+  if (const auto forced = run_probe_hook()) return *forced;
+  return probe_handle_raw(handle);
+}
+
+// フックを経由せず開いている HANDLE 自身の実体 ID を取得する（失敗時の同一実体クリーンアップ用、P3-03）。
+std::optional<FileIdentity> raw_regular_identity_win(HANDLE handle) noexcept {
+  const ProbeResult probed = probe_handle_raw(handle);
+  return probed.status == IdentityProbeStatus::Regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
 }
 
 bool write_stream_handle(HANDLE handle, std::string_view data, std::size_t& written) {
@@ -232,7 +243,8 @@ void delete_if_created_empty(const std::filesystem::path& path, const std::optio
             (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
             info.nFileSizeHigh == 0 && info.nFileSizeLow == 0;
   if (ok && expected) {
-    const ProbeResult probed = probe_handle(handle);
+    // テスト用 probe フックが有効な間でも、失敗時の 0B クリーンアップ自身は実体照合を正しく行う。
+    const ProbeResult probed = probe_handle_raw(handle);
     ok = probed.status == IdentityProbeStatus::Regular && probed.identity == *expected;
   }
   if (ok) {
@@ -243,10 +255,10 @@ void delete_if_created_empty(const std::filesystem::path& path, const std::optio
   CloseHandle(handle);
 }
 
-// シンボリックリンク経由で新規作成した実体の最終パスを返す。失敗時の 0B 掃除でリンクでなく実体を消すため（L-10）。
-std::filesystem::path created_target_path(const std::filesystem::path& path, HANDLE handle) {
-  std::error_code ec;
-  if (std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::symlink) return {};
+// 新規作成した実体の最終パスをハンドルから直接取得する（L-10）。
+// パス再問い合わせの TOCTOU を避け、シンボリックリンク以外のジャンクション等を経由した場合も実体だけを掃除するため。
+std::filesystem::path created_target_path(HANDLE handle) {
+  if (GetFileType(handle) != FILE_TYPE_DISK) return {};
   const std::wstring target = query_final_path(handle, VOLUME_NAME_DOS);
   return target.empty() ? std::filesystem::path{} : std::filesystem::path{target};
 }
@@ -468,12 +480,14 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   bool created_new = false;
   const HANDLE handle = open_write_handle_win(path, allow_non_regular, can_read, created_new);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
-  std::filesystem::path created_path = created_new ? created_target_path(path, handle) : std::filesystem::path{};
+  std::filesystem::path created_path = created_new ? created_target_path(handle) : std::filesystem::path{};
   const ProbeResult probed = probe_handle(handle);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error ||
       (!allow_non_regular && probed.status != IdentityProbeStatus::Regular)) {
+    // probe フックが失敗を返しても実体 ID が取れるよう CloseHandle 前に取得し、差し替え誤削除を防ぐ（L-10）。
+    const auto created_id = created_new ? raw_regular_identity_win(handle) : std::nullopt;
     CloseHandle(handle);
-    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, std::nullopt);
+    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, created_id);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -494,11 +508,12 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
                                     nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
   const bool created_new = GetLastError() != ERROR_ALREADY_EXISTS;
-  std::filesystem::path created_path = created_new ? created_target_path(path, handle) : std::filesystem::path{};
+  std::filesystem::path created_path = created_new ? created_target_path(handle) : std::filesystem::path{};
   const ProbeResult probed = probe_handle(handle);
   if (probed.status != IdentityProbeStatus::Regular) {
+    const auto created_id = created_new ? raw_regular_identity_win(handle) : std::nullopt;
     CloseHandle(handle);
-    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, std::nullopt);
+    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, created_id);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }

@@ -45,38 +45,12 @@ std::optional<Entry> split_entry(std::string_view text) {
   return Entry{std::string{text.substr(0, equals)}, std::string{text.substr(equals + 1)}};
 }
 
-char folded(char letter, bool fold_case) {
-  return fold_case && letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
-}
-
-bool same_name(std::string_view left, std::string_view right, bool fold_case) {
-  if (left.size() != right.size()) return false;
-  for (std::size_t index = 0; index < left.size(); ++index) {
-    if (folded(left[index], fold_case) != folded(right[index], fold_case)) return false;
-  }
-  return true;
-}
-
-// 親の並びを保ち、set の名前は値だけを差し替える。親に無い set の名前は後ろに足す。
-std::vector<Entry> merged(std::vector<Entry> parent, std::span<const Entry> set, std::span<const std::string> unset,
-                          bool fold_case) {
-  std::vector<Entry> out;
-  std::vector<bool> used(set.size(), false);
-  for (Entry& entry : parent) {
-    bool removed = false;
-    for (const std::string& name : unset) removed = removed || same_name(entry.first, name, fold_case);
-    if (removed) continue;
-    for (std::size_t index = 0; index < set.size(); ++index) {
-      if (!same_name(entry.first, set[index].first, fold_case)) continue;
-      entry.second = set[index].second;
-      used[index] = true;
-    }
-    out.push_back(std::move(entry));
-  }
-  for (std::size_t index = 0; index < set.size(); ++index) {
-    if (!used[index]) out.push_back(set[index]);
-  }
-  return out;
+// Windows 環境ブロックで無効な空名・単独 '='・2 文字目以降の '='・埋込 NUL を弾く。
+// 先頭 '=' の "=C:" 形式はドライブごとの作業場所変数として有効なので許可する。
+bool valid_win_env_entry(std::string_view name, std::string_view value) {
+  if (name.empty() || name == "=") return false;
+  if (name.find('=', 1) != std::string_view::npos) return false;
+  return name.find('\0') == std::string_view::npos && value.find('\0') == std::string_view::npos;
 }
 
 // UTF-8 1 文字を復号して UTF-16 へ追記する。不正バイト列・冗長符号・サロゲート・範囲外は U+FFFD にする。
@@ -172,23 +146,28 @@ std::wstring to_wstring(std::u16string_view text) {
   return out;
 }
 
-// Windows の CreateProcessW（CREATE_UNICODE_ENVIRONMENT）が要求する変数名昇順に合わせる（M-12）。
-bool env_name_less_win(const std::wstring& left, const std::wstring& right) {
+// Windows の CreateProcessW（CREATE_UNICODE_ENVIRONMENT）が要求する大文字小文字無視の Unicode 比較（M-12）。
+int compare_env_name_win(const std::wstring& left, const std::wstring& right) {
 #if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
   constexpr std::size_t kMaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
   if (left.size() <= kMaxInt && right.size() <= kMaxInt) {
     const int cmp = CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(),
                                          static_cast<int>(right.size()), TRUE);
-    if (cmp != 0) return cmp == CSTR_LESS_THAN;
+    if (cmp != 0) return cmp == CSTR_LESS_THAN ? -1 : (cmp == CSTR_GREATER_THAN ? 1 : 0);
   }
 #endif
   const std::size_t limit = left.size() < right.size() ? left.size() : right.size();
   for (std::size_t index = 0; index < limit; ++index) {
     const char16_t a = upper_utf16_unit(static_cast<char16_t>(left[index]));
     const char16_t b = upper_utf16_unit(static_cast<char16_t>(right[index]));
-    if (a != b) return a < b;
+    if (a != b) return a < b ? -1 : 1;
   }
-  return left.size() < right.size();
+  if (left.size() != right.size()) return left.size() < right.size() ? -1 : 1;
+  return 0;
+}
+
+bool same_env_name_fold(std::string_view left, std::string_view right) {
+  return compare_env_name_win(to_wstring(utf16_from_utf8(left)), to_wstring(utf16_from_utf8(right))) == 0;
 }
 
 // CreateProcessW の環境の塊。変数名の大文字小文字無視 Unicode 昇順に並べ、NAME=VALUE を NUL で区切り最後に NUL を置く。
@@ -196,11 +175,14 @@ std::wstring environment_block(std::span<const std::pair<std::string, std::strin
   std::vector<std::pair<std::wstring, std::wstring>> items;
   items.reserve(env.size());
   for (const auto& [name, value] : env) {
+    if (!valid_win_env_entry(name, value)) continue;
     items.emplace_back(to_wstring(utf16_from_utf8(name)), to_wstring(utf16_from_utf8(value)));
   }
+  // 空ブロックも CreateProcessW の終端規約に合わせ 2 個の UTF-16 NUL（4 バイトの 0）で返す。
+  if (items.empty()) return std::wstring(2, L'\0');
   // NAME=VALUE 全体で並べると FOO-1 が FOO より前に来るため、必ず変数名だけで比べる（M-12）。
   std::stable_sort(items.begin(), items.end(),
-                   [](const auto& a, const auto& b) { return env_name_less_win(a.first, b.first); });
+                   [](const auto& a, const auto& b) { return compare_env_name_win(a.first, b.first) < 0; });
   std::wstring block;
   for (const auto& [name, value] : items) {
     block += name;
@@ -468,14 +450,19 @@ bool create_private_file(const std::filesystem::path& path) {
 
 namespace {
 
-bool env_name_less_u16(std::u16string_view left, std::u16string_view right) {
+int compare_env_name_u16(std::u16string_view left, std::u16string_view right) {
   const std::size_t limit = left.size() < right.size() ? left.size() : right.size();
   for (std::size_t index = 0; index < limit; ++index) {
     const char16_t a = upper_utf16_unit(left[index]);
     const char16_t b = upper_utf16_unit(right[index]);
-    if (a != b) return a < b;
+    if (a != b) return a < b ? -1 : 1;
   }
-  return left.size() < right.size();
+  if (left.size() != right.size()) return left.size() < right.size() ? -1 : 1;
+  return 0;
+}
+
+bool same_env_name_fold(std::string_view left, std::string_view right) {
+  return compare_env_name_u16(utf16_from_utf8(left), utf16_from_utf8(right)) == 0;
 }
 
 }  // namespace
@@ -483,9 +470,13 @@ bool env_name_less_u16(std::u16string_view left, std::u16string_view right) {
 std::u16string windows_environment_block(std::span<const std::pair<std::string, std::string>> env) {
   std::vector<std::pair<std::u16string, std::u16string>> items;
   items.reserve(env.size());
-  for (const auto& [name, value] : env) items.emplace_back(utf16_from_utf8(name), utf16_from_utf8(value));
+  for (const auto& [name, value] : env) {
+    if (!valid_win_env_entry(name, value)) continue;
+    items.emplace_back(utf16_from_utf8(name), utf16_from_utf8(value));
+  }
+  if (items.empty()) return std::u16string(2, u'\0');
   std::stable_sort(items.begin(), items.end(),
-                   [](const auto& a, const auto& b) { return env_name_less_u16(a.first, b.first); });
+                   [](const auto& a, const auto& b) { return compare_env_name_u16(a.first, b.first) < 0; });
   std::u16string block;
   for (const auto& [name, value] : items) {
     block += name;
@@ -499,9 +490,56 @@ std::u16string windows_environment_block(std::span<const std::pair<std::string, 
 
 #endif
 
+namespace {
+
+bool same_name(std::string_view left, std::string_view right, bool fold_case) {
+  return fold_case ? same_env_name_fold(left, right) : left == right;
+}
+
+}  // namespace
+
+// 親の並びを保ち、set の名前は値だけを差し替える。親に無い set の名前は後ろに足す。
+std::vector<std::pair<std::string, std::string>> merge_environment(
+    std::span<const std::pair<std::string, std::string>> parent,
+    std::span<const std::pair<std::string, std::string>> set, std::span<const std::string> unset, bool fold_case) {
+  std::vector<Entry> out;
+  out.reserve(parent.size() + set.size());
+  std::vector<bool> used(set.size(), false);
+  for (const Entry& base : parent) {
+    bool removed = false;
+    for (const std::string& name : unset) removed = removed || same_name(base.first, name, fold_case);
+    if (removed) continue;
+    Entry entry = base;
+    for (std::size_t index = 0; index < set.size(); ++index) {
+      if (!same_name(entry.first, set[index].first, fold_case)) continue;
+      entry.second = set[index].second;
+      used[index] = true;
+    }
+    const auto existing = std::find_if(
+        out.begin(), out.end(), [&](const Entry& item) { return same_name(item.first, entry.first, fold_case); });
+    if (existing != out.end()) {
+      existing->second = std::move(entry.second);
+    } else {
+      out.push_back(std::move(entry));
+    }
+  }
+  for (std::size_t index = 0; index < set.size(); ++index) {
+    if (used[index]) continue;
+    const auto existing = std::find_if(
+        out.begin(), out.end(), [&](const Entry& item) { return same_name(item.first, set[index].first, fold_case); });
+    if (existing != out.end()) {
+      existing->second = set[index].second;
+    } else {
+      out.push_back(set[index]);
+    }
+  }
+  return out;
+}
+
 std::vector<std::pair<std::string, std::string>> environment_with(
     std::span<const std::pair<std::string, std::string>> set, std::span<const std::string> unset) {
-  return merged(parent_environment(), set, unset, kFoldCase);
+  const auto parent = parent_environment();
+  return merge_environment(parent, set, unset, kFoldCase);
 }
 
 }
