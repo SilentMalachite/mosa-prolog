@@ -205,6 +205,20 @@ Scan Lexer::scan_radix(int base, SourceChar zero, SourceChar mark, Place start) 
   return integer_token(digits, base, start);
 }
 
+// 0'\<不正文字> の失敗後に不正文字を残すと、absorb_full_stop で '+.' が 1 トークン化したり
+// '%' や '「' 等が終止符を飲み込んだりするため、改行と終止符本体を除いて 1 文字だけ消費する。
+void Lexer::consume_bad_char_escape_tail() {
+  if (index_ >= source_.size()) return;
+  const SourceChar raw_ch = peek_char();
+  if (!raw_ch.valid || raw_ch.code == U'\n' || raw_ch.code == U'\r') return;
+  {
+    const FlagScope unraw(raw_, false);
+    const SourceChar out = peek_char();
+    if (!out.valid || ends_clause(out)) return;
+  }
+  advance(raw_ch.code, raw_ch.bytes);
+}
+
 Scan Lexer::scan_char_code(SourceChar zero, SourceChar mark, Place start) {
   advance(zero.code, zero.bytes);
   advance(mark.code, mark.bytes);
@@ -215,7 +229,12 @@ Scan Lexer::scan_char_code(SourceChar zero, SourceChar mark, Place start) {
   if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
   char32_t value = 0;
   if (ch.code == U'\\') {
-    if (const std::optional<Scan> error = append_escape(nullptr, &value)) return *error;
+    if (const std::optional<Scan> error = append_escape(nullptr, &value)) {
+      if (error->failure && error->failure->reason == SyntaxReason::BadEscape) {
+        consume_bad_char_escape_tail();
+      }
+      return *error;
+    }
   } else if (raw_quote_break(ch.code)) {
     // 拒む字は引用の中と同じ（6.4.2.1 の single quoted character に空白より外の配置文字は無い）。理由は
     // number_codes/2 の 0'<TAB> と揃えて unexpected_token にする（レビュー L-09）。

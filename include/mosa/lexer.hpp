@@ -143,6 +143,7 @@ class Lexer {
   // zero と mark は先頭の 0 と次の字（' か b、o、x）。写した後の字で、bytes は写す前の字の幅（レビュー M-05）。
   [[nodiscard]] bool radix_ready(int base, std::size_t prefix_bytes) const;
   [[nodiscard]] Scan scan_char_code(SourceChar zero, SourceChar mark, Place start);
+  void consume_bad_char_escape_tail();
   [[nodiscard]] Scan scan_radix(int base, SourceChar zero, SourceChar mark, Place start);
   [[nodiscard]] Scan integer_token(const Digits& digits, int base, Place start);
   [[nodiscard]] Scan scan_decimal(Place start);

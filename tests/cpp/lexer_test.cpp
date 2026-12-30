@@ -639,6 +639,46 @@ void test_after_layout_failure() {
   mosa_test::check(!mosa::Lexer::scout("\xEF\xBB\xBF'a. ", nullptr, false, head_bom, true) &&
                        head_bom.from == 6 && head_bom.inside == Inside::Quote && head_bom.quote == U'\'',
                    "scout with skip_bom=true skips leading BOM");
+  const Scouted after_layout_bad = scout(" ` 'a. ");
+  mosa_test::check(after_layout_bad.stop && after_layout_bad.state.from == 2,
+                   "scout skips illegal char after layout");
+  mosa_test::check(waits(scout(" ` 'a. b", after_layout_bad.state), 7, Inside::Quote, U'\''),
+                   "scout continues inside quote after skipped illegal char");
+}
+
+// 0'\<不正文字> の BadEscape 後に不正文字を残して後続の終止符を飲み込まないこと。
+void test_char_code_escape_recovery() {
+  for (std::string_view src : {"0'\\+.", "0'\\%.", "0'\\..", "0'\\. ", "0'\\x\"."}) {
+    mosa::Lexer lexer(src);
+    const mosa::Scan bad = lexer.next();
+    mosa_test::check(bad.failure && bad.failure->reason == mosa::SyntaxReason::BadEscape,
+                     "bad char code escape fails: " + std::string(src));
+    mosa_test::check(lexer.release_failure(), "bad char code escape release: " + std::string(src));
+    const mosa::Scan stop = lexer.next();
+    mosa_test::check(!stop.failure && stop.token.kind == mosa::TokenKind::EndFullStop,
+                     "bad char code escape stops at full stop: " + std::string(src));
+  }
+  for (std::string_view src : {"0'\\\xE3\x80\x8C.", "0'\\\xE3\x80\x82 "}) {
+    mosa::Lexer lexer(src);
+    lexer.set_fullwidth(true);
+    const mosa::Scan bad = lexer.next();
+    mosa_test::check(bad.failure && bad.failure->reason == mosa::SyntaxReason::BadEscape && lexer.release_failure(),
+                     "fullwidth bad char code escape fails and releases");
+    const mosa::Scan stop = lexer.next();
+    mosa_test::check(!stop.failure && stop.token.kind == mosa::TokenKind::EndFullStop,
+                     "fullwidth bad char code escape stops at full stop");
+  }
+  mosa::Lexer nl("0'\\\n.");
+  const mosa::Scan nl_bad = nl.next();
+  mosa_test::check(nl_bad.failure && nl_bad.failure->reason == mosa::SyntaxReason::BadEscape && nl.release_failure(),
+                   "newline bad char code escape fails and releases");
+  const mosa::Scan nl_stop = nl.next();
+  mosa_test::check(!nl_stop.failure && nl_stop.token.kind == mosa::TokenKind::EndFullStop && nl_stop.token.line == 2,
+                   "newline bad char code escape keeps newline");
+  mosa::Lexer utf("0'\\\xff.");
+  const mosa::Scan utf_bad = utf.next();
+  mosa_test::check(utf_bad.failure && utf_bad.failure->reason == mosa::SyntaxReason::InvalidUtf8 && utf.offset() == 3,
+                   "invalid utf-8 in char code escape keeps bad byte offset");
 }
 
 }  // namespace
@@ -663,5 +703,6 @@ int main() {
   test_line_comment_char_conversion();
   test_iso_escapes();
   test_after_layout_failure();
+  test_char_code_escape_recovery();
   return mosa_test::failures();
 }

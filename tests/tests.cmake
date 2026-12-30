@@ -53,8 +53,10 @@ set_tests_properties(bigint_copy PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE
 
 add_executable(unify_test tests/cpp/unify_test.cpp)
 target_include_directories(unify_test PRIVATE tests/cpp)
+target_compile_definitions(unify_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(unify_test PRIVATE mosa_lib)
 add_test(NAME unify COMMAND $<TARGET_FILE:unify_test>)
+set_tests_properties(unify PROPERTIES TIMEOUT 60)
 
 add_executable(unify_alloc_test tests/cpp/unify_alloc_test.cpp)
 target_include_directories(unify_alloc_test PRIVATE tests/cpp)

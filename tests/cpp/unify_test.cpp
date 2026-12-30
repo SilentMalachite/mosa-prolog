@@ -1,11 +1,16 @@
+#include "abort_probe.hpp"
 #include "harness.hpp"
 #include "mosa/heap.hpp"
+#include "mosa/path_text.hpp"
 #include "mosa/unify.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <iostream>
 #include <limits>
+#include <string_view>
 
 namespace {
 
@@ -144,11 +149,38 @@ void check_unify_cyclic() {
   mosa_test::check(unify_marked(heap, short_tail, long_tail), "cyclic lists of different periods");
 }
 
-int main() {
+int run_probe(std::string_view mode) {
+  mosa::AtomTable atoms;
+  mosa::Heap heap(atoms);
+  mosa::Trail trail;
+  const auto x = heap.fresh_ref();
+  const auto a = heap.atom(atoms.intern("a"));
+  if (mode == "--abort-trail-mark") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << mosa::unify(heap, trail, 1, heap.size(), x, a) << '\n'; });
+  }
+  if (mode == "--abort-heap-mark") {
+    return mosa_test::invoke_abort_target(
+        [&] { std::cerr << mosa::unify(heap, trail, 0, heap.size() + 1, x, a) << '\n'; });
+  }
+  return 2;
+}
+
+void check_mark_guard_aborts(const std::filesystem::path& dir) {
+  constexpr std::array<std::string_view, 2> kModes{{
+      "--abort-trail-mark",
+      "--abort-heap-mark",
+  }};
+  mosa_test::check_abort_modes("unify", dir, kModes);
+}
+
+int main(int argc, char** argv) {
+  if (argc == 2) return run_probe(argv[1]);
+  const std::filesystem::path dir = mosa::path_from_utf8(MOSA_SOURCE_DIR) / "tests" / "tmp" / "unify_abort";
   check_atoms_vars_and_cycle();
   check_failure_restores();
   check_numbers_and_lists();
   check_unify_deep();
   check_unify_cyclic();
+  check_mark_guard_aborts(dir);
   return mosa_test::failures();
 }

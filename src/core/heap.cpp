@@ -123,7 +123,8 @@ Cell Heap::deref(Cell cell) const {
 }
 
 void Heap::bind(Cell variable, Cell value) {
-  if (variable.raw() == 0 || variable.tag() != Tag::Ref) [[unlikely]] std::abort();
+  // 未束縛の Ref 以外は std::abort() で止める（二重束縛や空セルでの破壊を防ぐ）。
+  if (!unbound(variable)) [[unlikely]] std::abort();
   // 未束縛のスロットはヒープの語そのもの。const の番地計算から書き戻す。
   auto* slot = const_cast<std::uint64_t*>(pointer(variable));
   *slot = value.raw();
@@ -151,7 +152,7 @@ std::int64_t Heap::integer_value(Cell cell) const {
   // Big の頭の語を値として読むと、黙って別の整数になる。CI は Release だけを作るので assert では止まらない。
   // 取りこぼした道は、ここで落ちて見つかるようにする（ADR 0025）。即値の道には足さない。
   // IntBox 以外（Atom や Float など）も同じく止める。前はそのまま語を読んでいた（全体レビュー推奨4）。
-  if (cell.tag() != Tag::IntBox) [[unlikely]] std::abort();
+  if (cell.tag() != Tag::IntBox || pointer(cell) == nullptr) [[unlikely]] std::abort();
   return std::bit_cast<std::int64_t>(*pointer(cell));
 }
 
@@ -171,13 +172,13 @@ BigInt Heap::big_value(Cell cell) const {
 
 // Big でないセルの頭の語を読むと、黙って別の値になる。integer_value と同じく Release でも止める（ADR 0025）。
 std::span<const std::uint64_t> Heap::big_magnitude(Cell cell) const {
-  if (cell.tag() != Tag::Big) [[unlikely]] std::abort();
+  if (cell.tag() != Tag::Big || pointer(cell) == nullptr) [[unlikely]] std::abort();
   const std::uint64_t* head = pointer(cell);
   return {head + 1, static_cast<std::size_t>(big_header_words(*head))};
 }
 
 bool Heap::big_negative(Cell cell) const {
-  if (cell.tag() != Tag::Big) [[unlikely]] std::abort();
+  if (cell.tag() != Tag::Big || pointer(cell) == nullptr) [[unlikely]] std::abort();
   return big_header_negative(*pointer(cell));
 }
 
@@ -189,11 +190,12 @@ Cell Heap::floating(double value) {
 
 // integer_value と同じく、タグが違うセルは黙って読まずに止める（全体レビュー推奨4）。
 double Heap::float_value(Cell cell) const {
-  if (cell.tag() != Tag::Float) [[unlikely]] std::abort();
+  if (cell.tag() != Tag::Float || pointer(cell) == nullptr) [[unlikely]] std::abort();
   return std::bit_cast<double>(*pointer(cell));
 }
 
 Cell Heap::structure(std::uint32_t functor, std::span<const Cell> args) {
+  if (!atoms_.valid(functor)) [[unlikely]] std::abort();
   // 正規形を守る（ADR 0001）。0 引数は Atom、'.'/2 は Lis にし、非正規形の Str をヒープに置かない（M-9）。
   if (args.empty()) return atom(functor);
   if (args.size() == 2 && atoms_.name(functor) == ".") return list(args[0], args[1]);

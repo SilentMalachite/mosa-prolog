@@ -225,16 +225,51 @@ int run_list_and_bind_probe(std::string_view mode, mosa::Heap& heap, mosa::AtomT
   return 2;
 }
 
+int run_box_and_struct_probe(std::string_view mode, mosa::Heap& heap, mosa::AtomTable& atoms) {
+  const auto a = heap.atom(atoms.intern("a"));
+  const auto b = heap.atom(atoms.intern("b"));
+  const mosa::Cell null_intbox{static_cast<std::uint64_t>(mosa::Tag::IntBox)};
+  const mosa::Cell null_big{static_cast<std::uint64_t>(mosa::Tag::Big)};
+  const mosa::Cell null_float{static_cast<std::uint64_t>(mosa::Tag::Float)};
+  if (mode == "--abort-intbox-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.integer_value(null_intbox) << '\n'; });
+  }
+  if (mode == "--abort-big-mag-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.big_magnitude(null_big).size() << '\n'; });
+  }
+  if (mode == "--abort-big-neg-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.big_negative(null_big) << '\n'; });
+  }
+  if (mode == "--abort-float-null") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.float_value(null_float) << '\n'; });
+  }
+  if (mode == "--abort-struct-invalid-atom0") {
+    return mosa_test::invoke_abort_target([&] { std::cerr << heap.structure(0, {}).raw() << '\n'; });
+  }
+  if (mode == "--abort-struct-invalid-atom-oob") {
+    return mosa_test::invoke_abort_target(
+        [&] { std::cerr << heap.structure(999999U, std::array<mosa::Cell, 1>{a}).raw() << '\n'; });
+  }
+  if (mode == "--abort-bind-already-bound") {
+    const auto x = heap.fresh_ref();
+    heap.bind(x, a);
+    return mosa_test::invoke_abort_target([&] { heap.bind(x, b); });
+  }
+  return -1;
+}
+
 int run_probe(std::string_view mode) {
   mosa::AtomTable atoms;
   mosa::Heap heap(atoms);
   const int first = run_str_probe(mode, heap, atoms);
   if (first >= 0) return first;
+  const int second = run_box_and_struct_probe(mode, heap, atoms);
+  if (second >= 0) return second;
   return run_list_and_bind_probe(mode, heap, atoms);
 }
 
 void check_heap_guard_aborts(const std::filesystem::path& dir) {
-  constexpr std::array<std::string_view, 15> kModes{{
+  constexpr std::array<std::string_view, 22> kModes{{
       "--abort-arity-atom",
       "--abort-arity-list",
       "--abort-arity-null",
@@ -243,6 +278,13 @@ void check_heap_guard_aborts(const std::filesystem::path& dir) {
       "--abort-arg-atom",
       "--abort-arg-oob",
       "--abort-arg-oob-far",
+      "--abort-intbox-null",
+      "--abort-big-mag-null",
+      "--abort-big-neg-null",
+      "--abort-float-null",
+      "--abort-struct-invalid-atom0",
+      "--abort-struct-invalid-atom-oob",
+      "--abort-bind-already-bound",
       "--abort-head-atom",
       "--abort-head-str",
       "--abort-head-null",

@@ -106,23 +106,23 @@ class Heap {
   // 既定の空セル Cell{}（raw() == 0）は安全に扱い、deref はそのまま返し unbound は false を返す（M-9）。
   [[nodiscard]] bool unbound(Cell cell) const;
   [[nodiscard]] Cell deref(Cell cell) const;
-  // raw() != 0 の Ref 以外は std::abort() で止まる。
+  // 未束縛の Ref 以外は std::abort() で止まる。
   void bind(Cell variable, Cell value);
 
   [[nodiscard]] Cell atom(std::uint32_t id) const;
   [[nodiscard]] Cell integer(std::int64_t value);
-  // Int と IntBox だけを受ける。それ以外を渡すと std::abort() で止まる（切り詰めて別の値にしない。ADR 0025）。
+  // Int と IntBox だけを受ける。それ以外や NULL ペイロードは std::abort() で止まる（ADR 0025）。
   [[nodiscard]] std::int64_t integer_value(Cell cell) const;
   // 正規形で作る（ADR 0025）。int64 に収まる値は integer と同じ Int か IntBox、収まらない値だけが Big の箱になる。
   [[nodiscard]] Cell big(const BigInt& value);
   [[nodiscard]] BigInt big_value(Cell cell) const;  // Int、IntBox、Big のどれでも受ける
-  // 以下 2 つは Big だけを受ける。絶対値の語は下位が先で、最上位の語は 0 でない。
+  // 以下 2 つは非 NULL の Big だけを受ける。それ以外は std::abort() で止まる。絶対値の語は下位が先で、最上位の語は 0 でない。
   [[nodiscard]] std::span<const std::uint64_t> big_magnitude(Cell cell) const;
   [[nodiscard]] bool big_negative(Cell cell) const;
   [[nodiscard]] Cell floating(double value);
-  // Float だけを受ける。それ以外は integer_value と同じく std::abort() で止まる。
+  // 非 NULL の Float だけを受ける。それ以外は integer_value と同じく std::abort() で止まる。
   [[nodiscard]] double float_value(Cell cell) const;
-  // 正規形で作る（ADR 0001）。0 引数は Atom、'.'/2 は Lis になる。
+  // 正規形で作る（ADR 0001）。0 引数は Atom、'.'/2 は Lis になる。無効アトム ID は std::abort()。
   // args が kMaxFunctorArity（関数語の項数欄）を超えたら ResourceLimit。黙って詰めると関数子が壊れる。
   [[nodiscard]] Cell structure(std::uint32_t functor, std::span<const Cell> args);
   // 以下 5 つはタグ不一致（arg は添字範囲外も含む）で integer_value と同じく std::abort() で止まる（M-9）。

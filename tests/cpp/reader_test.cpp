@@ -270,6 +270,13 @@ void check_after_full_stop() {
   check_resumes("X = 'a\\(b'. ok.", "bad solo escape");
   check_resumes("f(a `). ok.", "illegal char after layout");
   check_resumes("f(a b `). ok.", "illegal char after layout during recovery");
+  check_resumes("X = 0'\\+. ok.", "char code bad graphic escape");
+  check_resumes("X = 0'\\%.\nok.", "char code bad percent escape");
+  check_resumes("X = 0'\\.. ok.", "char code bad double dot escape");
+  check_resumes("X = 0'\\. ok.", "char code bad single dot escape");
+  check_resumes("X = 0'\\x\". ok.", "char code bad hex quote escape");
+  check_resumes("X = 0'\\\xE3\x80\x8C. ok.", "char code bad kagi escape", true);
+  check_resumes("X = 0'\\\xE3\x80\x82 ok.", "char code bad kuten escape", true);
   Fix fix;
   mosa::Reader reader("f(a.", fix.heap, fix.ops);
   const auto bad = reader.next();

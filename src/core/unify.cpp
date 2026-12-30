@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -130,14 +131,16 @@ void undo_attempt(Heap& heap, Attempt& attempt, std::size_t heap_mark) {
 
 bool unify_attempt(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_mark, Cell left, Cell right,
                    Attempt& attempt, std::vector<Cell>* bound = nullptr) {
+  if (trail_mark > trail.slots.size() || heap_mark > heap.size()) [[unlikely]] std::abort();
   attempt.boundary = trail.mark != nullptr ? trail.mark : heap.data() + heap_mark;
   try {
     if (!unify_cells(heap, left, right, attempt, 0)) {
       undo_attempt(heap, attempt, heap_mark);
       return false;
     }
-    // bound の確保失敗時も束縛とトレイルを完全に戻すため、trail 更新前に必要容量を確保する（L-4）。
+    // trail 更新前に bound と trail の必要容量を先行確保し、例外時は変更前の要素を失わず巻き戻す（L-4）。
     if (bound != nullptr) bound->reserve(bound->size() + attempt.undo.size());
+    trail.slots.reserve(trail_mark + attempt.keep.size());
     trail.slots.resize(trail_mark);
     trail.slots.insert(trail.slots.end(), attempt.keep.begin(), attempt.keep.end());
     if (bound != nullptr) {
@@ -147,10 +150,8 @@ bool unify_attempt(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t
     return true;
   } catch (...) {
     // undo/keep の vector や辿り表の確保が bad_alloc で投げても、辿り表が上限で投げても（ADR 0010 の改訂 4）、
-    // 束縛した分を残さない（全体レビュー推奨4）。
-    // 上ではヒープ上限として止まり機械は使い続けるので、戻さないと次の問い合わせが束縛済みの変数を見る。
+    // 束縛した分を残さない（全体レビュー推奨4）。trail.slots は確保成功まで触っていないため既存要素は保持される。
     undo_attempt(heap, attempt, heap_mark);
-    trail.slots.resize(trail_mark);
     throw;
   }
 }

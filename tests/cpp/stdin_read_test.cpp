@@ -484,6 +484,24 @@ void check_line_comment_conv_and_mid_bom() {
   mosa_test::check(second_ok && !pipe.blocked(), "mid-bom second read stops without blocking");
 }
 
+// 0'\<不正文字> の失敗が終止符を飲み込んで標準入力をブロックしないことを検証する。
+void check_bad_char_code_escape_nonblocking() {
+  LivePipeBuf pipe;
+  LivePipeScope scope(pipe);
+  auto machine = mosa::Machine::create();
+  pipe.push("X = 0'\\+.\n");
+  const bool plus_ok =
+      machine->query("catch(read(_), error(syntax_error(bad_escape), _), true).").kind == mosa::StopKind::Success;
+  mosa_test::check(plus_ok && !pipe.blocked(), "char code bad + escape does not block stdin");
+  pipe.push("X = 0'\\%.\n");
+  const bool pct_ok =
+      machine->query("catch(read(_), error(syntax_error(bad_escape), _), true).").kind == mosa::StopKind::Success;
+  mosa_test::check(pct_ok && !pipe.blocked(), "char code bad % escape does not block stdin");
+  pipe.push("b.\n");
+  const bool next_ok = machine->query("read(B), B == b.").kind == mosa::StopKind::Success;
+  mosa_test::check(next_ok && !pipe.blocked(), "read b after bad char code escapes succeeds");
+}
+
 }  // namespace
 
 int main() {
@@ -502,5 +520,6 @@ int main() {
   check_comment_invalid_utf8_and_watermark();
   check_unconsumed_lookahead_splice();
   check_line_comment_conv_and_mid_bom();
+  check_bad_char_code_escape_nonblocking();
   return mosa_test::failures();
 }

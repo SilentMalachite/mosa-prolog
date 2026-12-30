@@ -6,10 +6,14 @@
 #include "mosa/heap.hpp"
 #include "mosa/unify.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <new>
 #include <vector>
 
@@ -17,19 +21,103 @@ namespace {
 
 std::size_t g_fail_at = 0;
 std::size_t g_news = 0;
+std::size_t g_live = 0;
+
+void* alloc_counted(std::size_t size) noexcept {
+  if (g_fail_at != 0 && ++g_news == g_fail_at) return nullptr;
+  void* block = std::malloc(size == 0 ? 1 : size);
+  if (block != nullptr) ++g_live;
+  return block;
+}
+
+void free_counted(void* block) noexcept {
+  if (block == nullptr) return;
+  --g_live;
+  std::free(block);
+}
+
+// 3 OS（MSVC 含む）で std::aligned_alloc に依存せず std::align_val_t 確保を計数・失敗注入するため、
+// embody_alloc_test.cpp と同様に元ポインタを直前へ格納するラッパを使う。
+static_assert(sizeof(void*) == sizeof(std::uintptr_t));
+
+void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
+  const auto raw_align = static_cast<std::size_t>(alignment);
+  if (!std::has_single_bit(raw_align)) return nullptr;
+  const std::size_t align = std::max(raw_align, alignof(void*));
+  const std::size_t payload = size == 0 ? 1 : size;
+  if (payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  if (g_fail_at != 0 && ++g_news == g_fail_at) return nullptr;
+  void* raw = std::malloc(payload + align + sizeof(void*));
+  if (raw == nullptr) return nullptr;
+  auto* const raw_bytes = static_cast<unsigned char*>(raw);
+  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes + sizeof(void*));
+  const std::size_t pad = static_cast<std::size_t>((align - (base_addr & (align - 1))) & (align - 1));
+  unsigned char* const aligned = raw_bytes + sizeof(void*) + pad;
+  std::memcpy(aligned - sizeof(void*), &raw, sizeof(void*));
+  ++g_live;
+  return aligned;
+}
+
+void free_aligned_counted(void* block) noexcept {
+  if (block == nullptr) return;
+  --g_live;
+  const auto* const aligned = static_cast<const unsigned char*>(block);
+  void* raw = nullptr;
+  std::memcpy(&raw, aligned - sizeof(void*), sizeof(void*));
+  std::free(raw);
+}
 
 }  // namespace
 
 void* operator new(std::size_t size) {
-  if (g_fail_at != 0 && ++g_news == g_fail_at) throw std::bad_alloc{};
-  void* block = std::malloc(size == 0 ? 1 : size);
+  void* block = alloc_counted(size);
   if (block == nullptr) throw std::bad_alloc{};
   return block;
 }
 
-void operator delete(void* block) noexcept { std::free(block); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return alloc_counted(size); }
 
-void operator delete(void* block, std::size_t) noexcept { operator delete(block); }
+void* operator new[](std::size_t size) {
+  void* block = alloc_counted(size);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return alloc_counted(size); }
+
+void operator delete(void* block) noexcept { free_counted(block); }
+void operator delete(void* block, std::size_t) noexcept { free_counted(block); }
+void operator delete(void* block, const std::nothrow_t&) noexcept { free_counted(block); }
+void operator delete[](void* block) noexcept { free_counted(block); }
+void operator delete[](void* block, std::size_t) noexcept { free_counted(block); }
+void operator delete[](void* block, const std::nothrow_t&) noexcept { free_counted(block); }
+
+void* operator new(std::size_t size, std::align_val_t alignment) {
+  void* block = alloc_aligned_counted(size, alignment);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+  return alloc_aligned_counted(size, alignment);
+}
+
+void* operator new[](std::size_t size, std::align_val_t alignment) {
+  void* block = alloc_aligned_counted(size, alignment);
+  if (block == nullptr) throw std::bad_alloc{};
+  return block;
+}
+
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+  return alloc_aligned_counted(size, alignment);
+}
+
+void operator delete(void* block, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete(void* block, std::size_t, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete(void* block, std::align_val_t, const std::nothrow_t&) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::size_t, std::align_val_t) noexcept { free_aligned_counted(block); }
+void operator delete[](void* block, std::align_val_t, const std::nothrow_t&) noexcept { free_aligned_counted(block); }
 
 namespace {
 
@@ -196,11 +284,88 @@ void check_six_arg_rollback() {
   mosa_test::check(failures > 0 && succeeded, "6-arg trail: exercised failures and succeeded");
 }
 
+void check_allocator_overloads() {
+  const std::size_t live0 = g_live;
+  void* const p = ::operator new(16, std::nothrow);
+  mosa_test::check(p != nullptr && g_live == live0 + 1, "nothrow scalar new succeeds");
+  ::operator delete(p, std::nothrow);
+  mosa_test::check(g_live == live0, "nothrow scalar delete balanced");
+  void* const q = ::operator new[](32);
+  mosa_test::check(q != nullptr && g_live == live0 + 1, "array new succeeds");
+  ::operator delete[](q, 32);
+  mosa_test::check(g_live == live0, "sized array delete balanced");
+  void* const r = ::operator new(24, std::align_val_t{64});
+  mosa_test::check(r != nullptr && g_live == live0 + 1 && (std::bit_cast<std::uintptr_t>(r) & 63U) == 0,
+                   "aligned new returns 64-byte aligned block");
+  ::operator delete(r, 24, std::align_val_t{64});
+  mosa_test::check(g_live == live0, "sized aligned delete balanced");
+  void* const s = ::operator new[](48, std::align_val_t{64}, std::nothrow);
+  mosa_test::check(s != nullptr && g_live == live0 + 1 && (std::bit_cast<std::uintptr_t>(s) & 63U) == 0,
+                   "aligned nothrow array new succeeds");
+  ::operator delete[](s, std::align_val_t{64}, std::nothrow);
+  mosa_test::check(g_live == live0, "aligned nothrow array delete balanced");
+  g_news = 0;
+  g_fail_at = 1;
+  void* const fail_nothrow = ::operator new(16, std::nothrow);
+  g_news = 0;
+  void* const fail_aligned = ::operator new(16, std::align_val_t{64}, std::nothrow);
+  g_fail_at = 0;
+  mosa_test::check(fail_nothrow == nullptr && fail_aligned == nullptr && g_live == live0,
+                   "injected failure returns nullptr for nothrow and aligned new");
+}
+
+void check_seven_arg_shrink_mark_preserves_trail() {
+  Fixture fix;
+  std::uint64_t trail_sentinel2 = 0;
+  mosa::Trail trail;
+  trail.slots.push_back(&fix.trail_sentinel);
+  trail.slots.push_back(&trail_sentinel2);
+  trail.slots.shrink_to_fit();
+  while (trail.slots.size() < trail.slots.capacity()) trail.slots.push_back(&fix.trail_sentinel);
+  trail.slots.back() = &trail_sentinel2;
+  trail.mark = fix.heap.data() + fix.heap_mark;
+  const std::size_t initial_size = trail.slots.size();
+  const std::size_t trail_mark = initial_size - 1;
+  std::vector<mosa::Cell> bound;
+  fill_to_capacity(bound, fix.sentinel_atom);
+  const std::size_t bound_mark = bound.size();
+  std::size_t failures = 0;
+  bool succeeded = false;
+  for (std::size_t fail_at = 1; fail_at <= 64; ++fail_at) {
+    g_news = 0;
+    g_fail_at = fail_at;
+    bool threw = false;
+    bool ok = false;
+    try {
+      ok = mosa::unify(fix.heap, trail, trail_mark, fix.heap_mark, fix.left, fix.right, bound);
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    g_fail_at = 0;
+    if (!threw) {
+      mosa_test::check(ok && fix.all_bound() && trail.slots.size() == trail_mark + 4 &&
+                           trail.slots.front() == &fix.trail_sentinel && bound.size() == bound_mark + 4,
+                       "shrink mark: final success resizes from trail_mark and appends 4 entries");
+      succeeded = true;
+      break;
+    }
+    ++failures;
+    const bool trail_preserved = trail.slots.size() == initial_size && trail.slots.front() == &fix.trail_sentinel &&
+                                 trail.slots.back() == &trail_sentinel2;
+    const bool bound_kept = bound.size() == bound_mark && bound[0].raw() == fix.sentinel_atom.raw();
+    mosa_test::check(fix.all_unbound() && fix.heap.size() == fix.heap_mark && trail_preserved && bound_kept,
+                     "shrink mark: exception keeps existing trail entries beyond trail_mark");
+  }
+  mosa_test::check(failures > 0 && succeeded, "shrink mark: exercised failures and succeeded");
+}
+
 }  // namespace
 
 int main() {
+  check_allocator_overloads();
   check_seven_arg_bound_reserve_rollback();
   check_seven_arg_trail_and_bound_rollback();
+  check_seven_arg_shrink_mark_preserves_trail();
   check_six_arg_rollback();
   return mosa_test::failures();
 }
