@@ -5,6 +5,8 @@
 #include "harness.hpp"
 
 #include "codegen/build.hpp"
+#include "mosa/command_line.hpp"
+#include "mosa/path_text.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -13,9 +15,9 @@
 #include <optional>
 #include <sstream>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -75,7 +77,7 @@ void unreadable_entry(const fs::path& root) {
   // 読めなかった項目を呼び手へ返す（レビュー RV-m11）。前は mosac build がある libmosa.a を「見つからない」と言った。
   fs::path failed;
   mosa_test::check(!mosa::codegen::tree_digest(dir, &failed).has_value() && failed == dir / "b.hpp",
-                   "the digest names the entry it could not read: " + failed.string());
+                   "the digest names the entry it could not read: " + mosa::utf8_from_path(failed));
   // 隠しの項目は入れないので、行き先の無い隠しのリンク（Emacs のロックの .#a.hpp）では止めない（L-36 と同じ）。
   const fs::path hidden = root / "dangling_hidden";
   write_file(hidden / "a.hpp", "A");
@@ -155,12 +157,13 @@ void non_regular_entries(const fs::path& root) {
 
 int main(int argc, char** argv) {
   // POSIX 側テスト（cache_digest_fifo_test.cmake）から FIFO 等の特殊ファイルを直接渡して非ブロック拒否を確認する。
-  if (argc == 3 && std::string_view{argv[1]} == "--reject-special") {
-    const fs::path special{argv[2]};
+  const std::vector<std::string> args = mosa::command_line_utf8(argc, argv);
+  if (args.size() == 3 && args[1] == "--reject-special") {
+    const fs::path special = mosa::path_from_utf8(args[2]);
     mosa_test::check(!mosa::codegen::file_digest(special).has_value(), "file_digest rejects special file");
     fs::path failed;
     mosa_test::check(!mosa::codegen::tree_digest(special.parent_path(), &failed).has_value() && failed == special,
-                     "tree_digest rejects special file and reports its path: " + failed.string());
+                     "tree_digest rejects special file and reports its path: " + mosa::utf8_from_path(failed));
     return mosa_test::failures();
   }
   const fs::path root = fs::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "cache_digest";

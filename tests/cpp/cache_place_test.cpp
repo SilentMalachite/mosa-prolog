@@ -286,11 +286,17 @@ void symlink_output_guards(const fs::path& root) {
                        !mosa::codegen::has_executable_magic_or_empty(root / "link_elf") &&
                        !mosa::codegen::has_executable_magic_or_empty(root / "link_missing"),
                    "has_executable_magic_or_empty rejects symlinks directly");
+}
+
+// H-6-2 案 A。壊れた 2 段相対リンクのディレクトリ横断解決と、循環リンクのホップ上限拒否を検査する。
+void symlink_chain_and_loop_guards(const fs::path& root) {
+  std::error_code sym_err;
   const fs::path sub1 = root / "sub1";
   const fs::path sub2 = root / "sub2";
   fs::create_directories(sub1);
   fs::create_directories(sub2);
   fs::create_symlink("missing_out", sub2 / "d2", sym_err);
+  if (sym_err) return;  // 記号リンクを作れない環境では見ない。
   fs::create_symlink("../sub2/d2", sub1 / "d1", sym_err);
   const fs::path resolved = mosa::codegen::install_place(sub1 / "d1");
   mosa_test::check(!sym_err && resolved == fs::canonical(sub2) / "missing_out" &&
@@ -374,6 +380,7 @@ int main() {
   symlink_current(root);
   executable_magic_and_output_guards(root / "guards");
   symlink_output_guards(root / "guards");
+  symlink_chain_and_loop_guards(root / "guards");
   unreadable_status_guards(root / "unreadable");
   emit_target_guards(root / "emit_guards");
   fs::remove_all(root);
