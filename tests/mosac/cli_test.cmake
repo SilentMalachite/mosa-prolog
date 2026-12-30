@@ -175,6 +175,23 @@ string(REPLACE "\r\n" "\n" err "${err}")
 if(NOT code EQUAL 1 OR NOT err MATCHES "not an executable")
   fail("English message for mosac_output_not_executable must mention not an executable")
 endif()
+if(NOT CMAKE_HOST_WIN32)
+  # H-6-2。Cargo.toml への 1 段・2 段リンクおよび循環リンクも非実行ファイルとしてコンパイル前に拒否する。
+  file(WRITE "${a3_dir}/Cargo.toml" "[package]\nname = \"keep\"\n")
+  file(SHA256 "${a3_dir}/Cargo.toml" cargo_before)
+  file(CREATE_LINK "Cargo.toml" "${a3_dir}/cargo_hop1" SYMBOLIC)
+  file(CREATE_LINK "cargo_hop1" "${a3_dir}/cargo_hop2" SYMBOLIC)
+  file(CREATE_LINK "loop_b" "${a3_dir}/loop_a" SYMBOLIC)
+  file(CREATE_LINK "loop_a" "${a3_dir}/loop_b" SYMBOLIC)
+  foreach(link_name cargo_hop1 cargo_hop2 loop_a)
+    mosac_in("${a3_dir}" build sub/tool.pl -o "${link_name}")
+    file(SHA256 "${a3_dir}/Cargo.toml" cargo_after)
+    if(NOT code EQUAL 1 OR NOT err MATCHES "実行ファイルではない既存のファイル"
+       OR NOT cargo_before STREQUAL cargo_after OR EXISTS "${a3_dir}/.mosac-cache")
+      fail("H-6-2: build -o ${link_name} must be refused before creating .mosac-cache")
+    endif()
+  endforeach()
+endif()
 
 # BUG-14B。mosac emit は手書きの CMakeLists.txt や .cpp を上書きせず、生成物のみ再生成を許可する。
 set(b1_dir "${WORK}/b1")

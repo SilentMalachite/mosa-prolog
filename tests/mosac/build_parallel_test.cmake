@@ -81,8 +81,8 @@ endif()
 
 # 記号リンクと、ファイルでない -o。Windows は記号リンクを作るのに権限が要り、FIFO が無いので見ない。
 if(NOT CMAKE_HOST_WIN32)
-  # -o が記号リンクなら、前（上書きの写しがリンクを辿った）と同じく、リンクは残してその先を新しい実行ファイルに替える。
-  file(WRITE "${WORK}/target" "not an executable\n")
+  # -o が記号リンクなら、リンクは残してその先（空ファイルや実行ファイル）を新しい実行ファイルに替える。
+  file(WRITE "${WORK}/target" "")
   file(CREATE_LINK "target" "${WORK}/link" SYMBOLIC)
   build_to(link)
   if(NOT code EQUAL 0 OR NOT IS_SYMLINK "${WORK}/link")
@@ -96,6 +96,26 @@ if(NOT CMAKE_HOST_WIN32)
     fail("a dangling symlinked -o must stay a link")
   endif()
   expect_runs("${WORK}/made" "the dangling link's target must be made")
+  # 2 段の先の無いリンクも両方のリンクを保ち、最終先に書く（H-6-2）。
+  file(CREATE_LINK "made2" "${WORK}/dangling2_mid" SYMBOLIC)
+  file(CREATE_LINK "dangling2_mid" "${WORK}/dangling2" SYMBOLIC)
+  build_to(dangling2)
+  if(NOT code EQUAL 0 OR NOT IS_SYMLINK "${WORK}/dangling2" OR NOT IS_SYMLINK "${WORK}/dangling2_mid")
+    fail("a two-hop dangling symlinked -o must keep both links")
+  endif()
+  expect_runs("${WORK}/made2" "the two-hop dangling link's target must be made")
+  # 非実行・非空ファイル（Cargo.toml）への 1 段・2 段リンクは拒否し、中身を守る（H-6-2 案 A）。
+  file(WRITE "${WORK}/Cargo.toml" "[package]\nname = \"keep\"\n")
+  file(SHA256 "${WORK}/Cargo.toml" cargo_before)
+  file(CREATE_LINK "Cargo.toml" "${WORK}/cargo_link1" SYMBOLIC)
+  file(CREATE_LINK "cargo_link1" "${WORK}/cargo_link2" SYMBOLIC)
+  foreach(clink cargo_link1 cargo_link2)
+    build_to("${clink}")
+    file(SHA256 "${WORK}/Cargo.toml" cargo_after)
+    if(code EQUAL 0 OR NOT cargo_before STREQUAL cargo_after OR NOT IS_SYMLINK "${WORK}/${clink}")
+      fail("${clink}: a symlink to Cargo.toml must be refused without touching the target")
+    endif()
+  endforeach()
   # FIFO の -o は置き換えず、前と同じく書けないとして止まる。
   execute_process(COMMAND mkfifo "${WORK}/fifo" RESULT_VARIABLE made_fifo)
   if(made_fifo EQUAL 0)

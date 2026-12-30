@@ -484,7 +484,7 @@ Built build_cached(const BuildRequest& request) {
     return Built{project.heap_exhausted ? 2 : 1, {}, {}};
   }
   // 翻訳で読み込んだ構成ソース・非実行ファイルの保護と、--clean 時の記号リンク拒否をコンパイラ探索前に行う（BUG-14）。
-  if (request.output && !check_build_output(*request.output, request.explicit_output, project.source_files)) return {};
+  if (request.output && !check_build_output(*request.output, project.source_files)) return {};
   if (request.clean && !cache_root_cleanable()) return {};
   const ToolchainQuery query{request.cxx};
   const auto toolchain = find_toolchain(query);

@@ -225,7 +225,7 @@ void executable_magic_and_output_guards(const fs::path& root) {
     const fs::path file = root / name;
     write_file(file, bytes);
     mosa_test::check(mosa::codegen::has_executable_magic_or_empty(file), name + ": native executable magic allowed");
-    mosa_test::check(mosa::codegen::check_build_output(file, false, {}), name + ": implicit rebuild allowed");
+    mosa_test::check(mosa::codegen::check_build_output(file, {}), name + ": implicit rebuild allowed");
   }
   write_file(root / "short_mz", "MZ");
   write_file(root / "mz_text", "MZ_CONFIG=1\n" + std::string(80, 'a') + "\n");
@@ -234,26 +234,78 @@ void executable_magic_and_output_guards(const fs::path& root) {
   write_file(root / "other.pl", "q(2).\n");
   mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "short_mz"), "2B MZ is rejected");
   mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "mz_text"), "64B+ ASCII MZ text is rejected");
-  mosa_test::check(!mosa::codegen::check_build_output(root / "script", false, {}), "implicit script is rejected");
-  mosa_test::check(!mosa::codegen::check_build_output(root / "script", true, {}), "explicit shebang script is rejected");
-  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", false, {}), "implicit text is rejected");
-  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", true, {}),
-                   "explicit direct non-executable file is rejected");
-  mosa_test::check(!mosa::codegen::check_build_output(root / "other.pl", true, {}), "explicit .pl file is rejected");
-  std::error_code sym_err;
-  fs::create_symlink(root / "plain", root / "link_plain", sym_err);
-  if (!sym_err) {
-    mosa_test::check(mosa::codegen::check_build_output(root / "link_plain", true, {}),
-                     "explicit symlink to plain target stays compatible");
-    fs::create_symlink(root / "script", root / "link_script", sym_err);
-    if (!sym_err) {
-      mosa_test::check(!mosa::codegen::check_build_output(root / "link_script", true, {}),
-                       "explicit symlink to shebang script is rejected");
-    }
-  }
+  mosa_test::check(!mosa::codegen::check_build_output(root / "script", {}), "implicit script is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "script", {}), "direct shebang script is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", {}), "implicit text is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "plain", {}),
+                   "direct non-executable file is rejected");
+  mosa_test::check(!mosa::codegen::check_build_output(root / "other.pl", {}), ".pl file is rejected");
   const std::vector<std::string> sources{mosa::utf8_from_path(root / "elf")};
-  mosa_test::check(!mosa::codegen::check_build_output(root / "elf", true, sources),
+  mosa_test::check(!mosa::codegen::check_build_output(root / "elf", sources),
                    "source file is always refused even with executable magic");
+}
+
+// H-6-2 案 A。記号リンク経由も直接指定と同じ基準で保護し、多段リンク・循環リンク・直接渡されたリンクを検査する。
+void symlink_output_guards(const fs::path& root) {
+  const fs::path plain = root / "plain";
+  const fs::path script = root / "script";
+  const fs::path empty = root / "empty";
+  const fs::path elf = root / "elf";
+  const fs::path cargo = root / "Cargo.toml";
+  const fs::path dotenv = root / ".env";
+  write_file(cargo, "[package]\nname = \"keep\"\n");
+  write_file(dotenv, "SECRET=1\n");
+  std::error_code sym_err;
+  fs::create_symlink(plain, root / "link_plain", sym_err);
+  if (sym_err) return;  // 記号リンクを作れない環境では見ない。
+  mosa_test::check(!mosa::codegen::check_build_output(root / "link_plain", {}),
+                   "symlink to plain non-executable target is refused");
+  fs::create_symlink(script, root / "link_script", sym_err);
+  mosa_test::check(!sym_err && !mosa::codegen::check_build_output(root / "link_script", {}),
+                   "symlink to shebang script is refused");
+  fs::create_symlink(cargo, root / "cargo_hop2", sym_err);
+  fs::create_symlink(root / "cargo_hop2", root / "cargo_hop1", sym_err);
+  mosa_test::check(!sym_err && mosa::codegen::install_place(root / "cargo_hop1") == fs::canonical(cargo),
+                   "install_place resolves two-hop symlink to Cargo.toml");
+  mosa_test::check(!mosa::codegen::check_build_output(cargo, {}) &&
+                       !mosa::codegen::check_build_output(root / "cargo_hop2", {}) &&
+                       !mosa::codegen::check_build_output(root / "cargo_hop1", {}),
+                   "Cargo.toml and 1/2-hop symlinks to it are refused");
+  fs::create_symlink(dotenv, root / "env_hop2", sym_err);
+  fs::create_symlink(root / "env_hop2", root / "env_hop1", sym_err);
+  mosa_test::check(!sym_err && !mosa::codegen::check_build_output(root / "env_hop2", {}) &&
+                       !mosa::codegen::check_build_output(root / "env_hop1", {}),
+                   "1/2-hop symlinks to .env are refused");
+  fs::create_symlink(empty, root / "link_empty", sym_err);
+  fs::create_symlink(elf, root / "link_elf", sym_err);
+  fs::create_symlink(root / "missing_target", root / "link_missing", sym_err);
+  mosa_test::check(!sym_err && mosa::codegen::check_build_output(root / "link_empty", {}) &&
+                       mosa::codegen::check_build_output(root / "link_elf", {}),
+                   "symlinks to empty and ELF files remain allowed");
+  mosa_test::check(!mosa::codegen::has_executable_magic_or_empty(root / "link_empty") &&
+                       !mosa::codegen::has_executable_magic_or_empty(root / "link_elf") &&
+                       !mosa::codegen::has_executable_magic_or_empty(root / "link_missing"),
+                   "has_executable_magic_or_empty rejects symlinks directly");
+  const fs::path sub1 = root / "sub1";
+  const fs::path sub2 = root / "sub2";
+  fs::create_directories(sub1);
+  fs::create_directories(sub2);
+  fs::create_symlink("missing_out", sub2 / "d2", sym_err);
+  fs::create_symlink("../sub2/d2", sub1 / "d1", sym_err);
+  const fs::path resolved = mosa::codegen::install_place(sub1 / "d1");
+  mosa_test::check(!sym_err && resolved == fs::canonical(sub2) / "missing_out" &&
+                       !fs::is_symlink(fs::symlink_status(resolved, sym_err)),
+                   "two-hop broken relative symlink resolves across directories");
+  mosa_test::check(mosa::codegen::check_build_output(sub1 / "d1", {}),
+                   "two-hop broken relative symlink to new file is allowed");
+  fs::create_symlink("loop_b", root / "loop_a", sym_err);
+  fs::create_symlink("loop_a", root / "loop_b", sym_err);
+  const fs::path loop_place = mosa::codegen::install_place(root / "loop_a");
+  std::error_code loop_err;
+  mosa_test::check(!sym_err && fs::is_symlink(fs::symlink_status(loop_place, loop_err)) &&
+                       !mosa::codegen::has_executable_magic_or_empty(loop_place) &&
+                       !mosa::codegen::check_build_output(root / "loop_a", {}),
+                   "symlink loop stops at hop limit and is refused");
 }
 
 // 権限エラー等で symlink_status が file_type::none（status_known が偽）のときは安全側（拒否）へ倒す。
@@ -321,6 +373,7 @@ int main() {
   invalid_current(root, "w-0000aaaa", "missing");
   symlink_current(root);
   executable_magic_and_output_guards(root / "guards");
+  symlink_output_guards(root / "guards");
   unreadable_status_guards(root / "unreadable");
   emit_target_guards(root / "emit_guards");
   fs::remove_all(root);

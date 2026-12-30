@@ -30,7 +30,6 @@ struct BuildRequest {
   std::string source;                            // コマンド行に書いた .pl のパス
   std::optional<std::string> cxx;                // --cxx
   std::optional<std::filesystem::path> output;   // build の出力先（翻訳直後・コンパイル前の衝突検査用。BUG-14）
-  bool explicit_output = false;                  // -o が明示されたか
   bool debug = false;                            // -O0 -g と節の追跡
   bool verbose = false;                          // 起こす命令と、失敗したコンパイラの生の出力を出す
   bool clean = false;                            // 作る前に .mosac-cache を消す
@@ -140,13 +139,13 @@ struct CacheKey {
 [[nodiscard]] bool cache_root_cleanable();
 // 2 つのパスが同じファイルを指すか（片方でも無ければ偽）。記号リンクや相対パスの違いも実体で比べる。
 [[nodiscard]] bool same_file(const std::filesystem::path& left, const std::filesystem::path& right);
-// -o が記号リンクなら辿った実書き込み先（行き先が無ければリンク文字列の解決先）を返す。
+// -o が記号リンクなら多段リンクも含めて辿った実書き込み先（行き先が無ければ上限付きで解決したパス、循環ならリンクのまま）を返す。
 [[nodiscard]] std::filesystem::path install_place(const std::filesystem::path& target);
 // 既存の通常ファイルが空またはネイティブ実行バイナリ（ELF / Mach-O / Universal / PE）であるか、存在しなければ真。
+// 記号リンク（未解決・循環含む）および状態不明は安全のため偽を返す。
 [[nodiscard]] bool has_executable_magic_or_empty(const std::filesystem::path& path);
 // build の出力先 target が構成ソースと衝突せず、非実行ファイルの無断上書きにも当たらなければ真（拒否時は診断を出す）。
-[[nodiscard]] bool check_build_output(const std::filesystem::path& target, bool explicit_output,
-                                      std::span<const std::string> source_files);
+[[nodiscard]] bool check_build_output(const std::filesystem::path& target, std::span<const std::string> source_files);
 // emit の出力予定パス target が上書き可能（未存在、または非リンク・非ソースかつ生成マーカー先頭一致）なら真。
 [[nodiscard]] bool can_emit_target(const std::filesystem::path& target, std::string_view file_name,
                                    std::span<const std::string> source_files);

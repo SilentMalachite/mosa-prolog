@@ -108,38 +108,6 @@ bool older_than_a_day(const std::filesystem::path& path) {
   return !error && std::filesystem::file_time_type::clock::now() - written > std::chrono::hours{24};
 }
 
-std::string ascii_lower_str(std::string text) {
-  for (char& unit : text) unit = (unit >= 'A' && unit <= 'Z') ? static_cast<char>(unit - 'A' + 'a') : unit;
-  return text;
-}
-
-bool has_shebang(const std::filesystem::path& path) {
-  std::ifstream in{path, std::ios::binary};
-  std::array<char, 2> head{};
-  in.read(head.data(), static_cast<std::streamsize>(head.size()));
-  return in.gcount() == 2 && head[0] == '#' && head[1] == '!';
-}
-
-// -o が明示されていても、原文や設定・スクリプトと分かる拡張子や代表名を持つ非実行ファイルは保護する。
-bool protected_path_name(const std::filesystem::path& path) {
-  const std::string name = ascii_lower_str(utf8_from_path(path.filename()));
-  if (name == "cmakelists.txt" || name == "makefile") return true;
-  const std::string ext = ascii_lower_str(utf8_from_path(path.extension()));
-  constexpr std::array<std::string_view, 19> kProtected{
-      ".pl", ".lgt", ".pro", ".cpp", ".hpp", ".cc",   ".cxx", ".c",   ".h", ".cmake",
-      ".sh", ".py",  ".bat", ".cmd", ".ps1", ".json", ".md",  ".yml", ".yaml"};
-  return std::ranges::find(kProtected, ext) != kProtected.end();
-}
-
-bool protected_non_executable(const std::filesystem::path& target, const std::filesystem::path& place,
-                              bool explicit_output) {
-  if (has_executable_magic_or_empty(place)) return false;
-  std::error_code error;
-  const bool symlink_target = std::filesystem::is_symlink(std::filesystem::symlink_status(target, error));
-  if (!explicit_output || !symlink_target) return true;
-  return has_shebang(place) || protected_path_name(target) || protected_path_name(place);
-}
-
 // Windows PE 実行ファイルは先頭 "MZ"、DOS ヘッダ（64 バイト）末尾 0x3C の e_lfanew 先に "PE\0\0" を持つ。
 bool has_pe_signature(std::ifstream& in, std::uintmax_t size) {
   if (size < 68) return false;
@@ -279,12 +247,30 @@ bool same_file(const std::filesystem::path& left, const std::filesystem::path& r
 }
 
 std::filesystem::path install_place(const std::filesystem::path& target) {
-  std::error_code error;
-  if (!std::filesystem::is_symlink(std::filesystem::symlink_status(target, error))) return target;
-  if (const auto resolved = std::filesystem::canonical(target, error); !error) return resolved;
-  const std::filesystem::path link = std::filesystem::read_symlink(target, error);
-  if (error) return target;
-  return link.is_absolute() ? link : target.parent_path() / link;
+  constexpr int kMaxSymlinkHops = 40;
+  std::filesystem::path current = target;
+  for (int hop = 0; hop < kMaxSymlinkHops; ++hop) {
+    std::error_code error;
+    if (!std::filesystem::is_symlink(std::filesystem::symlink_status(current, error)) || error) break;
+    if (const auto resolved = std::filesystem::canonical(current, error); !error) return resolved;
+    error.clear();
+    const std::filesystem::path link = std::filesystem::read_symlink(current, error);
+    if (error) break;
+    if (link.is_absolute()) {
+      current = link;
+      continue;
+    }
+    const std::filesystem::path parent = current.parent_path();
+    if (parent.empty()) {
+      current = link;
+      continue;
+    }
+    // 親ディレクトリが記号リンクのとき相対リンクの基準を取り違えないよう、可能なら親を実体解決する。
+    std::error_code parent_error;
+    const auto base = std::filesystem::canonical(parent, parent_error);
+    current = (parent_error ? parent : base) / link;
+  }
+  return current;
 }
 
 // 既存の通常ファイルが空またはネイティブ実行ファイルでなければ、手書きスクリプト等の誤上書きを防ぐため偽を返す。
@@ -293,6 +279,8 @@ bool has_executable_magic_or_empty(const std::filesystem::path& path) {
   const auto status = std::filesystem::symlink_status(path, error);
   if (status.type() == std::filesystem::file_type::not_found || error == std::errc::not_a_directory) return true;
   if (!std::filesystem::status_known(status)) return false;
+  // 未解決・循環の記号リンクを通すと任意ファイル上書きにつながるため拒否する（H-6-2）。
+  if (std::filesystem::is_symlink(status)) return false;
   if (!std::filesystem::is_regular_file(status)) return true;
   std::error_code size_error;
   const auto size = std::filesystem::file_size(path, size_error);
@@ -314,8 +302,7 @@ bool has_executable_magic_or_empty(const std::filesystem::path& path) {
          magic == 0xBFBAFECAU;
 }
 
-bool check_build_output(const std::filesystem::path& target, bool explicit_output,
-                        std::span<const std::string> source_files) {
+bool check_build_output(const std::filesystem::path& target, std::span<const std::string> source_files) {
   const std::filesystem::path place = install_place(target);
   for (const std::string& src : source_files) {
     const std::filesystem::path src_path = path_from_utf8(src);
@@ -324,7 +311,8 @@ bool check_build_output(const std::filesystem::path& target, bool explicit_outpu
       return false;
     }
   }
-  if (protected_non_executable(target, place, explicit_output)) {
+  // 記号リンク経由でも直接 -o と同じ基準で非実行・非空ファイルを保護する（H-6-2 案 A）。
+  if (!has_executable_magic_or_empty(place)) {
     std::cerr << mosac_message("mosac_output_not_executable", {utf8_from_path(target)}) << '\n';
     return false;
   }

@@ -215,6 +215,10 @@ bool install_exe(const std::filesystem::path& built, const std::filesystem::path
   std::error_code error;
   std::error_code ignored;
   const std::filesystem::file_status status = std::filesystem::symlink_status(place, ignored);
+  if (std::filesystem::is_symlink(status)) {
+    mosa::codegen::report_write_error(target, std::make_error_code(std::errc::too_many_symbolic_link_levels));
+    return false;
+  }
   if (!std::filesystem::exists(status) || std::filesystem::is_regular_file(status)) {
     std::filesystem::path temp = place;
     temp += ".tmp-" + mosa::codegen::unique_suffix();
@@ -249,11 +253,10 @@ int run_build(const std::vector<std::string>& args) {
     return 1;
   }
   parsed->request.output = target;
-  parsed->request.explicit_output = !parsed->out.empty();
   const mosa::codegen::Built built = mosa::codegen::build_cached(parsed->request);
   if (built.code != 0) return built.code;
   // コンパイル中に配置先へ原文やスクリプトが置かれた場合も上書きしない。
-  if (!mosa::codegen::check_build_output(target, parsed->request.explicit_output, built.source_files)) return 1;
+  if (!mosa::codegen::check_build_output(target, built.source_files)) return 1;
   return install_exe(built.exe, target) ? 0 : 1;
 }
 
