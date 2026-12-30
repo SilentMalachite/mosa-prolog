@@ -29,6 +29,7 @@ struct TranslationLog {
     std::size_t column = 0;
     bool library = false;  // library(_) で開いたファイルと、そこから開いたファイル（同梱の単位として結ぶ。Task 10）
     bool skipped_goal = false;  // 飛ばした指示のゴールがある。そのゴールの op/3 が後の項の読みを変えうる
+    bool skipped_init = false;  // 飛ばした 1 引数 initialization/1 がある。読込後に動的定義しうる（構文には効かない）
     // 飛ばしたゴールの後の構文エラーか、起動時に任せた項の失敗（自分のモジュールを持たない、読んだテキストのものも）。
     // 述語は IR のまま動かす
     bool opaque = false;

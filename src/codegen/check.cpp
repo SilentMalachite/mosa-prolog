@@ -82,7 +82,7 @@ bool data_leaves_callable(const Impl& machine, const IrTerm& root) {
   return true;
 }
 
-// collect_goals の 1 節点分の展開。call/1 や \+・M:・data 位置 catch/3 の非 callable 葉は呼ばれない（L-9）。
+// collect_goals の 1 節点分の展開。call/1 や \+・M:・catch/3 の非 callable 葉は呼ばれない（L-9）。
 void collect_step(const Impl& machine, const Collected& item, std::uint32_t dot, std::deque<IrTerm>& views,
                   std::vector<Collected>& pending, std::vector<PredKey>& out) {
   const IrTerm& goal = *item.goal;
@@ -101,8 +101,9 @@ void collect_step(const Impl& machine, const Collected& item, std::uint32_t dot,
       push(goal.args[0], item.module, item.data);
       return;
     case IrTag::Catch:
-      if (!item.data || data_leaves_callable(machine, goal.args[2])) push(goal.args[2], item.module, item.data);
-      if (!item.data || data_leaves_callable(machine, goal.args[0])) push(goal.args[0], item.module, item.data);
+      // call/1 展開後（item.data == false）の内側 catch/3 も含め、非 callable 葉を持つ引数は抑止する（L-9a）。
+      if (data_leaves_callable(machine, goal.args[2])) push(goal.args[2], item.module, item.data);
+      if (data_leaves_callable(machine, goal.args[0])) push(goal.args[0], item.module, item.data);
       return;
     // ADR 0014。呼べない部分（数）のあるゴールは call/1 が動かす前に拒む（レビュー M15）。
     case IrTag::Call:
@@ -234,10 +235,10 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
   std::vector<std::string> lines;
   // 構文エラーで読めなかった項は他モジュール修飾節（M:Head）であり得るため、未定義誤検出を止める（BUG-09A）。
   if (log.syntax_opaque) return lines;
-  // 別ファイルの :- assertz(m:p(ok)). や取らなかった分岐も実行時に定義しうるので、警告側に留める（M-1）。
+  // 別ファイルの :- assertz(m:p(ok)). や initialization/1、取らなかった分岐も実行時に定義しうるので警告側に留める（M-1）。
   const bool project_maybe_runtime =
       std::any_of(log.files.begin(), log.files.end(), [](const TranslationLog::File& item) {
-        return !item.library && (item.untaken_branch || item.skipped_goal || item.opaque);
+        return !item.library && (item.untaken_branch || item.skipped_goal || item.skipped_init || item.opaque);
       });
   for (const Module& module : machine.modules) {
     const auto file = log_file(log, module.file);
@@ -252,9 +253,10 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
       const TranslationLog::File* from =
           key.module == module.name ? nullptr : module_file(machine, log, key.module);
       if (from != nullptr && from->opaque) continue;
-      const bool maybe_runtime = project_maybe_runtime || log.files[*file].untaken_branch ||
-                                 log.files[*file].skipped_goal ||
-                                 (from != nullptr && (from->untaken_branch || from->skipped_goal));
+      const bool maybe_runtime =
+          project_maybe_runtime || log.files[*file].untaken_branch || log.files[*file].skipped_goal ||
+          log.files[*file].skipped_init ||
+          (from != nullptr && (from->untaken_branch || from->skipped_goal || from->skipped_init));
       if (maybe_runtime != untaken) continue;
       // 組込を公開し直す export（library(lists) の length/2。SPEC 第5節の表）は定義がある物とみなす。
       const Predicate* found = find_pred(machine, key);

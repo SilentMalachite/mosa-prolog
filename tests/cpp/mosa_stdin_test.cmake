@@ -28,7 +28,7 @@ endfunction()
 
 expect_output("read from stdin" "X = foo, Y = bar\\." -g "read(X), read(Y)." -t halt)
 expect_output("version ignores stdin" "^mosa ${version_regex}" --version)
-# L-11a。--version と不正な旗が同時に渡された場合は版を出さず使い方の誤りで 1 にする。
+# L-11a。--version は単独指定のみ許可し、不正な旗や他の引数・-- との併用は使い方の誤りで 1 にする。
 function(expect_usage_error label)
   execute_process(COMMAND "${MOSA}" ${ARGN}
     INPUT_FILE "${input}"
@@ -44,6 +44,13 @@ expect_usage_error("version with bogus flag" --version --bogus)
 expect_usage_error("version with dangling -g" --version -g)
 expect_usage_error("version with bad heap-max" --version --heap-max 0)
 expect_usage_error("version with bad -t" --version -t nope)
+expect_usage_error("version with file" --version "${input}")
+expect_usage_error("goal before version" -g true --version)
+expect_usage_error("heap-max before version" --heap-max 16 --version)
+expect_usage_error("version with double dash" --version -- arg)
+expect_usage_error("duplicate version" --version --version)
+expect_output("version after double dash goes to argv" "^true\\.\r?\n$"
+  -g "current_prolog_flag(argv, ['--version'])" -t halt -- --version)
 # レビュー M12。パイプの read/1 は 1.5 の小数点を終止符にしない。
 file(WRITE "${input}" "X = 1.5.\nfoo(2.25).\n")
 # = の項は = の右の被演算子として括弧に入る（レビュー M27）。

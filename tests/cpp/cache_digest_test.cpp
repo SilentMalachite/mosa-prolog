@@ -13,6 +13,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -135,9 +136,33 @@ void source_digest_and_runtime_source(const fs::path& root) {
   }
 }
 
+// L-9b: file_digest / source_digest はディレクトリ等の非通常ファイルを拒否する。
+void non_regular_entries(const fs::path& root) {
+  const fs::path dir = root / "non_regular_dir";
+  fs::create_directories(dir);
+  mosa_test::check(!mosa::codegen::file_digest(dir).has_value(), "file_digest rejects a directory");
+  const fs::path src = root / "src_dir_license";
+  write_file(src / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\n");
+  fs::create_directories(src / "LICENSE");
+  write_file(src / "NOTICE", "N");
+  write_file(src / "src" / "machine" / "x.cpp", "int x() { return 0; }\n");
+  write_file(src / "include" / "mosa" / "runtime.hpp", "#pragma once\n");
+  write_file(src / "lib" / "lists.pl", ":- module(lists, []).\n");
+  mosa_test::check(!mosa::codegen::source_digest(src).has_value(), "source_digest rejects a directory LICENSE");
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // POSIX 側テスト（cache_digest_fifo_test.cmake）から FIFO 等の特殊ファイルを直接渡して非ブロック拒否を確認する。
+  if (argc == 3 && std::string_view{argv[1]} == "--reject-special") {
+    const fs::path special{argv[2]};
+    mosa_test::check(!mosa::codegen::file_digest(special).has_value(), "file_digest rejects special file");
+    fs::path failed;
+    mosa_test::check(!mosa::codegen::tree_digest(special.parent_path(), &failed).has_value() && failed == special,
+                     "tree_digest rejects special file and reports its path: " + failed.string());
+    return mosa_test::failures();
+  }
   const fs::path root = fs::path{MOSA_SOURCE_DIR} / "tests" / "tmp" / "cache_digest";
   fs::remove_all(root);
   fs::create_directories(root);
@@ -145,6 +170,7 @@ int main() {
   boundaries(root);
   unreadable_entry(root);
   source_digest_and_runtime_source(root);
+  non_regular_entries(root);
   fs::remove_all(root);
   return mosa_test::failures();
 }

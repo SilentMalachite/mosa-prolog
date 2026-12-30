@@ -57,6 +57,12 @@ target_include_directories(cache_digest_test PRIVATE tests/cpp src)
 target_compile_definitions(cache_digest_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(cache_digest_test PRIVATE mosa_lib)
 add_test(NAME cache_digest COMMAND $<TARGET_FILE:cache_digest_test>)
+if(UNIX)
+  # L-9b。file_digest と tree_digest が FIFO でブロックせず即座に拒否することを確認する。
+  add_test(NAME cache_digest_fifo COMMAND ${CMAKE_COMMAND}
+    -DCACHE_DIGEST=$<TARGET_FILE:cache_digest_test> -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/cache_digest_fifo
+    -P ${CMAKE_SOURCE_DIR}/tests/cpp/cache_digest_fifo_test.cmake)
+endif()
 
 # mosac emit の目録を本体と同じ生成器、コンパイラ、構成で作る。libmosa は作り直さず、このビルド木のものを使う。
 foreach(emit_case hello broken undefined undefined_catch undefined_qualified undefined_quoted undefined_handled refused duplicate silent newop refused_op halt

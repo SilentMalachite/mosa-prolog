@@ -58,8 +58,8 @@ struct TranslationScope {
 
 [[nodiscard]] std::optional<std::size_t> log_file(const TranslationLog& log, std::string_view key);
 [[nodiscard]] std::optional<std::size_t> log_library_file(const TranslationLog& log, std::string_view key);
-// untaken_branch / skipped_goal（または同一プロジェクトの非ライブラリファイルでの untaken_branch / skipped_goal /
-// opaque）が真なら警告側、偽ならエラー側として返す（ADR 0027、BUG-09A、M-1）。
+// untaken_branch / skipped_goal / skipped_init（または同一プロジェクトの非ライブラリファイルでの
+// untaken_branch / skipped_goal / skipped_init / opaque）が真なら警告側、偽ならエラー側として返す（ADR 0027、BUG-09A、M-1）。
 [[nodiscard]] std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& log,
                                                        const DisplayNames& names, bool untaken);
 [[nodiscard]] std::vector<std::string> call_warnings(Impl& machine, const TranslationLog& log,

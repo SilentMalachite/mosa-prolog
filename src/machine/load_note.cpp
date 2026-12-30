@@ -81,6 +81,7 @@ FileNote::~FileNote() {
   if (log->current < log->files.size() && outer < log->files.size()) {
     const TranslationLog::File& inner = log->files[log->current];
     if (inner.skipped_goal) log->files[outer].skipped_goal = true;
+    if (inner.skipped_init) log->files[outer].skipped_init = true;
     if (inner.untaken_branch) log->files[outer].untaken_branch = true;
     if (inner.opaque && !own_module) log->files[outer].opaque = true;
   }

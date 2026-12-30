@@ -27,6 +27,9 @@ namespace {
 // 実行時ライブラリは大きさと更新時刻ではなく中身のバイトで鍵にする。同じ秒の中の作り直しや、時刻を保って
 // 写したライブラリを取り違えないためである。数 MB を読む手間はコンパイル 1 回に比べて小さい。
 std::optional<std::uint64_t> file_digest_from(const std::filesystem::path& path, std::uint64_t seed) {
+  std::error_code error;
+  // ディレクトリや FIFO 等を誤って開くと OS 依存の失敗やブロックを招くため、通常ファイル（リンク先含む）のみ読む（L-9b）。
+  if (!std::filesystem::is_regular_file(path, error) || error) return std::nullopt;
   std::ifstream in{path, std::ios::binary};
   if (!in) return std::nullopt;
   std::array<char, 1 << 16> buffer{};
@@ -63,8 +66,12 @@ std::optional<std::uint64_t> tree_digest_from(const std::filesystem::path& dir, 
   // 指紋を返した（レビュー R-L13）。隠しの項目は入れないので、その誤り（Emacs のロックの行き先の無い .#a.hpp）は捨てる。
   for (std::filesystem::recursive_directory_iterator it{dir, error}, end; !error && it != end; it.increment(error)) {
     if (!utf8_from_path(it->path().filename()).starts_with('.')) {
-      if (it->is_regular_file(error)) files.push_back(it->path());
-      if (error) return fail(it->path());
+      if (it->is_regular_file(error)) {
+        files.push_back(it->path());
+      } else if (error || !it->is_directory(error) || error) {
+        // 行き先の無いリンクや FIFO・ソケット等の特殊ファイルを黙って飛ばさず失敗させる（L-9b）。
+        return fail(it->path());
+      }
       continue;
     }
     std::error_code hidden;
@@ -258,7 +265,8 @@ std::filesystem::path install_place(const std::filesystem::path& target) {
     if (const auto resolved = std::filesystem::canonical(current, error); !error) return resolved;
     error.clear();
     const std::filesystem::path link = std::filesystem::read_symlink(current, error);
-    if (error) break;
+    // 空のリンク先で parent / "" へ崩れるのを防ぐ（H-6-2）。
+    if (error || link.empty()) break;
     if (link.is_absolute()) {
       current = link;
       continue;

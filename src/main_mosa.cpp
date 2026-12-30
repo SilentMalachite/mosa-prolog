@@ -19,6 +19,9 @@ int main(int argc, char** argv) {
   try {
     // 何かを読み書きする前に、Windows のコンソールを UTF-8 にし、標準の流れを binary にする。他の OS では何もしない。
     mosa::prepare_console();
+    // 上限は --heap-max → MOSA_HEAP_MAX → 既定。API は環境変数を読まないので先に読んでおき、
+    // 引数変換など run_session より前のヒープ枯渇でも設定値の上限表示が食い違わないようにする（L-11c）。
+    env_limit = mosa::heap_max_from_environment();
     // ファイル名も -g のゴールも原子になるので、UTF-8 で受ける。
     const std::vector<std::string> owned = mosa::command_line_utf8(argc, argv);
     const std::vector<std::string_view> args(owned.begin(), owned.end());
@@ -32,8 +35,6 @@ int main(int argc, char** argv) {
       tty = true;
       mosa::set_standard_input_echo(true);
     }
-    // 上限は --heap-max → MOSA_HEAP_MAX → 既定。API は環境変数を読まないので、ここで読んで渡す。
-    env_limit = mosa::heap_max_from_environment();
     // 答えの行と警告は端末でなくてもその場で書く。終わりにまとめて書くと、-g を複数書いたとき前のゴールの答えが
     // 後のゴールの write の出力より後ろに来る（レビュー L10 の敵対的レビュー A1）。
     const mosa::SessionResult result =

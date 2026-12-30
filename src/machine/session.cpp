@@ -108,6 +108,11 @@ Options parse_args(std::span<const std::string_view> args) {
       return options;
     }
     if (arg == "--version") {
+      // --version は mosac / mosatest と同じく単独指定のみ許可し、他引数や -- との併用を拒否する（L-11a）。
+      if (args.size() != 2) {
+        options.bad = true;
+        return options;
+      }
       options.version = true;
       continue;
     }
@@ -651,7 +656,7 @@ SessionResult run_session(std::span<const std::string_view> args, std::string_vi
   echo.out = live_out;
   echo.err = live_err;
   const Options options = parse_args(args);
-  // 不正な旗を --version より先に拒否し、--version --bogus が版を返して 0 になるのを防ぐ（L-11a）。
+  // 不正な旗や --version との併用を --version 出力より先に拒否する（L-11a）。
   if (options.bad) {
     echo.warn(render_message_fresh(default_message_language(), "usage") + "\n");
     result.code = 1;

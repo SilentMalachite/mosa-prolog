@@ -67,7 +67,13 @@ LoadStatus finish_load(Impl& machine, const std::size_t& heap_base, const std::v
   // 新規述語定義や再定義で既設 spy の解決先が変わった場合、initialization/1 の前に via を同期する（M-8）。
   if (!machine.debug.spies.empty()) respell_spies(machine);
   // 翻訳のときは initialization/1 のゴールを書き留めるだけで呼ばない。起動時の読み込みが呼ぶ。
-  if (machine.translation == nullptr && !run_inits(machine, inits)) {
+  // 入れ子の読み込み（:- [File]）の initialization/1 は親ファイルの次の項より前に実行されるため、
+  // 親（log->current）では飛ばした一般指令と同じく後続の構文や条件に影響しうる（M-1）。
+  if (machine.translation != nullptr) {
+    if (!inits.empty() && machine.translation->current < machine.translation->files.size()) {
+      machine.translation->files[machine.translation->current].skipped_goal = true;
+    }
+  } else if (!run_inits(machine, inits)) {
     machine.heap.truncate(heap_base);
     // 節は残す。親の reject が、この例外で読んだ節まで消さないようにする。
     machine.load_kept = true;

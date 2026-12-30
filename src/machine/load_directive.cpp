@@ -447,6 +447,10 @@ int apply_initialization(Impl& machine, Cell directive, std::vector<Cell>& goals
     arg = machine.heap.structure(machine.atoms.intern(":"), parts);
   }
   goals.push_back(arg);
+  // 翻訳時は 1 引数 initialization/1 を実行しないが、起動時に動的定義しうるためファイル単位で記録する（M-1）。
+  if (TranslationLog* log = machine.translation) {
+    if (log->current < log->files.size()) log->files[log->current].skipped_init = true;
+  }
   return 1;
 }
 

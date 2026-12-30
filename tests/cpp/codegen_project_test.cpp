@@ -664,9 +664,31 @@ void check_cross_file_export_warnings() {
   const auto plain_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_plain.pl"), {});
   check(!plain_proj.ok && has(plain_proj.diagnostic, "m:p/1"),
         "cross-file plain missing export still fails: " + plain_proj.diagnostic);
+  // 1 引数 initialization/1 は起動時に動的定義しうるため警告へ降格し、同一ファイルの構文誤りは誤許容しない。
+  write_file(dir / "mi.pl", ":- module(mi, [p/1]).\n:- initialization(assertz(p(ok))).\n");
+  const auto same_init = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "mi.pl"), {});
+  check(same_init.ok && same_init.diagnostic.empty() && has(same_init.warnings, "mi:p/1"),
+        "same-file initialization/1 warns instead of failing: " + same_init.diagnostic + same_init.warnings);
+  write_file(dir / "main_init.pl", ":- use_module(m).\n:- initialization(assertz(m:p(ok))).\n");
+  const auto cross_init = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_init.pl"), {});
+  check(cross_init.ok && cross_init.diagnostic.empty() && has(cross_init.warnings, "m:p/1"),
+        "cross-file initialization/1 warns instead of failing: " + cross_init.diagnostic + cross_init.warnings);
+  write_file(dir / "init_syn.pl", ":- initialization(op(200, fx, '@')).\np(@ x).\n");
+  const auto init_syn = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "init_syn.pl"), {});
+  check(!init_syn.ok, "same-file initialization/1 does not tolerate following syntax error");
+  // 2 引数 initialization(G, main) は通常の入口宣言であり、未定義 export のエラー検出を弱めない。
+  write_file(dir / "main_entry.pl", ":- use_module(m).\n:- initialization(main, main).\nmain :- true.\n");
+  const auto entry_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_entry.pl"), {});
+  check(!entry_proj.ok && has(entry_proj.diagnostic, "m:p/1"),
+        "initialization(G, main) keeps missing export as error: " + entry_proj.diagnostic);
+  // :- [File] 内の initialization/1 は親ファイルの次項より前に実行されるため、親側の後続構文に影響しうる。
+  write_file(dir / "a_op.pl", ":- initialization(op(200, fx, '@')).\n");
+  write_file(dir / "main_list_init.pl", ":- ['a_op.pl'].\np(@ x).\n");
+  const auto list_init = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_list_init.pl"), {});
+  check(list_init.ok, "nested :- [File] initialization/1 tolerates parent syntax: " + list_init.diagnostic);
 }
 
-// L-9a: \+ / M: / data 位置 catch/3 の中の非 callable 葉は call/1 が実行前に拒むため未定義警告を出さない。
+// L-9a: \+ / M: / catch/3（call/1 展開後を含む）の非 callable 葉は実行前に拒まれるため未定義警告を出さない。
 void check_non_callable_data_warnings() {
   const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_l9a";
   std::filesystem::create_directories(dir);
@@ -683,7 +705,9 @@ void check_non_callable_data_warnings() {
              "m1 :- \\+ catch((undef_e, 1), _, undef_f).\n"
              "m2 :- \\+ (undef_g, user:(undef_h, 1)).\n"
              "m3(X) :- \\+ (undef_i, X).\n"
-             "m4(X) :- user:(undef_j, X).\n");
+             "m4(X) :- user:(undef_j, X).\n"
+             "m5(X) :- catch((X, catch((undef_k, 1), _, undef_l)), _, true).\n"
+             "m6(X) :- catch((X, catch(undef_m, _, (undef_n, 2))), _, true).\n");
   const auto mixed = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "noncall_mixed.pl"), {});
   check(mixed.ok, "noncall_mixed translates: " + mixed.diagnostic);
   check(!has(mixed.warnings, "undef_e") && has(mixed.warnings, "undef_f"),
@@ -692,6 +716,10 @@ void check_non_callable_data_warnings() {
         "qualified non-callable suppresses undef_h and keeps undef_g: " + mixed.warnings);
   check(has(mixed.warnings, "undef_i") && has(mixed.warnings, "undef_j"),
         "variable siblings still warn for undef_i and undef_j: " + mixed.warnings);
+  check(!has(mixed.warnings, "undef_k") && has(mixed.warnings, "undef_l"),
+        "nested catch under call/1 suppresses undef_k and keeps undef_l: " + mixed.warnings);
+  check(has(mixed.warnings, "undef_m") && !has(mixed.warnings, "undef_n"),
+        "nested catch under call/1 keeps undef_m and suppresses undef_n: " + mixed.warnings);
 }
 
 int main() {
