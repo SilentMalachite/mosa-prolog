@@ -114,7 +114,9 @@ std::vector<std::string> cmake_defines(const Toolchain& toolchain, const Runtime
                std::string{"-DMOSA_WARNINGS_AS_ERRORS="} + (warnings_as_errors() ? "ON" : "OFF"),
                "-DMOSA_RUNTIME_DIR=" + utf8_from_path(runtime.root)};
   // 既定の Visual Studio の生成器はコンパイラを自分で選び、vcvarsall の環境も -DCMAKE_CXX_COMPILER も使わない。
-  if (msvc) append(defines, Args{"-G", "NMake Makefiles", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"});
+  if (msvc) append(defines, Args{"-G", "NMake Makefiles"});
+  // Windows の GNU CLI clang++ で MSVC ABI の静的 CRT 版 mosa.lib と結ぶときも /MT 相当に揃える（L-9c）。
+  if (msvc || clang_msvc_lib) defines.emplace_back("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded");
   return defines;
 }
 

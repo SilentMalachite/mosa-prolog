@@ -28,6 +28,22 @@ endfunction()
 
 expect_output("read from stdin" "X = foo, Y = bar\\." -g "read(X), read(Y)." -t halt)
 expect_output("version ignores stdin" "^mosa ${version_regex}" --version)
+# L-11a。--version と不正な旗が同時に渡された場合は版を出さず使い方の誤りで 1 にする。
+function(expect_usage_error label)
+  execute_process(COMMAND "${MOSA}" ${ARGN}
+    INPUT_FILE "${input}"
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err
+    RESULT_VARIABLE code
+    TIMEOUT 180 ENCODING UTF-8)
+  if(NOT code EQUAL 1 OR NOT out STREQUAL "" OR err STREQUAL "")
+    message(FATAL_ERROR "${label}: code=${code} out=[${out}] err=[${err}]")
+  endif()
+endfunction()
+expect_usage_error("version with bogus flag" --version --bogus)
+expect_usage_error("version with dangling -g" --version -g)
+expect_usage_error("version with bad heap-max" --version --heap-max 0)
+expect_usage_error("version with bad -t" --version -t nope)
 # レビュー M12。パイプの read/1 は 1.5 の小数点を終止符にしない。
 file(WRITE "${input}" "X = 1.5.\nfoo(2.25).\n")
 # = の項は = の右の被演算子として括弧に入る（レビュー M27）。

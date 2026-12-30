@@ -5,8 +5,8 @@
 // --cxx で指せば、その族のディレクトリが無いので ABI の不一致として止め、--runtime-source を案内する。
 // --runtime-source は同梱の源（<prefix>/lib/mosa/source/、ビルド木ならリポジトリの根）を CMake で作り、
 // .mosac-cache/runtime/<hash>/w-<16 進 8 桁>/prefix/ に install して（<hash>/current がその w-* を指す）、そこを
-// インストールの形として使う。鍵はコンパイラと、源のうち install の source の部品（CMakeLists.txt、src/、include/、
-// lib/）の中身。ビルド木の根を木ごと鍵にすると .git や build/ や .mosac-cache 自身が入って当たらない。
+// インストールの形として使う。鍵はコンパイラと、源のうち install の source の部品（CMakeLists.txt、LICENSE、NOTICE、
+// src/、include/、lib/）の中身。ビルド木の根を木ごと鍵にすると .git や build/ や .mosac-cache 自身が入って当たらない。
 // テスト: tests/mosac/installed_layout_test.cmake（インストールの形）、tests/mosac/build_test.cmake（ビルド木の形）、
 // tests/mosac/runtime_source_test.cmake（--runtime-source を 2 回。libmosa を作るので MOSA_SLOW_TESTS=ON のときだけ）。
 
@@ -71,7 +71,8 @@ std::vector<std::filesystem::path> runtime_search_path(const Toolchain& toolchai
 std::optional<std::filesystem::path> bundled_source_dir(const Toolchain& toolchain) {
   const std::filesystem::path self = toolchain.runtime_dir;
   for (const std::filesystem::path& candidate : {self.parent_path() / "lib" / "mosa" / "source", self.parent_path()}) {
-    if (is_file(candidate / "CMakeLists.txt") && is_file(candidate / "include" / "mosa" / "runtime.hpp") &&
+    if (is_file(candidate / "CMakeLists.txt") && is_file(candidate / "LICENSE") &&
+        is_file(candidate / "NOTICE") && is_file(candidate / "include" / "mosa" / "runtime.hpp") &&
         is_dir(candidate / "src" / "machine") && is_dir(candidate / "lib")) {
       return candidate;
     }

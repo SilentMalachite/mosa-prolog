@@ -56,11 +56,11 @@ int main(int argc, char** argv) try {
   const std::vector<std::string_view> args(owned.begin(), owned.end());
   // --version と --help は先頭の位置だけで見る（mosac と同じ）。後ろの --version は副命令の引数であり、前はどこに
   // あっても版を出して 0 で終えた（レビュー L-42）。--help は頼まれた出力なので標準出力へ出して 0。
-  if (args.size() >= 2 && args[1] == "--version") {
+  if (args.size() == 2 && args[1] == "--version") {
     std::cout << mosa::version_line() << '\n';
     return 0;
   }
-  if (args.size() >= 2 && args[1] == "--help") {
+  if (args.size() == 2 && args[1] == "--help") {
     std::cout << mosa::render_message_fresh(mosa::default_message_language(), "mosatest_usage") << '\n';
     return 0;
   }

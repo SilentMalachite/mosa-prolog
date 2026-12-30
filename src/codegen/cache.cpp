@@ -163,13 +163,16 @@ std::optional<std::uint64_t> tree_digest(const std::filesystem::path& dir, std::
   return tree_digest_from(dir, kFnvBasis, failed);
 }
 
-// --runtime-source の鍵（計画 Task 10）。源の 4 か所だけを見る。ビルド木の形では dir がリポジトリの根なので、木ごと
+// --runtime-source の鍵（計画 Task 10）。源の 6 か所だけを見る。ビルド木の形では dir がリポジトリの根なので、木ごと
 // 読むと .git、build/、tests/tmp/ と .mosac-cache 自身（作るたびに変わる）が入り、いつまでも当たらない。
 std::optional<std::uint64_t> source_digest(const std::filesystem::path& dir) {
   std::uint64_t hash = kFnvBasis;
-  const auto top = file_digest_from(dir / "CMakeLists.txt", hash);
-  if (!top) return std::nullopt;
-  hash = *top;
+  for (const char* file : {"CMakeLists.txt", "LICENSE", "NOTICE"}) {
+    const auto digest = file_digest_from(dir / file, kFnvBasis);
+    if (!digest) return std::nullopt;
+    // ファイル名と指紋の境目を固定幅で混ぜ、LICENSE と NOTICE の内容移動での衝突を防ぐ（L-9b）。
+    hash = mix_word(*digest, fnv1a(file, hash));
+  }
   for (const char* part : {"src", "include", "lib"}) {
     const auto digest = tree_digest_from(dir / part, fnv1a(part, hash));
     if (!digest) return std::nullopt;

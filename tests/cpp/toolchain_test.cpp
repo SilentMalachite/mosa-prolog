@@ -341,8 +341,16 @@ void windows_mingw_and_linux_link_flags() {
                        !has_arg(win_clang_lib, "-static-libstdc++"),
                    "Windows MSVC ABI clang++ links mosa.lib with -fms-runtime-lib=static only");
   const auto win_clang_lib_cmake = mosa::codegen::cmake_defines(win_gnu_clang, msvc_rt, false, mosa::HostOs::windows);
-  mosa_test::check(has_arg(win_clang_lib_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-fms-runtime-lib=static"),
-                   "Windows MSVC ABI clang++ cmake passes -fms-runtime-lib=static");
+  const auto win_clang_lib_dbg = mosa::codegen::cmake_defines(win_gnu_clang, msvc_rt, true, mosa::HostOs::windows);
+  mosa_test::check(has_arg(win_clang_lib_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-fms-runtime-lib=static") &&
+                       has_arg(win_clang_lib_cmake, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded") &&
+                       !has_arg(win_clang_lib_cmake, "-G"),
+                   "Windows MSVC ABI clang++ cmake passes -fms-runtime-lib=static and MultiThreaded without -G");
+  mosa_test::check(has_arg(win_clang_lib_dbg, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded") &&
+                       !has_arg(win_clang_lib_dbg, "-G"),
+                   "Windows MSVC ABI clang++ debug cmake keeps MultiThreaded without -G");
+  mosa_test::check(!has_arg(win_gcc_cmake, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"),
+                   "Windows MinGW g++ cmake omits CMAKE_MSVC_RUNTIME_LIBRARY");
   const mosa::Toolchain linux_gcc{"/usr/bin/g++", "g++ 13", std::nullopt, "", root, {}};
   const auto linux_link = mosa::codegen::direct_link_args(linux_gcc, gnu_rt, objs, libs, "app", false,
                                                           mosa::HostOs::linux);
@@ -350,8 +358,9 @@ void windows_mingw_and_linux_link_flags() {
                        has_arg(linux_link, "-pthread") && !has_arg(linux_link, "-static"),
                    "Linux g++ links with -static-libstdc++, -static-libgcc, and -pthread");
   const auto linux_cmake = mosa::codegen::cmake_defines(linux_gcc, gnu_rt, false, mosa::HostOs::linux);
-  mosa_test::check(has_arg(linux_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc -pthread"),
-                   "Linux g++ cmake passes -static-libstdc++, -static-libgcc, and -pthread");
+  mosa_test::check(has_arg(linux_cmake, "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc -pthread") &&
+                       !has_arg(linux_cmake, "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"),
+                   "Linux g++ cmake passes static linker flags without CMAKE_MSVC_RUNTIME_LIBRARY");
   const mosa::Toolchain mac_clang{"/usr/bin/clang++", "clang 17", std::nullopt, "", root, {}};
   const auto mac_link = mosa::codegen::direct_link_args(mac_clang, gnu_rt, objs, libs, "app", false,
                                                         mosa::HostOs::macos);

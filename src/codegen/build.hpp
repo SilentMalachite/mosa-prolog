@@ -107,7 +107,7 @@ void report_missing_toolchain(const ToolchainQuery& query);
 // failed があれば読めなかった項目を置く。
 [[nodiscard]] std::optional<std::uint64_t> tree_digest(const std::filesystem::path& dir,
                                                        std::filesystem::path* failed = nullptr);
-// 同梱の源の鍵。dir の CMakeLists.txt、src/、include/、lib/（install の source の部品）だけを見る。
+// 同梱の源の鍵。dir の CMakeLists.txt、LICENSE、NOTICE、src/、include/、lib/（install の source の部品）だけを見る。
 [[nodiscard]] std::optional<std::uint64_t> source_digest(const std::filesystem::path& dir);
 // ファイルの全文（読めなければ空）。鍵の比較と、失敗したログの表示に使う。
 [[nodiscard]] std::string read_text(const std::filesystem::path& path);

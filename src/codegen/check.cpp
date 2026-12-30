@@ -54,6 +54,87 @@ IrTag collected_tag(const Impl& machine, const IrTerm& goal, bool data) {
   return IrTag::Fun;
 }
 
+// データの形のゴール（\+ の中や M:G の G）の葉に数があれば、call/1 が何も動かす前に拒むため未定義警告を出さない（L-9）。
+bool data_leaves_callable(const Impl& machine, const IrTerm& root) {
+  std::vector<const IrTerm*> pending{&root};
+  while (!pending.empty()) {
+    const IrTerm* term = pending.back();
+    pending.pop_back();
+    switch (collected_tag(machine, *term, true)) {
+      case IrTag::And:
+      case IrTag::Or:
+      case IrTag::IfThen:
+      case IrTag::SoftIf:
+        if (term->args.size() < 2) return false;
+        pending.push_back(&term->args[1]);
+        pending.push_back(&term->args[0]);
+        continue;
+      case IrTag::Call:
+        if (!term->args.empty()) pending.push_back(&term->args[0]);
+        continue;
+      // catch/3 自体は callable な複合項であり、中身は実行時に評価される（goal_leaves_all と同じ）。
+      case IrTag::Catch: continue;
+      default:
+        if (is_number_ir(term->tag)) return false;
+        continue;
+    }
+  }
+  return true;
+}
+
+// collect_goals の 1 節点分の展開。call/1 や \+・M:・data 位置 catch/3 の非 callable 葉は呼ばれない（L-9）。
+void collect_step(const Impl& machine, const Collected& item, std::uint32_t dot, std::deque<IrTerm>& views,
+                  std::vector<Collected>& pending, std::vector<PredKey>& out) {
+  const IrTerm& goal = *item.goal;
+  const auto push = [&pending](const IrTerm& sub, std::uint32_t module, bool data) {
+    pending.push_back(Collected{&sub, module, data});
+  };
+  const auto push_data = [&machine, &push](const IrTerm& sub, std::uint32_t module) {
+    if (data_leaves_callable(machine, sub)) push(sub, module, true);
+  };
+  switch (collected_tag(machine, goal, item.data)) {
+    case IrTag::And:
+    case IrTag::Or:
+    case IrTag::IfThen:
+    case IrTag::SoftIf:
+      push(goal.args[1], item.module, item.data);
+      push(goal.args[0], item.module, item.data);
+      return;
+    case IrTag::Catch:
+      if (!item.data || data_leaves_callable(machine, goal.args[2])) push(goal.args[2], item.module, item.data);
+      if (!item.data || data_leaves_callable(machine, goal.args[0])) push(goal.args[0], item.module, item.data);
+      return;
+    // ADR 0014。呼べない部分（数）のあるゴールは call/1 が動かす前に拒む（レビュー M15）。
+    case IrTag::Call:
+      if (goal.args.empty()) return;
+      views.push_back(goal_view(machine, goal.args[0]));
+      if (!goal_leaves_all(views.back(), [](IrTag tag) { return !is_number_ir(tag); })) {
+        views.pop_back();
+        return;
+      }
+      push(views.back(), item.module, false);
+      return;
+    case IrTag::Atom: out.push_back(PredKey{item.module, goal.atom, 0}); return;
+    // リストのゴールは '.'/2 として呼ばれる（launch_list）。
+    case IrTag::List: out.push_back(PredKey{item.module, dot, 2}); return;
+    case IrTag::Fun:
+      // M:G の G はデータの形で残るので、, ; -> などを構文として読む（レビュー M-46）。
+      if (machine.atoms.name(goal.atom) == ":" && goal.args.size() == 2 && goal.args[0].tag == IrTag::Atom) {
+        push_data(goal.args[1], goal.args[0].atom);
+        return;
+      }
+      if (is_name(machine, goal, "\\+", 1) &&
+          (goal.args[0].tag == IrTag::Atom || goal.args[0].tag == IrTag::Fun || goal.args[0].tag == IrTag::List)) {
+        push_data(goal.args[0], item.module);
+        return;
+      }
+      out.push_back(PredKey{item.module, goal.atom, static_cast<std::uint16_t>(goal.args.size())});
+      return;
+    case IrTag::Big:
+    default: return;
+  }
+}
+
 // 本体の中で、その場で呼ぶゴールだけを、本体に現れる順に集める。meta 引数（findall/3 のゴールなど）と変数のゴールは、
 // 何を呼ぶか読み込みの時点では決まらないので見ない。M:G は M で引く。\+ の中は翻訳器（emit_walk.cpp）が
 // 生成コードに展開するので、同じようにゴールの形として読む。手で積むスタックで辿り、\+ の中も写さずにその場で読む
@@ -65,56 +146,7 @@ void collect_goals(const Impl& machine, const IrTerm& root, std::uint32_t root_m
   while (!pending.empty()) {
     const Collected item = pending.back();
     pending.pop_back();
-    const IrTerm& goal = *item.goal;
-    const auto push = [&pending](const IrTerm& sub, std::uint32_t module, bool data) {
-      pending.push_back(Collected{&sub, module, data});
-    };
-    switch (collected_tag(machine, goal, item.data)) {
-      case IrTag::And:
-      case IrTag::Or:
-      case IrTag::IfThen:
-      case IrTag::SoftIf:
-        push(goal.args[1], item.module, item.data);
-        push(goal.args[0], item.module, item.data);
-        continue;
-      case IrTag::Catch:
-        push(goal.args[2], item.module, item.data);
-        push(goal.args[0], item.module, item.data);
-        continue;
-      // ADR 0014。ゴール位置に変数を含む catch/3 の Goal と Recovery。中身は catch が動くときに訳すが、字面で名指す
-      // 述語は今と同じに見る。変数は goal_view の後も Var のままで、何も集めない。
-      // 呼べない部分（数）のあるゴールは call/1 が何も動かす前に拒むので（レビュー M15）、名指す述語は呼ばれない。
-      // 1 回だけ現れる変数（Anon）は束縛で呼べるかが決まるので、ここでは拒まない。
-      case IrTag::Call:
-        if (goal.args.empty()) continue;
-        views.push_back(goal_view(machine, goal.args[0]));
-        if (!goal_leaves_all(views.back(), [](IrTag tag) { return !is_number_ir(tag); })) {
-          views.pop_back();
-          continue;
-        }
-        push(views.back(), item.module, false);
-        continue;
-      case IrTag::Atom: out.push_back(PredKey{item.module, goal.atom, 0}); continue;
-      // リストのゴールは '.'/2 として呼ばれる（launch_list）。未定義警告でも Atom / Fun と揃える。
-      case IrTag::List: out.push_back(PredKey{item.module, dot, 2}); continue;
-      case IrTag::Fun:
-        // M:G の G は項のまま（データの形）で残るので、, ; -> などを構文として読む。前はデータの ','/2 を 1 つの呼び出しと
-        // 見て中を辿らず、M:(undef, true) を知らせなかった（レビュー M-46）。ゴールの形の G は data でも変わらない。
-        if (machine.atoms.name(goal.atom) == ":" && goal.args.size() == 2 && goal.args[0].tag == IrTag::Atom) {
-          push(goal.args[1], goal.args[0].atom, true);
-          continue;
-        }
-        if (is_name(machine, goal, "\\+", 1) &&
-            (goal.args[0].tag == IrTag::Atom || goal.args[0].tag == IrTag::Fun || goal.args[0].tag == IrTag::List)) {
-          push(goal.args[0], item.module, true);
-          continue;
-        }
-        out.push_back(PredKey{item.module, goal.atom, static_cast<std::uint16_t>(goal.args.size())});
-        continue;
-      // Big は数なので述語を名指さない。呼べない葉は Call の節点で call/1 が拒む。
-      case IrTag::Big:
-      default: continue;
-    }
+    collect_step(machine, item, dot, views, pending, out);
   }
 }
 
@@ -202,6 +234,11 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
   std::vector<std::string> lines;
   // 構文エラーで読めなかった項は他モジュール修飾節（M:Head）であり得るため、未定義誤検出を止める（BUG-09A）。
   if (log.syntax_opaque) return lines;
+  // 別ファイルの :- assertz(m:p(ok)). や取らなかった分岐も実行時に定義しうるので、警告側に留める（M-1）。
+  const bool project_maybe_runtime =
+      std::any_of(log.files.begin(), log.files.end(), [](const TranslationLog::File& item) {
+        return !item.library && (item.untaken_branch || item.skipped_goal || item.opaque);
+      });
   for (const Module& module : machine.modules) {
     const auto file = log_file(log, module.file);
     // 読めなかったファイルのモジュールは、定義が翻訳器に見えないので確かめない。
@@ -215,7 +252,8 @@ std::vector<std::string> export_warnings(Impl& machine, const TranslationLog& lo
       const TranslationLog::File* from =
           key.module == module.name ? nullptr : module_file(machine, log, key.module);
       if (from != nullptr && from->opaque) continue;
-      const bool maybe_runtime = log.files[*file].untaken_branch || log.files[*file].skipped_goal ||
+      const bool maybe_runtime = project_maybe_runtime || log.files[*file].untaken_branch ||
+                                 log.files[*file].skipped_goal ||
                                  (from != nullptr && (from->untaken_branch || from->skipped_goal));
       if (maybe_runtime != untaken) continue;
       // 組込を公開し直す export（library(lists) の length/2。SPEC 第5節の表）は定義がある物とみなす。

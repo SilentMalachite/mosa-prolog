@@ -302,8 +302,17 @@ void check_cond_failure_export() {
   write_file(dir / "cond_clause_typo_h.pl",
              ":- module(cond_clause_typo_h, []).\n" + branch + ":- include(no_such_part).\n:- endif.\n");
   write_file(dir / "cond_clause_typo_r.pl",
-             ":- module(cond_clause_typo_r, [typo/0]).\n:- use_module(cond_clause_typo_h).\n");
-  (void)cond_stop("cond_clause_typo.pl", skip + ":- use_module(cond_clause_typo_r).\n", "typo/0");
+             ":- module(cond_clause_typo_r, [ok_pred/0, typo/0]).\n:- use_module(cond_clause_typo_h).\nok_pred.\n");
+  write_file(dir / "cond_clause_typo.pl", skip + ":- use_module(cond_clause_typo_r).\n");
+  const auto typo = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "cond_clause_typo.pl"), {});
+  // M-1: 別ファイルの skipped_goal によりハードエラーではなく警告に留めつつ、cond_clause_typo_r 自身は opaque 化しない。
+  check(typo.ok && typo.diagnostic.empty() && has(typo.warnings, "cond_clause_typo_r.pl:1:1: ") &&
+            has(typo.warnings, "typo/0"),
+        "cond_clause_typo warns under project skipped_goal: " + typo.diagnostic + typo.warnings);
+  const bool typo_native = std::any_of(typo.files.begin(), typo.files.end(), [](const auto& file) {
+    return file.name.starts_with("u") && file.name.ends_with(".cpp") && has(file.text, "pok_5fpred_0");
+  });
+  check(typo_native, "cond_clause_typo_r stays native (not opaque)");
   // 取らなかった分岐の印も同じ。2 つ目に reexport した側も、誤りでなく警告にする（Task 4 から、同じレビュー）。
   write_file(dir / "cond_untaken_rc.pl", ":- module(cond_untaken_rc, [p/0]).\n:- if(fail).\np.\n:- endif.\n");
   write_file(dir / "cond_untaken_ra.pl", ":- module(cond_untaken_ra, []).\n:- reexport(cond_untaken_rc).\n");
@@ -637,6 +646,54 @@ void check_plain_path_source_dedup() {
   check(!has(text, "kFile2"), "dedup omits unused kFile2:\n" + text);
 }
 
+// M-1: 別ファイルの skipped_goal / untaken_branch による動的定義可能性では export 未定義を警告に留め、
+// どのファイルにも該当フラグが無ければ従来通りエラー停止する。
+void check_cross_file_export_warnings() {
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_m1";
+  std::filesystem::create_directories(dir);
+  write_file(dir / "m.pl", ":- module(m, [p/1]).\n");
+  write_file(dir / "main_skip.pl", ":- use_module(m).\n:- assertz(m:p(ok)).\n");
+  const auto skip_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_skip.pl"), {});
+  check(skip_proj.ok && skip_proj.diagnostic.empty() && has(skip_proj.warnings, "m:p/1"),
+        "cross-file assertz warns instead of failing: " + skip_proj.diagnostic + skip_proj.warnings);
+  write_file(dir / "main_untaken.pl", ":- use_module(m).\n:- if(fail).\nm:p(ok).\n:- endif.\n");
+  const auto untaken_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_untaken.pl"), {});
+  check(untaken_proj.ok && untaken_proj.diagnostic.empty() && has(untaken_proj.warnings, "m:p/1"),
+        "cross-file untaken_branch warns instead of failing: " + untaken_proj.diagnostic + untaken_proj.warnings);
+  write_file(dir / "main_plain.pl", ":- use_module(m).\n");
+  const auto plain_proj = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "main_plain.pl"), {});
+  check(!plain_proj.ok && has(plain_proj.diagnostic, "m:p/1"),
+        "cross-file plain missing export still fails: " + plain_proj.diagnostic);
+}
+
+// L-9a: \+ / M: / data 位置 catch/3 の中の非 callable 葉は call/1 が実行前に拒むため未定義警告を出さない。
+void check_non_callable_data_warnings() {
+  const auto dir = std::filesystem::path{MOSA_SOURCE_DIR} / "tests/tmp/codegen_l9a";
+  std::filesystem::create_directories(dir);
+  write_file(dir / "noncall_quiet.pl",
+             "q1 :- \\+ (undef_a, 1).\n"
+             "q2 :- user:(undef_b, 1).\n"
+             "q3 :- \\+ (undef_c, 1.5).\n"
+             "q4 :- user:(undef_d ; 999999999999999999999999).\n"
+             "q5 :- \\+ ([a], 1).\n"
+             "q6 :- user:([a], 1).\n");
+  const auto quiet = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "noncall_quiet.pl"), {});
+  check(quiet.ok && quiet.warnings.empty(), "non-callable data leaves emit no warnings: " + quiet.warnings);
+  write_file(dir / "noncall_mixed.pl",
+             "m1 :- \\+ catch((undef_e, 1), _, undef_f).\n"
+             "m2 :- \\+ (undef_g, user:(undef_h, 1)).\n"
+             "m3(X) :- \\+ (undef_i, X).\n"
+             "m4(X) :- user:(undef_j, X).\n");
+  const auto mixed = mosa::codegen::translate_program(mosa::utf8_from_path(dir / "noncall_mixed.pl"), {});
+  check(mixed.ok, "noncall_mixed translates: " + mixed.diagnostic);
+  check(!has(mixed.warnings, "undef_e") && has(mixed.warnings, "undef_f"),
+        "catch suppresses undef_e and keeps undef_f: " + mixed.warnings);
+  check(has(mixed.warnings, "undef_g") && !has(mixed.warnings, "undef_h"),
+        "qualified non-callable suppresses undef_h and keeps undef_g: " + mixed.warnings);
+  check(has(mixed.warnings, "undef_i") && has(mixed.warnings, "undef_j"),
+        "variable siblings still warn for undef_i and undef_j: " + mixed.warnings);
+}
+
 int main() {
   project_modules();
   project_opaque();
@@ -658,5 +715,7 @@ int main() {
   check_skipped_goal_export_and_qualified_syntax();
   check_plain_path_library_bundle();
   check_plain_path_source_dedup();
+  check_cross_file_export_warnings();
+  check_non_callable_data_warnings();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

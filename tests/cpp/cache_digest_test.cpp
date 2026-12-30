@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -82,6 +84,57 @@ void unreadable_entry(const fs::path& root) {
                    "a dangling hidden link is still left out");
 }
 
+// L-9b: source_digest と --runtime-source の同梱ソース検査は LICENSE・NOTICE も含める。
+void source_digest_and_runtime_source(const fs::path& root) {
+  const auto make_tree = [](const fs::path& dir, const char* license, const char* notice) {
+    write_file(dir / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\n");
+    write_file(dir / "LICENSE", license);
+    write_file(dir / "NOTICE", notice);
+    write_file(dir / "src" / "machine" / "x.cpp", "int x() { return 0; }\n");
+    write_file(dir / "include" / "mosa" / "runtime.hpp", "#pragma once\n");
+    write_file(dir / "lib" / "lists.pl", ":- module(lists, []).\n");
+  };
+  const fs::path src = root / "src_ok";
+  make_tree(src, "AB", "C");
+  const auto base = mosa::codegen::source_digest(src);
+  mosa_test::check(base.has_value(), "source_digest accepts complete source tree");
+  write_file(src / "LICENSE", "A");
+  write_file(src / "NOTICE", "BC");
+  const auto shifted = mosa::codegen::source_digest(src);
+  mosa_test::check(shifted.has_value() && shifted != base,
+                   "source_digest separates LICENSE and NOTICE boundaries");
+  write_file(src / "NOTICE", "BD");
+  mosa_test::check(mosa::codegen::source_digest(src) != shifted, "source_digest reacts to NOTICE edits");
+  const fs::path no_license = root / "src_no_license";
+  make_tree(no_license, "L", "N");
+  fs::remove(no_license / "LICENSE");
+  mosa_test::check(!mosa::codegen::source_digest(no_license).has_value(),
+                   "source_digest rejects tree missing LICENSE");
+  const fs::path no_notice = root / "src_no_notice";
+  make_tree(no_notice, "L", "N");
+  fs::remove(no_notice / "NOTICE");
+  mosa_test::check(!mosa::codegen::source_digest(no_notice).has_value(),
+                   "source_digest rejects tree missing NOTICE");
+  for (const char* missing : {"LICENSE", "NOTICE"}) {
+    const fs::path prefix = root / (std::string{"prefix_no_"} + missing);
+    make_tree(prefix / "lib" / "mosa" / "source", "L", "N");
+    fs::remove(prefix / "lib" / "mosa" / "source" / missing);
+    mosa::codegen::BuildRequest req;
+    req.runtime_source = true;
+    mosa::Toolchain tc;
+    tc.cxx = "clang++";
+    tc.cxx_version = "clang version 17";
+    tc.cmake = fs::path{"cmake"};
+    tc.cmake_version = "cmake version 3.25.0";
+    tc.runtime_dir = prefix / "bin";
+    std::ostringstream captured;
+    auto* const saved = std::cerr.rdbuf(captured.rdbuf());
+    const auto layout = mosa::codegen::runtime_layout(req, tc);
+    std::cerr.rdbuf(saved);
+    mosa_test::check(!layout.has_value(), std::string{"runtime_layout rejects source missing "} + missing);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -91,6 +144,7 @@ int main() {
   hidden_entries(root);
   boundaries(root);
   unreadable_entry(root);
+  source_digest_and_runtime_source(root);
   fs::remove_all(root);
   return mosa_test::failures();
 }

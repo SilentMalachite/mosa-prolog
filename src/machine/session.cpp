@@ -651,12 +651,18 @@ SessionResult run_session(std::span<const std::string_view> args, std::string_vi
   echo.out = live_out;
   echo.err = live_err;
   const Options options = parse_args(args);
+  // 不正な旗を --version より先に拒否し、--version --bogus が版を返して 0 になるのを防ぐ（L-11a）。
+  if (options.bad) {
+    echo.warn(render_message_fresh(default_message_language(), "usage") + "\n");
+    result.code = 1;
+    return result;
+  }
   if (options.version) {
     echo.say(version_line() + "\n");
     return result;
   }
   // 端末でない入力で、ファイルも -g も -t halt も無ければ、何をするのかが分からない。
-  if (options.bad || (!tty && options.goals.empty() && options.files.empty() && !options.top_halt)) {
+  if (!tty && options.goals.empty() && options.files.empty() && !options.top_halt) {
     echo.warn(render_message_fresh(default_message_language(), "usage") + "\n");
     result.code = 1;
     return result;

@@ -320,7 +320,7 @@ int main(int argc, char** argv) try {
   mosa::prepare_console();
   const std::vector<std::string> args = mosa::command_line_utf8(argc, argv);
   // --version は副命令の位置だけで見る。mosac run app.pl -- --version の --version はプログラムの引数である。
-  if (args.size() >= 2 && args[1] == "--version") {
+  if (args.size() == 2 && args[1] == "--version") {
     std::cout << mosa::version_line() << '\n';
     return 0;
   }
@@ -329,7 +329,7 @@ int main(int argc, char** argv) try {
   if (args.size() >= 2 && args[1] == "build") return run_build(args);
   if (args.size() >= 2 && args[1] == "run") return run_run(args);
   // --help は頼まれた出力なので標準出力へ出して 0。引数無しと知らない副命令は mosa、mosatest と同じく使い方の誤り。
-  if (args.size() >= 2 && args[1] == "--help") {
+  if (args.size() == 2 && args[1] == "--help") {
     std::cout << message("mosac_usage") << '\n';
     return 0;
   }
