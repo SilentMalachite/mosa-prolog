@@ -462,6 +462,28 @@ void check_unconsumed_lookahead_splice() {
              "\x81\nb.\n", "consumed bad byte still faults while keeping unconsumed lookahead");
 }
 
+// M-5 / L-5: char_conversion 下の行注釈終端改行と、2 項目目先頭 U+FEFF での scout 非ブロック検証。
+void check_line_comment_conv_and_mid_bom() {
+  const std::string_view conv_nl =
+      "set_prolog_flag(char_conversion, on), char_conversion('\\n', x), ";
+  check_pulled("% a.\r\nb. ", std::string{conv_nl} + "read(T), T == b.",
+               "lf conv line comment crlf");
+  check_pulled("%\na. ", std::string{conv_nl} + "read(T), T == a.",
+               "lf conv empty line comment");
+  LivePipeBuf pipe;
+  LivePipeScope scope(pipe);
+  auto machine = mosa::Machine::create();
+  pipe.push("a. ");
+  const bool first_ok = machine->query("read(A), A == a, get_char(_).").kind == mosa::StopKind::Success;
+  mosa_test::check(first_ok && !pipe.blocked(), "mid-bom first read a");
+  // 未閉鎖引用では absorb_full_stop が EOF まで読み飛ばすため、閉じた引用で終止符停止と illegal_character を検証する。
+  pipe.push("\xEF\xBB\xBF'b'. ");
+  const bool second_ok =
+      machine->query("catch(read(_), error(syntax_error(illegal_character), _), true).").kind ==
+      mosa::StopKind::Success;
+  mosa_test::check(second_ok && !pipe.blocked(), "mid-bom second read stops without blocking");
+}
+
 }  // namespace
 
 int main() {
@@ -479,5 +501,6 @@ int main() {
   check_holds_isolation();
   check_comment_invalid_utf8_and_watermark();
   check_unconsumed_lookahead_splice();
+  check_line_comment_conv_and_mid_bom();
   return mosa_test::failures();
 }

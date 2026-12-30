@@ -467,12 +467,6 @@ std::optional<Scan> Lexer::append_escape(std::string* text, char32_t* code) {
   if (next.code == U'u') return escape_hex_exact(text, code, start, 4);
   if (next.code == U'U') return escape_hex_exact(text, code, start, 8);
   if (digit_value(next.code, 8) >= 0) return escape_octal(text, code, start);
-  const CharClass kind = classify(next.code);
-  if (kind == CharClass::Graphic || kind == CharClass::Solo) {
-    advance(next.code, next.bytes);
-    emit_code(text, code, next.code);
-    return std::nullopt;
-  }
   return fail_at(SyntaxReason::BadEscape, "\\", start);
 }
 

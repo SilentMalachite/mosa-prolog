@@ -74,7 +74,8 @@ class Lexer {
   // may_end_before_last が真の source を state.from から字句だけ読み、読み手が止まりうる所（終止符か、終わりで
   // 切れていない失敗）があれば真。偽なら state を終わりで切れた所へ進める。終止符らしい並びのたびに頭から読み直すと、
   // 引用や注釈の中にその並びが多い長い項で、時間が長さの 2 乗に戻った（stdin_scale_test、Muse のレビュー）。
-  [[nodiscard]] static bool scout(std::string_view source, const CharConv* conv, bool fullwidth, Scout& state);
+  [[nodiscard]] static bool scout(std::string_view source, const CharConv* conv, bool fullwidth, Scout& state,
+                                  bool skip_bom = true);
 
  private:
   struct SourceChar {

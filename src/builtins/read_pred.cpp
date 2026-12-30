@@ -498,6 +498,7 @@ ReadTerm eof_term(Impl& machine) {
 bool pull_to_mark(Impl& machine, Stream& stream, bool& ended, bool& io_error, Lexer::Scout& scout) {
   bool pulled = false;
   const CharConv* conv = &machine.char_conv;
+  const bool skip_bom = at_stream_start(stream);
   if (stream.kind != Stream::Kind::Standard) {
     while (true) {
       std::size_t from = rest(stream).size();
@@ -511,7 +512,7 @@ bool pull_to_mark(Impl& machine, Stream& stream, bool& ended, bool& io_error, Le
       pulled = true;
       const std::string_view source = rest(stream);
       while (const std::optional<std::size_t> mark = Lexer::next_mark(source, from, conv, machine.japanese_punct)) {
-        if (Lexer::scout(source.substr(0, *mark), conv, machine.japanese_punct, scout)) return true;
+        if (Lexer::scout(source.substr(0, *mark), conv, machine.japanese_punct, scout, skip_bom)) return true;
         from = *mark;
       }
     }
@@ -529,7 +530,7 @@ bool pull_to_mark(Impl& machine, Stream& stream, bool& ended, bool& io_error, Le
     pulled = true;
     const std::string_view source = rest(stream);
     if (Lexer::may_end_before_last(source, &machine.char_conv, machine.japanese_punct) &&
-        Lexer::scout(source, &machine.char_conv, machine.japanese_punct, scout)) {
+        Lexer::scout(source, &machine.char_conv, machine.japanese_punct, scout, skip_bom)) {
       return true;
     }
   }

@@ -363,3 +363,18 @@ test(bom_file_double, (
   catch(read(R, _), error(syntax_error(K), _), true),
   close(R),
   K == illegal_character), true).
+% M-5 (6.4.1): char_conversion('\n', x) や '\r' 変換下でも行注釈の終端改行を変換せずに消費する。
+m5_conv_read(Char, Codes, T) :-
+  setup_call_cleanup(
+    (char_conversion(Char, x), set_prolog_flag(char_conversion, on)),
+    (open_string(Codes, S), setup_call_cleanup(true, read(S, T), close(S))),
+    (set_prolog_flag(char_conversion, off), char_conversion(Char, Char))).
+test(m5_line_comment_conv_lf, m5_conv_read('\n', [0'%, 0' , 0'c, 10, 0'a, 0'.], T), solutions([T = a])).
+test(m5_line_comment_conv_crlf, m5_conv_read('\n', [0'%, 0' , 0'c, 13, 10, 0'a, 0'.], T), solutions([T = a])).
+test(m5_line_comment_conv_cr, m5_conv_read('\r', [0'%, 0' , 0'c, 13, 0'a, 0'.], T), solutions([T = a])).
+% M-6 (6.4.2.1): 非 ISO の汎用 Graphic/Solo エスケープは bad_escape。
+test(m6_escape_plus, (open_string('''\\+''.', S), read(S, _)), error(syntax_error(bad_escape))).
+test(m6_escape_paren, (open_string('''\\(''.', S), read(S, _)), error(syntax_error(bad_escape))).
+test(m6_escape_bang, (open_string('''\\!''.', S), read(S, _)), error(syntax_error(bad_escape))).
+test(m6_char_code_plus, (open_string('0''\\+.', S), read(S, _)), error(syntax_error(bad_escape))).
+test(m6_escaped_backslash_plus, (open_string('''\\\\+''.', S), read(S, T)), solutions([T = '\\+'])).

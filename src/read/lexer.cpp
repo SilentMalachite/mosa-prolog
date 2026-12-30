@@ -128,6 +128,8 @@ Scan Lexer::next() {
   attempt_ = index_;
   const std::size_t before = index_;
   if (const std::optional<Scan> stopped = skip_ignorable()) return *stopped;
+  // 空白や注釈の直後の不正文字／不正 UTF-8 でも 1 字捨てられるよう、トークン開始位置で attempt_ を更新する（L-5）。
+  attempt_ = index_;
   // 名前と '(' の間の空白は、関数表記と前置演算子の引数を分ける。
   layout_before_ = index_ != before;
   if (index_ >= source_.size()) return token_at(TokenKind::End, here());
@@ -236,11 +238,13 @@ std::optional<Scan> Lexer::skip_ignorable() {
       const SourceChar next = peek_char_at(index_ + ch.bytes);
       if (next.valid && next.code == U'*') {
         if (const std::optional<Scan> error = skip_block_comment(here())) return error;
+        item_ = index_;
         continue;
       }
     }
     if (ch.code == U'%') {
       if (const std::optional<Scan> error = skip_line_comment()) return error;
+      item_ = index_;
       continue;
     }
     if (classify(ch.code) != CharClass::Layout) return std::nullopt;
@@ -305,6 +309,11 @@ std::optional<Scan> Lexer::line_body() {
     unit_ = index_;
     const auto byte = static_cast<unsigned char>(source_[index_]);
     if (byte == '\n' || byte == '\r') {
+      // 6.4.1: 行注釈の終端改行（CRLF を含む）は注釈の一部として char_conversion をかけずに消費する（M-5）。
+      // 末尾の単独 CR は次バイトの LF と CRLF になり得るため、scout の続き読み用に cut_ = Inside::Line を残す。
+      const bool trailing_cr = byte == '\r' && index_ + 1 == source_.size();
+      advance(static_cast<char32_t>(byte), 1);
+      if (trailing_cr) cut_ = Inside::Line;
       if (first_error) {
         failure_ = first_error;
         return first_error;
@@ -391,9 +400,10 @@ std::optional<std::size_t> Lexer::next_mark(std::string_view source, std::size_t
 // 止まる所が分かる。source は layout char か % で終わり、引用と注釈のほかはどのトークンの先読みもその字を越えない。
 // 終わりで切れるのは引用か注釈か空白だけで、空白はその始まり item_ から、引用と注釈は中の unit_ から読み続ければ
 // 同じ字句が続く。終わりで切れていない失敗では読み手が止まることがあるので、真を返して読み手に決めさせる。
-bool Lexer::scout(std::string_view source, const CharConv* conv, bool fullwidth, Scout& state) {
+bool Lexer::scout(std::string_view source, const CharConv* conv, bool fullwidth, Scout& state, bool skip_bom) {
   Lexer lexer(source, conv);
   lexer.fullwidth_ = fullwidth;
+  lexer.set_skip_bom(skip_bom);
   lexer.index_ = state.from;
   lexer.item_ = state.from;
   // 引用や注釈の中の失敗はトークンの始まりより後ろなので、頭から読んだときと同じく、外すときに 1 字捨てない。
@@ -425,9 +435,9 @@ bool Lexer::closed_at_end(const Lexer& lexer, const std::optional<Scan>& scan, S
   if (state.inside == Inside::None || lexer.cut_ != Inside::None || lexer.index_ < lexer.source_.size()) {
     return false;
   }
-  // ブロック注釈が cut_ == None かつ末尾一致で戻るのは */ で閉じたときだけ。中の不正 UTF-8 で scan->failure が
+  // ブロック注釈と行注釈が cut_ == None かつ末尾一致で戻るのは閉じ終えたときだけ。中の不正 UTF-8 で scan->failure が
   // 立っていても後ろの字で閉じ直しはないため、先に位置を進めて不要な再走を防ぐ。
-  if (state.inside == Inside::Block) {
+  if (state.inside == Inside::Block || state.inside == Inside::Line) {
     state = Scout{lexer.index_};
     return true;
   }

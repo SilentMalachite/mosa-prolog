@@ -547,6 +547,100 @@ void test_invalid_utf8_in_comments() {
   }
 }
 
+void check_comment_then_a(std::string_view source, const mosa::CharConv& conv, std::size_t line,
+                          std::string_view label) {
+  mosa::Lexer lexer(source, &conv);
+  const mosa::Scan name = lexer.next();
+  mosa_test::check(!name.failure && name.token.kind == mosa::TokenKind::Name && name.token.text == "a" &&
+                       name.token.line == line && name.token.column == 1,
+                   std::string(label) + ": atom a");
+  const mosa::Scan stop = lexer.next();
+  mosa_test::check(!stop.failure && stop.token.kind == mosa::TokenKind::EndFullStop,
+                   std::string(label) + ": full stop");
+}
+
+// M-5 (ISO 6.4.1): 行注釈の終端改行（CRLF 含む）は char_conversion をかけずに消費する。
+void test_line_comment_char_conversion() {
+  mosa::CharConv conv_nl;
+  conv_nl.enabled = true;
+  conv_nl.map.emplace_back(U'\n', U'x');
+  check_comment_then_a("% c\na.", conv_nl, 2, "lf conv lf");
+  check_comment_then_a("% c\r\na.", conv_nl, 2, "lf conv crlf");
+  check_comment_then_a("% c\ra.", conv_nl, 2, "lf conv cr");
+  check_comment_then_a("%\na.", conv_nl, 2, "lf conv empty");
+  mosa::Lexer bad("% \x80\na.", &conv_nl);
+  const mosa::Scan err = bad.next();
+  mosa_test::check(err.failure && err.failure->reason == mosa::SyntaxReason::InvalidUtf8 && bad.release_failure(),
+                   "lf conv bad utf8 released");
+  const mosa::Scan after = bad.next();
+  mosa_test::check(!after.failure && after.token.kind == mosa::TokenKind::Name && after.token.text == "a" &&
+                       after.token.line == 2,
+                   "lf conv bad utf8 next a");
+  mosa::CharConv conv_cr;
+  conv_cr.enabled = true;
+  conv_cr.map.emplace_back(U'\r', U'x');
+  check_comment_then_a("% c\ra.", conv_cr, 2, "cr conv cr");
+  check_comment_then_a("% c\r\na.", conv_cr, 2, "cr conv crlf");
+  const Scouted cr_wait = scout("% a.\r", {}, false, &conv_nl);
+  mosa_test::check(waits(cr_wait, 4, Inside::Line), "scout trailing cr waits in line comment");
+  mosa_test::check(scout("% a.\r\nb. ", cr_wait.state, false, &conv_nl).stop, "scout crlf resumes and stops");
+  mosa_test::check(waits(scout("% a.\n", Scout{2, Inside::Line}, false, &conv_nl), 5),
+                   "resumed line comment closing at end advances");
+  mosa_test::check(waits(scout("% \x80 a.\n", Scout{2, Inside::Line}, false, &conv_nl), 7),
+                   "resumed line comment with bad utf8 closing at end advances");
+  mosa_test::check(waits(scout("% a.\n"), 5), "plain line comment closing at end advances");
+}
+
+// M-6 (ISO 6.4.2.1): 汎用 Graphic/Solo エスケープは bad_escape にし、ISO・Logtalk・Unicode のみ受理する。
+void test_iso_escapes() {
+  for (std::string_view src : {"'\\+'.", "'\\('.", "'\\!'.", "'\\;'.", "'\\,'.", "'\\/'.", "0'\\+.", "0'\\(.",
+                               "\"a\\+b\"."}) {
+    mosa::Lexer lexer(src);
+    const mosa::Scan scan = lexer.next();
+    mosa_test::check(scan.failure && scan.failure->reason == mosa::SyntaxReason::BadEscape,
+                     "non-iso escape rejected: " + std::string(src));
+  }
+  mosa::Lexer kagi("\xE3\x80\x8C" "a\\+b" "\xE3\x80\x8D.", nullptr);
+  kagi.set_fullwidth(true);
+  const mosa::Scan kagi_scan = kagi.next();
+  mosa_test::check(kagi_scan.failure && kagi_scan.failure->reason == mosa::SyntaxReason::BadEscape,
+                   "non-iso escape rejected in corner brackets");
+  mosa_test::check(scan_all("'\\\\'.")[0].text == "\\", "escaped backslash");
+  mosa_test::check(scan_all("'\\''.")[0].text == "'", "escaped single quote");
+  mosa_test::check(scan_all("'\\\"'.")[0].text == "\"", "escaped double quote");
+  mosa_test::check(scan_all("'\\`'.")[0].text == "`", "escaped backtick");
+  mosa_test::check(scan_all("0'\\e.")[0].integer == 27, "logtalk \\e");
+  mosa_test::check(scan_all("0'\\d.")[0].integer == 127, "logtalk \\d");
+  mosa_test::check(scan_all("0'\\s.")[0].integer == 32, "logtalk \\s");
+  mosa_test::check(scan_all("'\\u3042'.")[0].text == "あ", "unicode \\u");
+}
+
+// L-5: 空白・注釈直後の不正文字／不正 UTF-8 でも release_failure() が 1 字消費して 2 重失敗しないこと。
+void test_after_layout_failure() {
+  for (std::string_view src : {" `a.", " \xff a.", " \u0301 a.", "/* c */`a."}) {
+    mosa::Lexer lexer(src);
+    const mosa::Scan bad = lexer.next();
+    mosa_test::check(bad.failure.has_value(), "after layout bad fails: " + std::string(src));
+    mosa_test::check(lexer.release_failure(), "after layout release succeeds: " + std::string(src));
+    const mosa::Scan next = lexer.next();
+    mosa_test::check(!next.failure && next.token.kind == mosa::TokenKind::Name && next.token.text == "a",
+                     "after layout next is a: " + std::string(src));
+  }
+  mosa::Lexer num(" 1_.");
+  const mosa::Scan num_bad = num.next();
+  mosa_test::check(num_bad.failure.has_value() && num.release_failure(), "after layout number failure released");
+  const mosa::Scan dot = num.next();
+  mosa_test::check(!dot.failure && dot.token.kind == mosa::TokenKind::EndFullStop,
+                   "after layout number keeps trailing full stop");
+  Scout mid_bom;
+  mosa_test::check(mosa::Lexer::scout("\xEF\xBB\xBF'a. ", nullptr, false, mid_bom, false) && mid_bom.from == 3,
+                   "scout with skip_bom=false stops at leading BOM and skips 3 bytes");
+  Scout head_bom;
+  mosa_test::check(!mosa::Lexer::scout("\xEF\xBB\xBF'a. ", nullptr, false, head_bom, true) &&
+                       head_bom.from == 6 && head_bom.inside == Inside::Quote && head_bom.quote == U'\'',
+                   "scout with skip_bom=true skips leading BOM");
+}
+
 }  // namespace
 
 int main() {
@@ -566,5 +660,8 @@ int main() {
   test_invalid_utf8_marks();
   test_scout();
   test_invalid_utf8_in_comments();
+  test_line_comment_char_conversion();
+  test_iso_escapes();
+  test_after_layout_failure();
   return mosa_test::failures();
 }

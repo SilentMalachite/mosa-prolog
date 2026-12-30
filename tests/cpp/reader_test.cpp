@@ -266,6 +266,10 @@ void check_after_full_stop() {
   check_resumes("X = 'a\\zb''c. d'. ok.", "bad escape before a doubled quote");
   check_resumes("\"a\tb\". ok.", "tab in a string");
   check_resumes("「a\xff」. ok.", "invalid UTF-8 in a quoted atom", true);
+  check_resumes("X = 'a\\+b'. ok.", "bad graphic escape");
+  check_resumes("X = 'a\\(b'. ok.", "bad solo escape");
+  check_resumes("f(a `). ok.", "illegal char after layout");
+  check_resumes("f(a b `). ok.", "illegal char after layout during recovery");
   Fix fix;
   mosa::Reader reader("f(a.", fix.heap, fix.ops);
   const auto bad = reader.next();
