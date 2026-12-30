@@ -39,6 +39,7 @@ ProbeResult probe_handle(HANDLE handle) {
   BY_HANDLE_FILE_INFORMATION info{};
   if (!GetFileInformationByHandle(handle, &info)) return {IdentityProbeStatus::Error, {}};
   if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return {IdentityProbeStatus::Directory, {}};
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
   FILE_ID_INFO id_info{};
   if (GetFileInformationByHandleEx(handle, FileIdInfo, &id_info, sizeof(id_info))) {
     FileIdentity out;
@@ -48,6 +49,7 @@ ProbeResult probe_handle(HANDLE handle) {
     out.extended_id = true;
     return {IdentityProbeStatus::Regular, out};
   }
+#endif
   FileIdentity out;
   out.volume = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
   out.id_low = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
@@ -241,6 +243,14 @@ void delete_if_created_empty(const std::filesystem::path& path, const std::optio
   CloseHandle(handle);
 }
 
+// シンボリックリンク経由で新規作成した実体の最終パスを返す。失敗時の 0B 掃除でリンクでなく実体を消すため（L-10）。
+std::filesystem::path created_target_path(const std::filesystem::path& path, HANDLE handle) {
+  std::error_code ec;
+  if (std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::symlink) return {};
+  const std::wstring target = query_final_path(handle, VOLUME_NAME_DOS);
+  return target.empty() ? std::filesystem::path{} : std::filesystem::path{target};
+}
+
 // 改名された同一ボリューム上の実体を、実ボリュームルートまたは既存祖先ディレクトリをヒントに OpenFileById で開き直す（P1-12・P2-08・M-13）。
 HANDLE open_by_id_handle(const std::filesystem::path& path, const std::filesystem::path& volume_root,
                          const FileIdentity& expected, DWORD desired_access) {
@@ -248,6 +258,7 @@ HANDLE open_by_id_handle(const std::filesystem::path& path, const std::filesyste
   if (hint == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
   FILE_ID_DESCRIPTOR desc{};
   desc.dwSize = sizeof(desc);
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
   if (expected.extended_id) {
     desc.Type = ExtendedFileIdType;
     std::memcpy(desc.ExtendedFileId.Identifier, &expected.id_low, sizeof(expected.id_low));
@@ -256,6 +267,14 @@ HANDLE open_by_id_handle(const std::filesystem::path& path, const std::filesyste
     desc.Type = FileIdType;
     desc.FileId.QuadPart = static_cast<LONGLONG>(expected.id_low);
   }
+#else
+  if (expected.extended_id) {
+    CloseHandle(hint);
+    return INVALID_HANDLE_VALUE;
+  }
+  desc.Type = FileIdType;
+  desc.FileId.QuadPart = static_cast<LONGLONG>(expected.id_low);
+#endif
   const HANDLE handle = OpenFileById(hint, &desc, desired_access, kWinShare, nullptr, 0);
   CloseHandle(hint);
   if (handle == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
@@ -449,11 +468,12 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   bool created_new = false;
   const HANDLE handle = open_write_handle_win(path, allow_non_regular, can_read, created_new);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
+  std::filesystem::path created_path = created_new ? created_target_path(path, handle) : std::filesystem::path{};
   const ProbeResult probed = probe_handle(handle);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error ||
       (!allow_non_regular && probed.status != IdentityProbeStatus::Regular)) {
     CloseHandle(handle);
-    if (created_new) delete_if_created_empty(path, std::nullopt);
+    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -461,8 +481,10 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
   std::filesystem::path volume_root = is_regular ? final_volume_root(handle) : std::filesystem::path{};
   // NUL 等の非通常デバイスでは OPEN_ALWAYS が新規作成扱いになるため通常ファイルのみ created_new を保持する。
-  return {OpenWriteStatus::Ok, WriteTargetHandle{from_handle(handle), id, is_regular && created_new,
-                                                 is_regular && can_read, std::move(volume_root)}};
+  return {OpenWriteStatus::Ok,
+          WriteTargetHandle{from_handle(handle), id, is_regular && created_new, is_regular && can_read,
+                            std::move(volume_root),
+                            is_regular && created_new ? std::move(created_path) : std::filesystem::path{}}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {
@@ -472,15 +494,17 @@ WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::
                                     nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return {OpenWriteStatus::Denied, std::nullopt};
   const bool created_new = GetLastError() != ERROR_ALREADY_EXISTS;
+  std::filesystem::path created_path = created_new ? created_target_path(path, handle) : std::filesystem::path{};
   const ProbeResult probed = probe_handle(handle);
   if (probed.status != IdentityProbeStatus::Regular) {
     CloseHandle(handle);
-    if (created_new) delete_if_created_empty(path, std::nullopt);
+    if (created_new) delete_if_created_empty(created_path.empty() ? path : created_path, std::nullopt);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
   return {OpenWriteStatus::Ok,
-          WriteTargetHandle{from_handle(handle), probed.identity, created_new, true, final_volume_root(handle)}};
+          WriteTargetHandle{from_handle(handle), probed.identity, created_new, true, final_volume_root(handle),
+                            created_new ? std::move(created_path) : std::filesystem::path{}}};
 }
 
 ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer) const {
@@ -513,6 +537,7 @@ bool WriteTargetHandle::write_stream(std::string_view delta, std::size_t& writte
 
 void WriteTargetHandle::finish_append_open() noexcept {
   created_new_ = false;
+  created_path_.clear();
   file_identity_detail::close_raw(raw_, open_);
 }
 
@@ -522,6 +547,7 @@ bool WriteTargetHandle::truncate_to_zero() {
   const bool ok = resize_handle(to_handle(raw_), 0);
   if (ok) {
     created_new_ = false;
+    created_path_.clear();
     file_identity_detail::close_raw(raw_, open_);
   }
   return ok;
@@ -574,13 +600,16 @@ bool WriteTargetHandle::append_bytes(const std::filesystem::path& path, std::str
     CloseHandle(existing);
     return ok;
   }
-  // 元の実体が消え、同じパスにも別ファイルやディレクトリが無ければ m5_tail_gone 互換で再作成する。
+  // 元の実体が消え、同じパスにリンクも含め何も無ければ m5_tail_gone 互換で再作成する（H-6-1）。
+  // symlink_status は非存在時に ec へ ENOENT 相当を入れつつ file_type::not_found を返すため、type で判定する。
   std::error_code ec;
-  if (std::filesystem::exists(path, ec) || ec) return false;
+  const auto status = std::filesystem::symlink_status(path, ec);
+  if (status.type() != std::filesystem::file_type::not_found) return false;
   // 回収済み先頭が失われている場合は不完全な再作成をせず失敗させる（BUG-11 レビュー M1）。
   if (disk_base > 0) return false;
+  // FILE_FLAG_OPEN_REPARSE_POINT で確認後の差し替え時にも壊れたリンク先への新規作成を防ぐ（H-6-1）。
   const HANDLE fresh = CreateFileW(path.c_str(), kAppendAccess | DELETE, kWinShare, nullptr, CREATE_NEW,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (fresh == INVALID_HANDLE_VALUE) return false;
   const ProbeResult probed = probe_handle(fresh);
   if (probed.status != IdentityProbeStatus::Regular || !write_stream_handle_all(fresh, bytes)) {
@@ -611,9 +640,11 @@ bool WriteTargetHandle::rebind_matching(const std::filesystem::path& path, const
 
 void WriteTargetHandle::discard_created(const std::filesystem::path& path) noexcept {
   file_identity_detail::close_raw(raw_, open_);
+  const std::filesystem::path target = std::move(created_path_);
+  created_path_.clear();
   if (created_new_) {
     created_new_ = false;
-    delete_if_created_empty(path, identity_);
+    delete_if_created_empty(target.empty() ? path : target, identity_);
   }
 }
 

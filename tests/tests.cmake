@@ -541,6 +541,12 @@ target_link_libraries(toolchain_test PRIVATE mosa_lib)
 target_compile_definitions(toolchain_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME toolchain COMMAND $<TARGET_FILE:toolchain_test>)
 
+add_executable(process_test tests/cpp/process_test.cpp)
+target_include_directories(process_test PRIVATE tests/cpp)
+target_link_libraries(process_test PRIVATE mosa_lib)
+target_compile_definitions(process_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME process COMMAND $<TARGET_FILE:process_test>)
+
 add_executable(include_test tests/cpp/include_test.cpp)
 target_include_directories(include_test PRIVATE tests/cpp)
 target_compile_definitions(include_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

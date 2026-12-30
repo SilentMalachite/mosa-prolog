@@ -15,4 +15,7 @@ namespace mosa {
 // 先頭のプログラムの名前は引用符だけを見る。どの OS でも試せるように、Windows の呼び出しを持たない（レビュー L-38 の 5）。
 [[nodiscard]] std::vector<std::u16string> split_command_line(std::u16string_view line);
 
+// Windows の GetCommandLineW 相当の UTF-16 文字列を分割して UTF-8 化し、空または個数不一致なら argv へ戻す（L-10）。
+[[nodiscard]] std::vector<std::string> command_line_from_wide(std::u16string_view line, int argc, char** argv);
+
 }

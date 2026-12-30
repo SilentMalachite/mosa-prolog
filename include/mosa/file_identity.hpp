@@ -112,13 +112,14 @@ class WriteTargetHandle {
 
  private:
   WriteTargetHandle(std::uintptr_t raw, std::optional<FileIdentity> identity, bool created_new, bool can_read_prefix,
-                    std::filesystem::path volume_root = {}) noexcept
+                    std::filesystem::path volume_root = {}, std::filesystem::path created_path = {}) noexcept
       : raw_(raw),
         open_(true),
         created_new_(created_new),
         can_read_prefix_(can_read_prefix),
         identity_(identity),
-        volume_root_(std::move(volume_root)) {}
+        volume_root_(std::move(volume_root)),
+        created_path_(std::move(created_path)) {}
 
   std::uintptr_t raw_ = 0;
   bool open_ = false;
@@ -127,6 +128,8 @@ class WriteTargetHandle {
   std::optional<FileIdentity> identity_;
   // Windows でボリューム跨ぎシンボリックリンク先が改名されても OpenFileById できるよう実ボリュームルートを保持（M-13）。
   std::filesystem::path volume_root_;
+  // 壊れたシンボリックリンク経由で新規作成した実体パス。失敗時の 0B 掃除でリンク自身でなく作成先を削除する（L-10）。
+  std::filesystem::path created_path_;
 };
 
 struct WriteTargetHandle::Opened {

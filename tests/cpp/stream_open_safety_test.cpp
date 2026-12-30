@@ -670,6 +670,85 @@ void check_recreate_cleanup_checks_identity() {
   fresh(path_b);
 }
 
+// L-10: 1 段および 2 段の壊れたシンボリックリンク先を open 失敗・discard_created で掃除し、リンク自体は残す。
+void check_broken_symlink_open_cleanup() {
+  const auto target = tmp_path("wave7_broken_target.txt");
+  const auto link1 = tmp_path("wave7_broken_l1.txt");
+  const auto link2 = tmp_path("wave7_broken_l2.txt");
+  const auto fs_target = mosa::path_from_utf8(target);
+  const auto fs_link1 = mosa::path_from_utf8(link1);
+  const auto fs_link2 = mosa::path_from_utf8(link2);
+  fresh(target);
+  fresh(link1);
+  fresh(link2);
+  std::error_code ec;
+  std::filesystem::create_symlink(fs_target, fs_link2, ec);
+  if (ec) return;
+  std::filesystem::create_symlink(fs_link2, fs_link1, ec);
+  if (ec) {
+    fresh(link2);
+    return;
+  }
+  auto machine = mosa::Machine::create();
+  {
+    ScopedProbeError inject;
+    for (const std::string& p : {link2, link1}) {
+      const auto rw = machine->query("catch(open('" + p + "', write, _), error(E, _), true), E == system_error.");
+      const auto ra = machine->query("catch(open('" + p + "', append, _), error(E, _), true), E == system_error.");
+      mosa_test::check(rw.kind == mosa::StopKind::Success && ra.kind == mosa::StopKind::Success,
+                       "wave7: probe error aborts broken symlink open");
+      mosa_test::check(std::filesystem::symlink_status(fs_target, ec).type() == std::filesystem::file_type::not_found,
+                       "wave7: failed broken symlink open removes 0B target");
+      mosa_test::check(std::filesystem::is_symlink(std::filesystem::symlink_status(mosa::path_from_utf8(p), ec)),
+                       "wave7: failed broken symlink open keeps symlink itself");
+    }
+  }
+  auto opened = mosa::WriteTargetHandle::open(fs_link1);
+  mosa_test::check(opened.status == mosa::OpenWriteStatus::Ok && opened.handle.has_value(),
+                   "wave7: open broken symlink creates target");
+  if (opened.handle) opened.handle->discard_created(fs_link1);
+  mosa_test::check(std::filesystem::symlink_status(fs_target, ec).type() == std::filesystem::file_type::not_found &&
+                       std::filesystem::is_symlink(std::filesystem::symlink_status(fs_link1, ec)),
+                   "wave7: discard_created removes 0B target and keeps symlink");
+  auto opened2 = mosa::WriteTargetHandle::open(fs_link1);
+  if (opened2.handle) {
+    std::ofstream(fs_target, std::ios::binary | std::ios::app) << "KEEP";
+    opened2.handle->discard_created(fs_link1);
+    mosa_test::check(holds(target, "KEEP"), "wave7: discard_created keeps externally written symlink target");
+  }
+  fresh(target);
+  fresh(link1);
+  fresh(link2);
+}
+
+// H-6-1: 元の実体削除後にパスが壊れたシンボリックリンクへ差し替わった場合、append 再作成でリンク先を作らない。
+void check_append_refuses_broken_symlink_recreate() {
+  const auto path_a = tmp_path("wave7_h61_a.txt");
+  const auto target = tmp_path("wave7_h61_missing.txt");
+  const auto fs_a = mosa::path_from_utf8(path_a);
+  const auto fs_target = mosa::path_from_utf8(target);
+  put_file(path_a, "INIT,");
+  fresh(target);
+  auto machine = mosa::Machine::create();
+  const auto opened = machine->query("open('" + path_a + "', append, _, [alias(h61_ap)]).");
+  mosa_test::check(opened.kind == mosa::StopKind::Success, "h61: open append");
+  fresh(path_a);
+  std::error_code ec;
+  std::filesystem::create_symlink(fs_target, fs_a, ec);
+  if (!ec) {
+    const auto res = machine->query("write(h61_ap, tail), catch((flush_output(h61_ap), fail), error(E, _), true), "
+                                    "nonvar(E), E = system_error.");
+    mosa_test::check(res.kind == mosa::StopKind::Success, "h61: flush raises system_error on broken symlink");
+    mosa_test::check(std::filesystem::symlink_status(fs_target, ec).type() == std::filesystem::file_type::not_found,
+                     "h61: broken symlink target is never created");
+    mosa_test::check(std::filesystem::is_symlink(std::filesystem::symlink_status(fs_a, ec)),
+                     "h61: broken symlink stays intact");
+    (void)machine->query("close(h61_ap, [force(true)]).");
+  }
+  fresh(path_a);
+  fresh(target);
+}
+
 }  // namespace
 
 int main() {
@@ -692,5 +771,7 @@ int main() {
   check_discard_created_never_deletes_swapped_or_nonempty();
   check_recreate_rebind_failure_keeps_file_id_consistent();
   check_recreate_cleanup_checks_identity();
+  check_broken_symlink_open_cleanup();
+  check_append_refuses_broken_symlink_recreate();
   return mosa_test::failures();
 }

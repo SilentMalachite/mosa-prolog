@@ -540,6 +540,65 @@ void run_process_with_log_and_empty_input() {
                    "run_process with empty log and non-empty input succeeds");
 }
 
+// L-10: Windows でドット入りコンパイラ名にも .exe を補完し、.exe/.EXE なら重複しない。
+void windows_dotted_compiler_exe() {
+  const auto plain = fresh_dir("dotted_plain");
+  const auto real = fresh_dir("dotted_real");
+  touch(plain, "clang-cl-18.1");
+  touch(real, "clang-cl-18.1.exe");
+  touch(real, "g++-13.2.exe");
+  touch(real, "CL-19.0.EXE");
+  mosa::ToolchainSearch search;
+  search.os = mosa::HostOs::windows;
+  search.path = {plain, real};
+  search.cxx_flag = "clang-cl-18.1";
+  mosa_test::check(picks(search, real / "clang-cl-18.1.exe"),
+                   "dotted Windows compiler appends .exe and skips extensionless file");
+  search.cxx_flag = "g++-13.2";
+  mosa_test::check(picks(search, real / "g++-13.2.exe"), "dotted g++ appends .exe on Windows");
+  // Linux の大文字小文字を区別するファイルシステムでも通るよう、実際に作った CL-19.0.EXE で確認する。
+  search.cxx_flag = "CL-19.0.EXE";
+  mosa_test::check(picks(search, real / "CL-19.0.EXE"), "uppercase .EXE is not duplicated on Windows");
+}
+
+// L-10: cmd /c へ渡す一時スクリプトパスの特殊文字（@ を含む）を拒否する。
+void cmd_script_path_safety() {
+  for (const std::string_view bad : {"C:/tmp/a@b.bat", "C:/tmp/a&b.bat", "C:/tmp/a^b.bat", "C:/tmp/a(b).bat",
+                                     "C:/tmp/a%b.bat", "C:/tmp/a!b.bat", "C:/tmp/a<b>c.bat", "C:/tmp/a|b.bat",
+                                     "C:/tmp/a;b.bat", "C:/tmp/a,b.bat", "C:/tmp/a=b.bat", "C:/tmp/a\"b.bat"}) {
+    mosa_test::check(!mosa::cmd_safe_script_path(mosa::path_from_utf8(bad)),
+                     std::string{"cmd_safe_script_path rejects "} + std::string{bad});
+  }
+  for (const std::string_view ok : {"C:/tmp/mosac-123.bat", "C:/Users/テスト User/mosac.bat"}) {
+    mosa_test::check(mosa::cmd_safe_script_path(mosa::path_from_utf8(ok)),
+                     std::string{"cmd_safe_script_path accepts "} + std::string{ok});
+  }
+}
+
+// M-12: PATH の UNC パスが generic_u8string() の / 化で壊れないこと（Windows 形式文字列で確認）。
+void windows_unc_path_preserved() {
+  const std::string unc_list = R"(C:\Tools;\\server\share\bin;"\\srv2\dir name\bin")";
+  const auto dirs = mosa::split_path_list(unc_list, mosa::HostOs::windows);
+  mosa_test::check(dirs.size() == 3, "split_path_list keeps UNC entries");
+  if (dirs.size() == 3) {
+    mosa_test::check(mosa::native_path_text(dirs[1]) == R"(\\server\share\bin)",
+                     "native_path_text preserves unquoted UNC path");
+    mosa_test::check(mosa::native_path_text(dirs[2]) == R"(\\srv2\dir name\bin)",
+                     "native_path_text preserves quoted UNC path");
+  }
+  if (mosa::host_os() == mosa::HostOs::windows) {
+    const std::filesystem::path unc_raw{unc_list};
+    mosa_test::check(mosa::native_path_text(unc_raw).find(R"(;\\server\share\bin)") != std::string::npos,
+                     "native_path_text keeps semicolon-prefixed UNC path");
+  }
+  using Env = std::vector<std::pair<std::string, std::string>>;
+  const Env env{{"Path", unc_list}};
+  const Env prepended =
+      mosa::prepend_path_in_env(env, mosa::path_from_utf8(R"(\\server\share\bin)"), mosa::HostOs::windows);
+  mosa_test::check(prepended.size() == 1 && prepended[0].second.starts_with(R"(\\server\share\bin;C:\Tools)"),
+                   "prepend_path_in_env handles UNC entry without collapsing backslashes");
+}
+
 int main() {
   private_file();
   skips_non_executable();
@@ -557,5 +616,8 @@ int main() {
   windows_env_path();
   windows_runtime_layout();
   run_process_with_log_and_empty_input();
+  windows_dotted_compiler_exe();
+  cmd_script_path_safety();
+  windows_unc_path_preserved();
   return mosa_test::failures();
 }

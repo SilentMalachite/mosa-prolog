@@ -41,6 +41,11 @@ if(UNIX AND NOT APPLE)
   target_compile_options(mosa_lib PUBLIC -pthread)
   target_link_options(mosa_lib PUBLIC -pthread)
 endif()
+if(WIN32 AND NOT CMAKE_CXX_FLAGS MATCHES "_WIN32_WINNT")
+  # file_identity_win.cpp が Windows 8 以降の FileIdInfo / ExtendedFileIdType を使う。
+  # MinGW-w64 等の既定（0x0601 以下）でも有効になるよう libmosa に 0x0602 を指定する（L-10）。
+  target_compile_definitions(mosa_lib PRIVATE _WIN32_WINNT=0x0602)
+endif()
 
 add_executable(mosa src/main_mosa.cpp)
 target_link_libraries(mosa PRIVATE mosa_lib)

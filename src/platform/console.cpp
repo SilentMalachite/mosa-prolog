@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <initializer_list>
 #include <io.h>
+#include <mutex>
 #include <windows.h>
 #endif
 
@@ -100,20 +101,25 @@ ConsoleRead read_echoed_line() {
 
 void prepare_console() {
 #ifdef _WIN32
-  // 改行はどの OS でも LF の 1 字で、C 実行時ライブラリのテキストモードに任せない（iso-notes「7.10.2 と 8.12」の
-  // 決定 A）。テキストモードはパイプの 0x1A で入力を終わらせ、CRLF の CR を落とし、nl を CRLF で書く。読み書きの
-  // 前に変える。標準の流れの無いプロセスでは _fileno が負を返し、それを _setmode に渡すと実行時ライブラリが落ちる。
-  for (std::FILE* stream : {stdin, stdout, stderr}) {
-    const int descriptor = _fileno(stream);
-    if (descriptor >= 0) _setmode(descriptor, _O_BINARY);
-  }
-  if (saved_input_cp != 0) return;
-  saved_input_cp = GetConsoleCP();
-  saved_output_cp = GetConsoleOutputCP();
-  SetConsoleCP(CP_UTF8);
-  SetConsoleOutputCP(CP_UTF8);
-  std::atexit(restore_console);
-  SetConsoleCtrlHandler(restore_on_signal, TRUE);
+  // 複数回や並列スレッドから呼ばれても _setmode / atexit / SetConsoleCtrlHandler を 1 回だけ登録する（L-10）。
+  static std::once_flag prepared;
+  std::call_once(prepared, [] {
+    // 改行はどの OS でも LF の 1 字で、C 実行時ライブラリのテキストモードに任せない（iso-notes「7.10.2 と 8.12」の
+    // 決定 A）。テキストモードはパイプの 0x1A で入力を終わらせ、CRLF の CR を落とし、nl を CRLF で書く。読み書きの
+    // 前に変える。標準の流れの無いプロセスでは _fileno が負を返し、それを _setmode に渡すと実行時ライブラリが落ちる。
+    for (std::FILE* stream : {stdin, stdout, stderr}) {
+      const int descriptor = _fileno(stream);
+      if (descriptor >= 0) _setmode(descriptor, _O_BINARY);
+    }
+    saved_input_cp = GetConsoleCP();
+    saved_output_cp = GetConsoleOutputCP();
+    // コンソールが無いプロセスではコードページ変更や復元ハンドラ登録を行わない。
+    if (saved_input_cp == 0 && saved_output_cp == 0) return;
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+    std::atexit(restore_console);
+    SetConsoleCtrlHandler(restore_on_signal, TRUE);
+  });
 #endif
 }
 

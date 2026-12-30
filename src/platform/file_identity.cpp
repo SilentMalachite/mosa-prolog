@@ -47,7 +47,8 @@ WriteTargetHandle::WriteTargetHandle(WriteTargetHandle&& other) noexcept
       created_new_(std::exchange(other.created_new_, false)),
       can_read_prefix_(std::exchange(other.can_read_prefix_, false)),
       identity_(other.identity_),
-      volume_root_(std::move(other.volume_root_)) {}
+      volume_root_(std::move(other.volume_root_)),
+      created_path_(std::move(other.created_path_)) {}
 
 WriteTargetHandle& WriteTargetHandle::operator=(WriteTargetHandle&& other) noexcept {
   if (this == &other) return *this;
@@ -58,6 +59,7 @@ WriteTargetHandle& WriteTargetHandle::operator=(WriteTargetHandle&& other) noexc
   can_read_prefix_ = std::exchange(other.can_read_prefix_, false);
   identity_ = other.identity_;
   volume_root_ = std::move(other.volume_root_);
+  created_path_ = std::move(other.created_path_);
   return *this;
 }
 
@@ -99,9 +101,38 @@ ProbeResult probe_fd(int fd) {
   return {IdentityProbeStatus::Regular, out};
 }
 
+enum class SymlinkTargetKind { Missing, Exists, Error };
+
+struct SymlinkTarget {
+  SymlinkTargetKind kind = SymlinkTargetKind::Error;
+  std::filesystem::path path;
+};
+
+// 壊れたシンボリックリンクの最終先を上限 40 段で辿る。新規作成した実体パスを覚えて失敗時の 0B 掃除に使う（L-10）。
+SymlinkTarget resolve_symlink_target(const std::filesystem::path& path) {
+  std::filesystem::path current = path;
+  for (int depth = 0; depth < 40; ++depth) {
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(current, ec);
+    if (status.type() == std::filesystem::file_type::not_found) {
+      return {SymlinkTargetKind::Missing, std::move(current)};
+    }
+    if (ec) return {SymlinkTargetKind::Error, {}};
+    if (status.type() != std::filesystem::file_type::symlink) {
+      return {SymlinkTargetKind::Exists, {}};
+    }
+    const auto next = std::filesystem::read_symlink(current, ec);
+    if (ec || next.empty()) return {SymlinkTargetKind::Error, {}};
+    current = next.is_absolute() ? next : current.parent_path() / next;
+  }
+  return {SymlinkTargetKind::Error, {}};
+}
+
 // 既存オープンと O_CREAT|O_EXCL を分け、この呼び出しが新規作成したかを原子的に判別する（P2-06）。
-int open_creating_fd(const std::filesystem::path& path, int open_flags, bool& created_new) {
+int open_creating_fd(const std::filesystem::path& path, int open_flags, bool& created_new,
+                     std::filesystem::path& created_path) {
   created_new = false;
+  created_path.clear();
   for (int attempt = 0; attempt < 8; ++attempt) {
     int fd = -1;
     do {
@@ -117,13 +148,22 @@ int open_creating_fd(const std::filesystem::path& path, int open_flags, bool& cr
       return fd;
     }
     if (errno != EEXIST) return -1;
-    // 壊れたシンボリックリンクは O_CREAT|O_EXCL で EEXIST になるため、そのままリンク先を作成する。
+    // 壊れたシンボリックリンクは O_CREAT|O_EXCL で EEXIST になるため、最終先へ O_CREAT|O_EXCL で作成する（L-10）。
     std::error_code ec;
-    if (std::filesystem::is_symlink(path, ec) && !ec) {
+    if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::symlink) {
+      SymlinkTarget resolved = resolve_symlink_target(path);
+      if (resolved.kind == SymlinkTargetKind::Error) return -1;
+      if (resolved.kind == SymlinkTargetKind::Exists) continue;
       do {
-        fd = ::open(path.c_str(), open_flags | O_CREAT | O_CLOEXEC, 0666);
+        fd = ::open(resolved.path.c_str(), open_flags | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
       } while (fd < 0 && errno == EINTR);
-      return fd;
+      if (fd >= 0) {
+        created_new = true;
+        created_path = std::move(resolved.path);
+        return fd;
+      }
+      if (errno == EEXIST) continue;
+      return -1;
     }
   }
   return -1;
@@ -405,15 +445,16 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
     if (const auto early = precheck_write_regular_only(path)) return {*early, std::nullopt};
   }
   bool created_new = false;
+  std::filesystem::path created_path;
   // FIFO は最初から O_WRONLY で開き、O_RDWR の自己読込による EPIPE 抑止・偽 EOF・満杯デッドロックを防ぐ。
   bool can_read = !allow_non_regular || !is_fifo_path(path);
   const int fallback_flags = allow_non_regular ? O_WRONLY : (O_WRONLY | O_NONBLOCK);
   // 回収済み先頭の読み戻し（BUG-11 レビュー H1/H2）のため通常ファイル等は O_RDWR|O_NONBLOCK を優先し、
   // 書き込み専用ファイルや非通常デバイスで開けないときだけ O_WRONLY へ戻す。
-  int fd = open_creating_fd(path, can_read ? (O_RDWR | O_NONBLOCK) : O_WRONLY, created_new);
+  int fd = open_creating_fd(path, can_read ? (O_RDWR | O_NONBLOCK) : O_WRONLY, created_new, created_path);
   if (fd < 0 && can_read && should_fallback_wronly(errno)) {
     can_read = false;
-    fd = open_creating_fd(path, fallback_flags, created_new);
+    fd = open_creating_fd(path, fallback_flags, created_new, created_path);
   }
   if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
   // stat と open の間で FIFO へ差し替わった場合も O_WRONLY で開き直す。
@@ -421,14 +462,17 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
     ::close(fd);
     can_read = false;
     created_new = false;
-    fd = open_creating_fd(path, O_WRONLY, created_new);
+    created_path.clear();
+    fd = open_creating_fd(path, O_WRONLY, created_new, created_path);
     if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
   }
   const ProbeResult probed = probe_fd(fd);
   if (probed.status == IdentityProbeStatus::Directory || probed.status == IdentityProbeStatus::Error ||
       (!allow_non_regular && probed.status != IdentityProbeStatus::Regular)) {
+    // probe フックが失敗を返しても実体 ID が取れるよう close 前に raw_regular_identity_fd で取得する（L-10）。
+    const auto created_id = created_new ? raw_regular_identity_fd(fd) : std::nullopt;
     ::close(fd);
-    if (created_new) unlink_if_created_empty(path, std::nullopt);
+    if (created_new) unlink_if_created_empty(created_path.empty() ? path : created_path, created_id);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
@@ -438,24 +482,29 @@ WriteTargetHandle::Opened WriteTargetHandle::open(const std::filesystem::path& p
   if (!is_regular) enable_nosigpipe(fd);
   const std::optional<FileIdentity> id = is_regular ? std::optional<FileIdentity>{probed.identity} : std::nullopt;
   return {OpenWriteStatus::Ok,
-          WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, is_regular && created_new, is_regular && can_read}};
+          WriteTargetHandle{static_cast<std::uintptr_t>(fd), id, is_regular && created_new, is_regular && can_read,
+                            {}, is_regular && created_new ? std::move(created_path) : std::filesystem::path{}}};
 }
 
 WriteTargetHandle::Opened WriteTargetHandle::open_append(const std::filesystem::path& path) {
   if (const auto early = precheck_write_regular_only(path)) return {*early, std::nullopt};
   bool created_new = false;
+  std::filesystem::path created_path;
   // FIFO でブロックしないよう O_NONBLOCK で開き、通常ファイル確認後に通常モードへ戻す（P1-10・P1-13）。
-  const int fd = open_creating_fd(path, O_RDWR | O_NONBLOCK, created_new);
+  const int fd = open_creating_fd(path, O_RDWR | O_NONBLOCK, created_new, created_path);
   if (fd < 0) return {OpenWriteStatus::Denied, std::nullopt};
   const ProbeResult probed = probe_fd(fd);
   if (probed.status != IdentityProbeStatus::Regular) {
+    const auto created_id = created_new ? raw_regular_identity_fd(fd) : std::nullopt;
     ::close(fd);
-    if (created_new) unlink_if_created_empty(path, std::nullopt);
+    if (created_new) unlink_if_created_empty(created_path.empty() ? path : created_path, created_id);
     const auto status = probed.status == IdentityProbeStatus::Error ? OpenWriteStatus::Error : OpenWriteStatus::Denied;
     return {status, std::nullopt};
   }
   clear_nonblock(fd);
-  return {OpenWriteStatus::Ok, WriteTargetHandle{static_cast<std::uintptr_t>(fd), probed.identity, created_new, true}};
+  return {OpenWriteStatus::Ok,
+          WriteTargetHandle{static_cast<std::uintptr_t>(fd), probed.identity, created_new, true, {},
+                            created_new ? std::move(created_path) : std::filesystem::path{}}};
 }
 
 ReadResult WriteTargetHandle::read_at(std::size_t offset, std::span<char> buffer) const {
@@ -484,14 +533,20 @@ bool WriteTargetHandle::write_stream(std::string_view delta, std::size_t& writte
   return write_all_nosigpipe(fd, delta, max_chunk, written);
 }
 
-void WriteTargetHandle::finish_append_open() noexcept { created_new_ = false; }
+void WriteTargetHandle::finish_append_open() noexcept {
+  created_new_ = false;
+  created_path_.clear();
+}
 
 bool WriteTargetHandle::truncate_to_zero() {
   if (!open_) return false;
   // 非通常ファイル（FIFO・/dev/null 等）は切り詰め不要なので成功として扱う。
   if (!identity_) return true;
   const bool ok = ftruncate_fd(to_fd(raw_), 0);
-  if (ok) created_new_ = false;
+  if (ok) {
+    created_new_ = false;
+    created_path_.clear();
+  }
   return ok;
 }
 
@@ -599,9 +654,11 @@ void WriteTargetHandle::discard_created(const std::filesystem::path& path) noexc
     if (::fstat(to_fd(raw_), &st) == 0 && st.st_size != 0) nonempty = true;
   }
   file_identity_detail::close_raw(raw_, open_);
+  const std::filesystem::path target = std::move(created_path_);
+  created_path_.clear();
   if (created_new_) {
     created_new_ = false;
-    if (!nonempty) unlink_if_created_empty(path, identity_);
+    if (!nonempty) unlink_if_created_empty(target.empty() ? path : target, identity_);
   }
 }
 

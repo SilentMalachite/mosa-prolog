@@ -63,11 +63,23 @@ bool executable([[maybe_unused]] const std::filesystem::path& path, HostOs os) {
 #endif
 }
 
-// Windows は拡張子の無い名前に .exe を補う（cl と書いても cl.exe を見つける）。CreateProcessW と同じく、
-// 拡張子の無いファイルそのものは起こせないので選ばない。PATHEXT の他の拡張子はコンパイラに要らない。
+// 名前の比べ方は Windows に合わせる（ファイル名も環境変数名も大文字小文字を区別しない）。ASCII だけを畳む。
+bool same_name(std::string_view left, std::string_view right) {
+  const auto lower = [](char letter) {
+    return letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
+  };
+  if (left.size() != right.size()) return false;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    if (lower(left[index]) != lower(right[index])) return false;
+  }
+  return true;
+}
+
+// Windows は拡張子が .exe でない名前に .exe を補う（cl や clang-cl-18.1 でも .exe を見つける、L-10）。
+// CreateProcessW と同じく、拡張子の無いファイルそのものは起こせないので選ばない。PATHEXT の他の拡張子は要らない。
 std::optional<std::filesystem::path> existing(const std::filesystem::path& path, HostOs os) {
   std::filesystem::path found = path;
-  if (os == HostOs::windows && !path.has_extension()) found += ".exe";
+  if (os == HostOs::windows && !same_name(utf8_from_path(path.extension()), ".exe")) found += ".exe";
   if (!is_file(found) || !executable(found, os)) return std::nullopt;
   // 相対の PATH の項目や --cxx bin/g++ で見つけたものも、作業場所を移して起こすビルドで同じものを指すよう絶対にする。
   std::error_code error;
@@ -258,18 +270,6 @@ std::optional<Captured> capture(std::span<const std::string> argv, const Environ
   return captured;
 }
 
-// 名前の比べ方は Windows に合わせる（ファイル名も環境変数名も大文字小文字を区別しない）。ASCII だけを畳む。
-bool same_name(std::string_view left, std::string_view right) {
-  const auto lower = [](char letter) {
-    return letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
-  };
-  if (left.size() != right.size()) return false;
-  for (std::size_t index = 0; index < left.size(); ++index) {
-    if (lower(left[index]) != lower(right[index])) return false;
-  }
-  return true;
-}
-
 // gcc と clang は --version の 1 行目。cl は --version を知らず、引数なしで標準エラーに使い方と見出しを出して 0 以外で
 // 終わるので、異常終了だけを除き見出しの行（msvc_banner_line）を取る。起こせないか 0 以外で終わる gcc/clang は
 // 使えないものとして扱う（macOS の /usr/bin/clang++ は Command Line Tools が無いと案内を出して失敗するだけの殻）。
@@ -413,7 +413,8 @@ std::vector<std::pair<std::string, std::string>> build_process_env(const Toolcha
   const std::filesystem::path dir = toolchain.cxx.parent_path();
   if (toolchain.env.empty()) {
     const auto path = environment_path("PATH");
-    if (path && path_starts_with_dir(utf8_from_path(*path), dir, HostOs::windows)) return {};
+    // utf8_from_path は generic_u8string() で UNC の \\server\share を /server/share に潰すため native_path_text を使う（M-12）。
+    if (path && path_starts_with_dir(native_path_text(*path), dir, HostOs::windows)) return {};
     return prepend_path_in_env(environment_with({}, {}), dir, HostOs::windows);
   }
   return prepend_path_in_env(toolchain.env, dir, HostOs::windows);
@@ -429,6 +430,11 @@ bool needs_developer_prompt(const std::filesystem::path& cxx, bool has_vcvars_en
 // ( ) & は call の行の引用の中なら文字のまま渡り、実際の VS は Program Files (x86) の下にあるので拒まない。
 bool cmd_quotable_path(const std::filesystem::path& path) {
   return native_path_text(path).find_first_of("%\"") == std::string::npos;
+}
+
+// cmd /c は & ^ ( ) % ! < > | @ を命令や制御として読み、; , = を区切りとして読む（レビュー M-41・L-10）。
+bool cmd_safe_script_path(const std::filesystem::path& path) {
+  return native_path_text(path).find_first_of("&^()%!<>|;,=@\"") == std::string::npos;
 }
 
 // cmd は .bat を OEM の符号ページで読むが、中身は ASCII の命令と vcvarsall のパスだけである。set の出力は
@@ -469,7 +475,8 @@ namespace {
 std::optional<std::string> environment_text(std::string_view name) {
   const auto value = environment_path(name);
   if (!value) return std::nullopt;
-  return utf8_from_path(*value);
+  // PATH の ;\\server\share や "\\server\share" を崩さないよう native_path_text で読む（M-12）。
+  return native_path_text(*value);
 }
 
 // set は PATH を Path と書く。
@@ -496,9 +503,8 @@ std::optional<Environment> vcvars_environment(const std::filesystem::path& vcvar
   // 書けないパスなら一時のパスと同じく諦め、呼び手は今の PATH を見る。
   if (!is_file(vcvarsall) || !cmd_quotable_path(vcvarsall)) return std::nullopt;
   const auto scratch = scratch_file(".bat");
-  // cmd /c は引数の中の & ^ ( ) % ! < > | を命令として読み、; , = を区切りとして読む（レビュー M-41）。そういうパスなら
-  // 諦め、呼び手は今の PATH を見る。名前は capture と同じく先に自分のファイルとして取る。
-  if (!scratch || utf8_from_path(*scratch).find_first_of("&^()%!<>|;,=") != std::string::npos) return std::nullopt;
+  // 名前は capture と同じく先に自分のファイルとして取る（レビュー M-41・L-10）。
+  if (!scratch || !cmd_safe_script_path(*scratch)) return std::nullopt;
   if (!create_private_file(*scratch)) return std::nullopt;
   const std::filesystem::path& script = *scratch;
   // 作った一時の .bat は、どこで諦めても消す。前は cmd が無いときと書けなかったときに残した（レビュー R-L14）。

@@ -2,6 +2,7 @@
 #include "mosa/command_line.hpp"
 #include "mosa/console.hpp"
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,7 +35,24 @@ void check_utf8_from_utf16() {
 // ctest の標準入力はコンソールではない。どの OS でも呼び手は今の読み取りに戻る。
 void check_not_console() {
   mosa::prepare_console();
+  mosa::prepare_console();
   mosa_test::check(!mosa::read_console_line().has_value(), "stdin under ctest is not a console");
+}
+
+// L-10: GetCommandLineW が空または個数不一致のときは argv へ安全に戻る。
+void check_command_line_from_wide() {
+  using Args = std::vector<std::string>;
+  std::string prog = "fallback_prog";
+  std::string arg1 = "fallback_arg";
+  std::array<char*, 2> argv{prog.data(), arg1.data()};
+  mosa_test::check(mosa::split_command_line(u"").empty(), "empty command line splits to empty");
+  mosa_test::check(mosa::command_line_from_wide(u"", 1, argv.data()) == Args{"fallback_prog"},
+                   "empty wide command line falls back to argv");
+  mosa_test::check(mosa::command_line_from_wide(u"only_one", 2, argv.data()) == Args{"fallback_prog", "fallback_arg"},
+                   "mismatched wide command line falls back to argv");
+  mosa_test::check(mosa::command_line_from_wide(u"prog \"日本語\"\"引\"", 2, argv.data()) == Args{"prog", "日本語\"引"},
+                   "wide command line decodes UTF-16 and doubled quotes");
+  mosa_test::check(mosa::command_line_from_wide(u"prog", 0, argv.data()).empty(), "argc == 0 returns empty");
 }
 
 // ctest が渡す引数は ASCII だけ。どの OS でも argv と同じ並びが返る。日本語の引数は mosa_japanese_arg で見る。
@@ -88,6 +106,7 @@ int main(int argc, char** argv) {
   check_utf8_from_utf16();
   check_not_console();
   check_split_command_line();
+  check_command_line_from_wide();
   check_returned_lookahead();
   return mosa_test::failures();
 }

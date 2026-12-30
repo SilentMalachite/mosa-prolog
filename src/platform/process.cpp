@@ -4,8 +4,10 @@
 // 標準入力のファイルと親の環境の写し（environment_with）は mosatest --manual のため（リリース 0.1.0 Task 4）。
 #include "mosa/process.hpp"
 
+#include "mosa/char_class.hpp"
 #include "mosa/path_text.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -14,6 +16,7 @@
 
 #if defined(_WIN32)
 #include <cstdlib>
+#include <limits>
 #if defined(_DEBUG)
 #include <crtdbg.h>
 #endif
@@ -76,6 +79,66 @@ std::vector<Entry> merged(std::vector<Entry> parent, std::span<const Entry> set,
   return out;
 }
 
+// UTF-8 1 文字を復号して UTF-16 へ追記する。不正バイト列・冗長符号・サロゲート・範囲外は U+FFFD にする。
+void append_utf16_from_utf8(std::string_view text, std::size_t& at, std::u16string& out) {
+  const auto byte = static_cast<unsigned char>(text[at]);
+  char32_t code = 0xFFFD;
+  std::size_t width = 1;
+  auto cont = [&](std::size_t off) {
+    return at + off < text.size() && (static_cast<unsigned char>(text[at + off]) & 0xC0) == 0x80;
+  };
+  if (byte < 0x80) {
+    code = byte;
+  } else if ((byte & 0xE0) == 0xC0 && cont(1)) {
+    const char32_t candidate = (static_cast<char32_t>(byte & 0x1F) << 6) |
+                               static_cast<char32_t>(static_cast<unsigned char>(text[at + 1]) & 0x3F);
+    if (candidate >= 0x80U) {
+      code = candidate;
+      width = 2;
+    }
+  } else if ((byte & 0xF0) == 0xE0 && cont(1) && cont(2)) {
+    const char32_t candidate = (static_cast<char32_t>(byte & 0x0F) << 12) |
+                               (static_cast<char32_t>(static_cast<unsigned char>(text[at + 1]) & 0x3F) << 6) |
+                               static_cast<char32_t>(static_cast<unsigned char>(text[at + 2]) & 0x3F);
+    if (candidate >= 0x800U && (candidate < 0xD800U || candidate > 0xDFFFU)) {
+      code = candidate;
+      width = 3;
+    }
+  } else if ((byte & 0xF8) == 0xF0 && cont(1) && cont(2) && cont(3)) {
+    const char32_t candidate = (static_cast<char32_t>(byte & 0x07) << 18) |
+                               (static_cast<char32_t>(static_cast<unsigned char>(text[at + 1]) & 0x3F) << 12) |
+                               (static_cast<char32_t>(static_cast<unsigned char>(text[at + 2]) & 0x3F) << 6) |
+                               static_cast<char32_t>(static_cast<unsigned char>(text[at + 3]) & 0x3F);
+    if (candidate >= 0x10000U && candidate <= 0x10FFFFU) {
+      code = candidate;
+      width = 4;
+    }
+  }
+  at += width;
+  if (code <= 0xFFFFU) {
+    out.push_back(static_cast<char16_t>(code));
+    return;
+  }
+  const char32_t shifted = code - 0x10000U;
+  out.push_back(static_cast<char16_t>(0xD800U + (shifted >> 10)));
+  out.push_back(static_cast<char16_t>(0xDC00U + (shifted & 0x3FFU)));
+}
+
+std::u16string utf16_from_utf8(std::string_view text) {
+  std::u16string out;
+  out.reserve(text.size());
+  std::size_t at = 0;
+  while (at < text.size()) append_utf16_from_utf8(text, at, out);
+  return out;
+}
+
+// Windows の RtlUpcaseUnicodeChar 相当の単純大文字化（'A'..'Z' < '_' となる）。
+char16_t upper_utf16_unit(char16_t unit) {
+  if (unit >= 0xD800 && unit <= 0xDFFF) return unit;
+  const char32_t upper = simple_upper(static_cast<char32_t>(unit));
+  return upper <= 0xFFFFU ? static_cast<char16_t>(upper) : unit;
+}
+
 }  // namespace
 
 #if defined(_WIN32)
@@ -102,11 +165,47 @@ std::wstring quoted(const std::wstring& arg) {
   return out + L"\"";
 }
 
-// CreateProcessW の環境の塊。NAME=VALUE を NUL で区切り、最後にもう 1 つ NUL を置く。
+std::wstring to_wstring(std::u16string_view text) {
+  std::wstring out;
+  out.reserve(text.size());
+  for (const char16_t unit : text) out.push_back(static_cast<wchar_t>(unit));
+  return out;
+}
+
+// Windows の CreateProcessW（CREATE_UNICODE_ENVIRONMENT）が要求する変数名昇順に合わせる（M-12）。
+bool env_name_less_win(const std::wstring& left, const std::wstring& right) {
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
+  constexpr std::size_t kMaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
+  if (left.size() <= kMaxInt && right.size() <= kMaxInt) {
+    const int cmp = CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(),
+                                         static_cast<int>(right.size()), TRUE);
+    if (cmp != 0) return cmp == CSTR_LESS_THAN;
+  }
+#endif
+  const std::size_t limit = left.size() < right.size() ? left.size() : right.size();
+  for (std::size_t index = 0; index < limit; ++index) {
+    const char16_t a = upper_utf16_unit(static_cast<char16_t>(left[index]));
+    const char16_t b = upper_utf16_unit(static_cast<char16_t>(right[index]));
+    if (a != b) return a < b;
+  }
+  return left.size() < right.size();
+}
+
+// CreateProcessW の環境の塊。変数名の大文字小文字無視 Unicode 昇順に並べ、NAME=VALUE を NUL で区切り最後に NUL を置く。
 std::wstring environment_block(std::span<const std::pair<std::string, std::string>> env) {
-  std::wstring block;
+  std::vector<std::pair<std::wstring, std::wstring>> items;
+  items.reserve(env.size());
   for (const auto& [name, value] : env) {
-    block += path_from_utf8(name + "=" + value).native();
+    items.emplace_back(to_wstring(utf16_from_utf8(name)), to_wstring(utf16_from_utf8(value)));
+  }
+  // NAME=VALUE 全体で並べると FOO-1 が FOO より前に来るため、必ず変数名だけで比べる（M-12）。
+  std::stable_sort(items.begin(), items.end(),
+                   [](const auto& a, const auto& b) { return env_name_less_win(a.first, b.first); });
+  std::wstring block;
+  for (const auto& [name, value] : items) {
+    block += name;
+    block += L'=';
+    block += value;
     block += L'\0';
   }
   block += L'\0';
@@ -168,8 +267,8 @@ HANDLE inheritable_nul(DWORD access) {
                      FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
-// 親の標準出力・標準エラーが非継承属性や無効ハンドルでも子へ安全に渡せるよう、継承可能な複製を作る。
-HANDLE inherit_std_output(DWORD std_id) {
+// 親の標準ハンドルが非継承属性や無効ハンドルでも子へ安全に渡せるよう継承可能な複製を作る。失敗時だけ NUL に戻す（M-12）。
+HANDLE inherit_std_handle(DWORD std_id, DWORD nul_access) {
   const HANDLE raw = GetStdHandle(std_id);
   if (raw != nullptr && raw != INVALID_HANDLE_VALUE) {
     HANDLE dup = INVALID_HANDLE_VALUE;
@@ -177,7 +276,7 @@ HANDLE inherit_std_output(DWORD std_id) {
       return dup;
     }
   }
-  return inheritable_nul(GENERIC_WRITE);
+  return inheritable_nul(nul_access);
 }
 
 // 子に渡したファイルの取っ手。親の側はどの道で戻っても閉じる。
@@ -195,19 +294,17 @@ struct Handles {
   HANDLE input = INVALID_HANDLE_VALUE;
 };
 
-// log と input を開いて info に載せる。どちらも空なら何もしない（親の標準の流れを継ぐ）。
+// log と input を開いて info に載せる。空の側も非継承や NULL の親ハンドルに備えて継承可能に複製して渡す（M-12）。
 bool attach(STARTUPINFOW& info, Handles& handles, const std::filesystem::path& log, const std::filesystem::path& input) {
-  if (log.empty() && input.empty()) return true;
   if (!log.empty()) {
     handles.output = inheritable(log, GENERIC_WRITE);
     if (handles.output == INVALID_HANDLE_VALUE) return false;
   } else {
-    handles.output = inherit_std_output(STD_OUTPUT_HANDLE);
-    handles.error = inherit_std_output(STD_ERROR_HANDLE);
+    handles.output = inherit_std_handle(STD_OUTPUT_HANDLE, GENERIC_WRITE);
+    handles.error = inherit_std_handle(STD_ERROR_HANDLE, GENERIC_WRITE);
     if (handles.output == INVALID_HANDLE_VALUE || handles.error == INVALID_HANDLE_VALUE) return false;
   }
-  // 親の標準入力が非継承属性だと無効ハンドルが子へ渡るため、input が空なら継承可能な NUL を開く（BUG-10D）。
-  handles.input = input.empty() ? inheritable_nul(GENERIC_READ) : inheritable(input, GENERIC_READ);
+  handles.input = input.empty() ? inherit_std_handle(STD_INPUT_HANDLE, GENERIC_READ) : inheritable(input, GENERIC_READ);
   if (handles.input == INVALID_HANDLE_VALUE) return false;
   info.dwFlags = STARTF_USESTDHANDLES;
   info.hStdInput = handles.input;
@@ -275,6 +372,14 @@ bool create_private_file(const std::filesystem::path& path) {
   if (handle == INVALID_HANDLE_VALUE) return false;
   CloseHandle(handle);
   return true;
+}
+
+std::u16string windows_environment_block(std::span<const std::pair<std::string, std::string>> env) {
+  const std::wstring block = environment_block(env);
+  std::u16string out;
+  out.reserve(block.size());
+  for (const wchar_t unit : block) out.push_back(static_cast<char16_t>(unit));
+  return out;
 }
 
 #else
@@ -359,6 +464,37 @@ bool create_private_file(const std::filesystem::path& path) {
   if (fd < 0) return false;
   close(fd);
   return true;
+}
+
+namespace {
+
+bool env_name_less_u16(std::u16string_view left, std::u16string_view right) {
+  const std::size_t limit = left.size() < right.size() ? left.size() : right.size();
+  for (std::size_t index = 0; index < limit; ++index) {
+    const char16_t a = upper_utf16_unit(left[index]);
+    const char16_t b = upper_utf16_unit(right[index]);
+    if (a != b) return a < b;
+  }
+  return left.size() < right.size();
+}
+
+}  // namespace
+
+std::u16string windows_environment_block(std::span<const std::pair<std::string, std::string>> env) {
+  std::vector<std::pair<std::u16string, std::u16string>> items;
+  items.reserve(env.size());
+  for (const auto& [name, value] : env) items.emplace_back(utf16_from_utf8(name), utf16_from_utf8(value));
+  std::stable_sort(items.begin(), items.end(),
+                   [](const auto& a, const auto& b) { return env_name_less_u16(a.first, b.first); });
+  std::u16string block;
+  for (const auto& [name, value] : items) {
+    block += name;
+    block += u'=';
+    block += value;
+    block += u'\0';
+  }
+  block += u'\0';
+  return block;
 }
 
 #endif
