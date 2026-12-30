@@ -5,6 +5,28 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
+## 0.5.9 (2026-12-30)
+
+This maintenance release strengthens file-overwrite protection, memory-budget enforcement, ISO/module conformance, and cross-platform stability across `mosa`, `mosac`, `mosatest`, and the standard libraries.
+
+### Changed
+
+- **File and overwrite protection in `mosac` and `mosatest`**: `mosac build -o` protects non-empty non-executable files and multi-hop symbolic links uniformly and prevents overwriting loaded source files; `mosac emit` refuses to overwrite hand-written files lacking its generated banner; `mosac --clean` preserves `.mosac-cache` symlinks; `mosatest --manual --work` isolates its working directory; and `mosatest --suite`, `--diff`, and `--bench --report` refuse to overwrite unrelated JSON/Markdown files or symlinks.
+- **Bounded memory for streams, writing, and big integers**: Closed streams are removed immediately via `StreamTable` instead of accumulating tombstones ([ADR 0005](docs/adr/0005-streams.md)). Output streams, `write_term/2,3`, `term_to_atom/2`, `mosa::same_term`, and big-integer division now enforce `--heap-max` ([ADR 0010](docs/adr/0010-gc-heap-growth.md)), and flushed file output buffers are reclaimed.
+- **Stricter CLI, syntax, and database checks**: `mosa` reports bad options before `--version` and `mosac --version`/`--help` reject extra arguments. Non-ISO escape sequences outside the documented set are rejected in quoted tokens, `clause/2` rejects `(:-)/2` as a private procedure, `call/2..8` checks `max_arity` (1024) before constructing expanded goals, and re-consulting under an active choice point now also refuses predicate deletion or emptying with `predicate_running`.
+- **Exact-specifier module operator masks**: Module-local `op(0, Spec, Name)` removes or masks only the exact specifier `Spec` rather than the entire operator class, and exported operators are maintained in canonical effective form.
+
+### Fixed
+
+- **File I/O and non-regular streams**: Fixed append-mode data loss when multiple streams target the same file, zero-byte truncation on failed `open/3,4`, unread data loss on concurrent lazy reads, and early EOF / duplicate flush writes on non-regular files (FIFOs, `/dev/null`). Preserved Windows volume roots across symlinks and rejected creating files through dangling symlinks on Windows and POSIX.
+- **Core runtime and heap safety**: Guarded `BigInt` against division by zero, out-of-range radices, and non-finite `double` inputs; prevented invalid UTF-8 scalars in `AtomTable`; added cyclic/shared-DAG memoization in `mosa::same_term`; hardened `Heap` tag/bounds and `'.'/2` list-cell invariants; and fixed exception safety and O(N) reserve growth in `unify`.
+- **Reader, writer, and `user_input`**: Fixed `user_input` recovery after invalid UTF-8 inside comments and lookahead `give_back` preservation, line-comment newline handling under `char_conversion`, `term_to_atom/2` trailing backslash handling, `portray/1` state restoration and `Abort` output discard, and `portray/1` parenthesization.
+- **VM, modules, and debugger**: Fixed `abolished` predicate tombstones leaking into resolution, imports, and `meta_predicate`; cleared stale choice points after `halt`/`abort` before subsequent loads; removed orphan spy points on failed loads; fixed aliased `spy` resolution on undefined predicates; bypassed native procedures while debugging so compiled code visits all 4 debugger ports; and eliminated C++ recursion in the conformance harness for 1 MiB stacks.
+- **`mosac`, `mosatest`, and platform support**: Isolated `mosac` goal-library loading from user modules; fixed cross-file `assertz` export warnings, plain-path standard library bundling, reserved CMake target names, `clang-cl` / Windows `--runtime-source` / MinGW static builds, and uncaught `heap_limit` termination in `mosac`; fixed Windows child standard-handle inheritance and sorted environment blocks; bundled `.lgt` libraries and added exception-term comparison in `mosatest --diff`; and excluded code spans/fences from release-note link checks.
+- **Standard libraries**: Added unbound-input guards across `library(assoc)` (preventing partial-list mutation in `ord_list_to_assoc/2` and infinite recursion on unbound trees), deferred output unification in `map_assoc/3`, and removed dead trailing choice points in `library(lists)` `nth0/3` and `nth1/3` on proper lists while preserving partial-list generation.
+
+See the [Japanese release notes](CHANGELOG.ja.md) and [installation instructions](docs/manual/en/02-install.md).
+
 ## 0.5.8 (2026-12-20)
 
 This release halves choice-point memory usage and indexes `mosac` predicates on a later discriminating argument when the first argument has no keys.
