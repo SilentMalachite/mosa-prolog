@@ -98,6 +98,7 @@ bool unify_compound(Heap& heap, Cell left, Cell right, Attempt& attempt, int dep
 bool unify_cells(Heap& heap, Cell left, Cell right, Attempt& attempt, int depth) {
   left = heap.deref(left);
   right = heap.deref(right);
+  if (left.raw() == 0 || right.raw() == 0) [[unlikely]] std::abort();
   // NaN は自分自身とも一致しない。浮動小数は番地が同じでも == に回す。
   if (left.raw() == right.raw() && left.tag() != Tag::Float) return true;
   if (heap.unbound(left)) {

@@ -277,6 +277,13 @@ void check_after_full_stop() {
   check_resumes("X = 0'\\x\". ok.", "char code bad hex quote escape");
   check_resumes("X = 0'\\\xE3\x80\x8C. ok.", "char code bad kagi escape", true);
   check_resumes("X = 0'\\\xE3\x80\x82 ok.", "char code bad kuten escape", true);
+  check_resumes("X = 'a\\x\\'. ok.", "quoted empty hex escape");
+  check_resumes("X = 'a\\xD800\\'. ok.", "quoted surrogate hex escape");
+  check_resumes("X = 'a\\x110000\\'. ok.", "quoted overflow hex escape");
+  check_resumes("X = 'a\\154000\\'. ok.", "quoted surrogate octal escape");
+  check_resumes("X = 'a\\7777777\\'. ok.", "quoted overflow octal escape");
+  check_resumes("X = 0'\\x110000\\. ok.", "char code overflow hex escape");
+  check_resumes("X = 0'\\7777777\\. ok.", "char code overflow octal escape");
   Fix fix;
   mosa::Reader reader("f(a.", fix.heap, fix.ops);
   const auto bad = reader.next();

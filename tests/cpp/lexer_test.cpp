@@ -681,6 +681,28 @@ void test_char_code_escape_recovery() {
                    "invalid utf-8 in char code escape keeps bad byte offset");
 }
 
+// \x...\ と \<oct>...\ の不正値・桁あふれ時に閉じ \ まで消費し、閉じクォート消失や \. 結合を起こさないこと。
+void test_closed_numeric_escape_recovery() {
+  for (std::string_view src : {"'a\\x\\'.", "'a\\xD800\\'.", "'a\\x110000\\'.", "'a\\154000\\'.", "'a\\7777777\\'.",
+                               "\"a\\x110000\\\".", "0'\\x\\.", "0'\\xD800\\.", "0'\\x110000\\.", "0'\\154000\\.",
+                               "0'\\7777777\\.", "0'\\U99999999."}) {
+    mosa::Lexer lexer(src);
+    const mosa::Scan bad = lexer.next();
+    mosa_test::check(bad.failure && bad.failure->reason == mosa::SyntaxReason::BadEscape && lexer.release_failure(),
+                     "closed numeric escape fails and releases: " + std::string(src));
+    const mosa::Scan stop = lexer.next();
+    mosa_test::check(!stop.failure && stop.token.kind == mosa::TokenKind::EndFullStop,
+                     "closed numeric escape leaves trailing full stop: " + std::string(src));
+  }
+  mosa::Lexer expr("0'\\xD800\\+1.");
+  const mosa::Scan bad = expr.next();
+  mosa_test::check(bad.failure && bad.failure->reason == mosa::SyntaxReason::BadEscape && expr.release_failure(),
+                   "closed char code numeric escape fails");
+  const mosa::Scan plus = expr.next();
+  mosa_test::check(!plus.failure && plus.token.kind == mosa::TokenKind::Name && plus.token.text == "+",
+                   "closed char code numeric escape does not eat following operator");
+}
+
 }  // namespace
 
 int main() {
@@ -704,5 +726,6 @@ int main() {
   test_iso_escapes();
   test_after_layout_failure();
   test_char_code_escape_recovery();
+  test_closed_numeric_escape_recovery();
   return mosa_test::failures();
 }

@@ -4,7 +4,7 @@
 - **Release:** `mosa 0.5.8` (2026-12-20; v0.5.7 skipped due to MSVC C4244). See [CHANGELOG.md](../CHANGELOG.md).
 - **Conformance:** ISO 2317/2334 (99.3%), library 600/605 (99.2%); diff 7503/7503 (100.0%).
 - **In progress:** none.
-- **Last done:** Review 0.5.9 Wave 5 + 5 review fixes (0'\ recovery, Heap/unify guards, scout/new).
+- **Last done:** Review 0.5.9 Wave 5 + 8 review fixes (escape recovery, Heap/unify/truncate guards).
 - **Decisions:** Owner decision A: keyless-free `key_arg >= 1` only fails fast on zero candidates.
 - **Verified:** Release 310/310 (small_stack 10 sandbox-skipped); conformance ok (ISO/lib unchanged).
 - **Sanitizers:** Debug ASan/UBSan 16/16 pass (lexer/reader/cell/unify*/prolog/gc/native).

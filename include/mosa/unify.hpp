@@ -28,7 +28,7 @@ struct Trail {
   const std::uint64_t* mark = nullptr;
 };
 
-// trail_mark > trail.slots.size() または heap_mark > heap.size() のときは std::abort() で止まる。
+// trail_mark > trail.slots.size()、heap_mark > heap.size()、または空セル Cell{} は std::abort() で止まる。
 [[nodiscard]] bool unify(Heap& heap, Trail& trail, std::size_t trail_mark, std::size_t heap_mark, Cell left,
                          Cell right);
 // 成功したとき、この呼び出しで束縛した REF を bound の後ろに足す。unify_with_occurs_check/2 が束縛した値を調べる。

@@ -500,6 +500,17 @@ void check_bad_char_code_escape_nonblocking() {
   pipe.push("b.\n");
   const bool next_ok = machine->query("read(B), B == b.").kind == mosa::StopKind::Success;
   mosa_test::check(next_ok && !pipe.blocked(), "read b after bad char code escapes succeeds");
+  pipe.push("X = 'a\\xD800\\'.\n");
+  const bool sur_ok =
+      machine->query("catch(read(_), error(syntax_error(bad_escape), _), true).").kind == mosa::StopKind::Success;
+  mosa_test::check(sur_ok && !pipe.blocked(), "quoted surrogate hex escape does not block stdin");
+  pipe.push("X = 0'\\x110000\\.\n");
+  const bool ovf_ok =
+      machine->query("catch(read(_), error(syntax_error(bad_escape), _), true).").kind == mosa::StopKind::Success;
+  mosa_test::check(ovf_ok && !pipe.blocked(), "char code overflow hex escape does not block stdin");
+  pipe.push("c.\n");
+  const bool after_ok = machine->query("read(C), C == c.").kind == mosa::StopKind::Success;
+  mosa_test::check(after_ok && !pipe.blocked(), "read c after closed numeric escapes succeeds");
 }
 
 }  // namespace

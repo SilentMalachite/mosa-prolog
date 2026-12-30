@@ -153,13 +153,14 @@ class Lexer {
   [[nodiscard]] std::optional<Scan> take_special(const std::string& spelling, Place start);
   [[nodiscard]] Scan make_float(const std::string& spelling, Place start);
   [[nodiscard]] Scan scan_quoted();
-  [[nodiscard]] std::optional<Scan> append_escape(std::string* text, char32_t* code);
+  [[nodiscard]] std::optional<Scan> append_escape(std::string* text, char32_t* code, bool* closed_escape = nullptr);
   [[nodiscard]] std::optional<Scan> escape_continuation();
-  [[nodiscard]] std::optional<Scan> escape_hex_exact(std::string* text, char32_t* code, Place start,
-                                                     int count);
-  [[nodiscard]] std::optional<Scan> escape_hex_run(std::string* text, char32_t* code, Place start);
-  [[nodiscard]] std::optional<Scan> escape_octal(std::string* text, char32_t* code, Place start);
-  [[nodiscard]] std::optional<Scan> take_hex_digit(char32_t& value, Place start);
+  [[nodiscard]] std::optional<Scan> escape_hex_exact(std::string* text, char32_t* code, Place start, int count,
+                                                     bool* closed_escape = nullptr);
+  [[nodiscard]] std::optional<Scan> escape_hex_run(std::string* text, char32_t* code, Place start,
+                                                   bool* closed_escape = nullptr);
+  [[nodiscard]] std::optional<Scan> escape_octal(std::string* text, char32_t* code, Place start,
+                                                 bool* closed_escape = nullptr);
   void emit_code(std::string* text, char32_t* code, char32_t value);
   [[nodiscard]] Scan fail_at(SyntaxReason reason, std::string token, Place place);
   [[nodiscard]] Scan token_at(TokenKind kind, Place place, std::string text = {});

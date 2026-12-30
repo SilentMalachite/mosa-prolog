@@ -77,22 +77,28 @@ void Heap::release(std::size_t words) {
   reset_ceiling();
 }
 
-// どちらも used_ <= committed_words_ <= limit_（allocate の速い道が頼る不変条件）を壊さない大きさだけを渡すこと。
+// どちらも used_ を縮める方向（size <= used_ <= committed_words_ <= limit_）だけを受ける。
 void Heap::truncate(std::size_t size) {
-  assert(size <= committed_words_);
+  if (size > used_) [[unlikely]] std::abort();
   used_ = size;
   reset_ceiling();
 }
 
 void Heap::reset_size_after_gc(std::size_t used) {
-  assert(used <= committed_words_);
+  if (used > used_) [[unlikely]] std::abort();
   used_ = used;
   reset_ceiling();
 }
 
-std::uint64_t Heap::word_at(std::size_t index) const { return range_.words()[index]; }
+std::uint64_t Heap::word_at(std::size_t index) const {
+  assert(index < used_);
+  return range_.words()[index];
+}
 
-void Heap::set_word(std::size_t index, std::uint64_t value) { range_.words()[index] = value; }
+void Heap::set_word(std::size_t index, std::uint64_t value) {
+  assert(index < used_);
+  range_.words()[index] = value;
+}
 
 const std::uint64_t* Heap::pointer(Cell cell) const {
   const auto address = cell.raw() & ~std::uint64_t{7};
@@ -123,8 +129,9 @@ Cell Heap::deref(Cell cell) const {
 }
 
 void Heap::bind(Cell variable, Cell value) {
-  // 未束縛の Ref 以外は std::abort() で止める（二重束縛や空セルでの破壊を防ぐ）。
-  if (!unbound(variable)) [[unlikely]] std::abort();
+  // 未束縛の Ref 以外への束縛、空セル Cell{} の混入、および deref を無限ループさせる Ref 閉路は std::abort() で止める。
+  if (!unbound(variable) || value.raw() == 0) [[unlikely]] std::abort();
+  if (value.tag() == Tag::Ref && deref(value).raw() == variable.raw()) [[unlikely]] std::abort();
   // 未束縛のスロットはヒープの語そのもの。const の番地計算から書き戻す。
   auto* slot = const_cast<std::uint64_t*>(pointer(variable));
   *slot = value.raw();

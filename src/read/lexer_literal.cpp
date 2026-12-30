@@ -229,8 +229,9 @@ Scan Lexer::scan_char_code(SourceChar zero, SourceChar mark, Place start) {
   if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
   char32_t value = 0;
   if (ch.code == U'\\') {
-    if (const std::optional<Scan> error = append_escape(nullptr, &value)) {
-      if (error->failure && error->failure->reason == SyntaxReason::BadEscape) {
+    bool closed = false;
+    if (const std::optional<Scan> error = append_escape(nullptr, &value, &closed)) {
+      if (!closed && error->failure && error->failure->reason == SyntaxReason::BadEscape) {
         consume_bad_char_escape_tail();
       }
       return *error;
@@ -465,7 +466,7 @@ Scan Lexer::quoted_body(char32_t quote, Place start, const std::string& opener_t
   return fail_at(SyntaxReason::UnterminatedQuote, opener_text, start);
 }
 
-std::optional<Scan> Lexer::append_escape(std::string* text, char32_t* code) {
+std::optional<Scan> Lexer::append_escape(std::string* text, char32_t* code, bool* closed_escape) {
   const Place start = here();
   const SourceChar slash = peek_char();
   advance(slash.code, slash.bytes);
@@ -482,10 +483,10 @@ std::optional<Scan> Lexer::append_escape(std::string* text, char32_t* code) {
     emit_code(text, code, *simple);
     return std::nullopt;
   }
-  if (next.code == U'x') return escape_hex_run(text, code, start);
-  if (next.code == U'u') return escape_hex_exact(text, code, start, 4);
-  if (next.code == U'U') return escape_hex_exact(text, code, start, 8);
-  if (digit_value(next.code, 8) >= 0) return escape_octal(text, code, start);
+  if (next.code == U'x') return escape_hex_run(text, code, start, closed_escape);
+  if (next.code == U'u') return escape_hex_exact(text, code, start, 4, closed_escape);
+  if (next.code == U'U') return escape_hex_exact(text, code, start, 8, closed_escape);
+  if (digit_value(next.code, 8) >= 0) return escape_octal(text, code, start, closed_escape);
   return fail_at(SyntaxReason::BadEscape, "\\", start);
 }
 
@@ -496,73 +497,87 @@ std::optional<Scan> Lexer::escape_continuation() {
   return std::nullopt;
 }
 
-std::optional<Scan> Lexer::take_hex_digit(char32_t& value, Place start) {
-  if (index_ >= source_.size()) return fail_at(SyntaxReason::BadEscape, "\\", start);
-  const SourceChar ch = peek_char();
-  if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
-  const int digit = digit_value(ch.code, 16);
-  if (digit < 0) return fail_at(SyntaxReason::BadEscape, "\\", start);
-  const auto unit = static_cast<char32_t>(digit);
-  if (value > (char32_t{0x10FFFF} - unit) / 16) {
-    return fail_at(SyntaxReason::BadEscape, "\\", start);
-  }
-  value = static_cast<char32_t>(value * 16 + unit);
-  advance(ch.code, ch.bytes);
-  return std::nullopt;
-}
-
-std::optional<Scan> Lexer::escape_hex_exact(std::string* text, char32_t* code, Place start, int count) {
+std::optional<Scan> Lexer::escape_hex_exact(std::string* text, char32_t* code, Place start, int count,
+                                            bool* closed_escape) {
   const SourceChar marker = peek_char();
   advance(marker.code, marker.bytes);
   char32_t value = 0;
+  bool overflow = false;
   for (int i = 0; i < count; ++i) {
-    if (const std::optional<Scan> error = take_hex_digit(value, start)) return *error;
+    if (index_ >= source_.size()) return fail_at(SyntaxReason::BadEscape, "\\", start);
+    const SourceChar ch = peek_char();
+    if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
+    const int digit = digit_value(ch.code, 16);
+    if (digit < 0) return fail_at(SyntaxReason::BadEscape, "\\", start);
+    const auto unit = static_cast<char32_t>(digit);
+    if (!overflow) {
+      if (value > (char32_t{0x10FFFF} - unit) / 16) overflow = true;
+      else value = static_cast<char32_t>(value * 16 + unit);
+    }
+    advance(ch.code, ch.bytes);
   }
-  if (!code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
+  if (closed_escape != nullptr) *closed_escape = true;
+  if (overflow || !code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
   emit_code(text, code, value);
   return std::nullopt;
 }
 
-std::optional<Scan> Lexer::escape_hex_run(std::string* text, char32_t* code, Place start) {
+std::optional<Scan> Lexer::escape_hex_run(std::string* text, char32_t* code, Place start, bool* closed_escape) {
   const SourceChar marker = peek_char();
   advance(marker.code, marker.bytes);
   char32_t value = 0;
   bool any = false;
+  bool overflow = false;
   while (index_ < source_.size()) {
     const SourceChar ch = peek_char();
     if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
     if (ch.code == U'\\') {
-      if (!any || !code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
+      // 不正値や桁あふれでも閉じ \ まで消費し、引用の閉じクォート消失や 0'\...\ の \. 結合を防ぐ。
       advance(ch.code, ch.bytes);
+      if (closed_escape != nullptr) *closed_escape = true;
+      if (!any || overflow || !code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
       emit_code(text, code, value);
       return std::nullopt;
     }
-    if (const std::optional<Scan> error = take_hex_digit(value, start)) return *error;
+    const int digit = digit_value(ch.code, 16);
+    if (digit < 0) return fail_at(SyntaxReason::BadEscape, "\\", start);
+    const auto unit = static_cast<char32_t>(digit);
+    if (!overflow) {
+      if (value > (char32_t{0x10FFFF} - unit) / 16) overflow = true;
+      else value = static_cast<char32_t>(value * 16 + unit);
+    }
+    advance(ch.code, ch.bytes);
     any = true;
   }
   return fail_at(SyntaxReason::BadEscape, "\\", start);
 }
 
 // 6.4.2.1 の 8 進のエスケープは \ で閉じるまでの桁をいくつでも取る（\x...\ と同じ）。前は 3 桁で止め、'\0101\' と
-// あ の '\30102\' を bad_escape にした（レビュー M-07）。U+10FFFF を超える値は桁を足す前に断り、巻き戻さない。
-std::optional<Scan> Lexer::escape_octal(std::string* text, char32_t* code, Place start) {
+// あ の '\30102\' を bad_escape にした（レビュー M-07）。U+10FFFF を超える値も閉じ \ まで消費してから断る。
+std::optional<Scan> Lexer::escape_octal(std::string* text, char32_t* code, Place start, bool* closed_escape) {
   char32_t value = 0;
   bool any = false;
+  bool overflow = false;
   while (index_ < source_.size()) {
     const SourceChar ch = peek_char();
     if (!ch.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
     const int digit = digit_value(ch.code, 8);
     if (digit < 0) break;
     const auto unit = static_cast<char32_t>(digit);
-    if (value > (char32_t{0x10FFFF} - unit) / 8) return fail_at(SyntaxReason::BadEscape, "\\", start);
-    value = static_cast<char32_t>(value * 8 + unit);
+    if (!overflow) {
+      if (value > (char32_t{0x10FFFF} - unit) / 8) overflow = true;
+      else value = static_cast<char32_t>(value * 8 + unit);
+    }
     advance(ch.code, ch.bytes);
     any = true;
   }
-  if (!any || index_ >= source_.size() || !code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
+  if (index_ >= source_.size()) return fail_at(SyntaxReason::BadEscape, "\\", start);
   const SourceChar tail = peek_char();
-  if (!tail.valid || tail.code != U'\\') return fail_at(SyntaxReason::BadEscape, "\\", start);
+  if (!tail.valid) return fail_at(SyntaxReason::InvalidUtf8, {}, here());
+  if (tail.code != U'\\') return fail_at(SyntaxReason::BadEscape, "\\", start);
   advance(tail.code, tail.bytes);
+  if (closed_escape != nullptr) *closed_escape = true;
+  if (!any || overflow || !code_point_ok(value)) return fail_at(SyntaxReason::BadEscape, "\\", start);
   emit_code(text, code, value);
   return std::nullopt;
 }

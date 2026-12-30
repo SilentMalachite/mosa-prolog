@@ -90,6 +90,7 @@ class Heap {
     if (recount_state_ != nullptr) recount_state_(recount_owner_);
   }
   [[nodiscard]] const std::uint64_t* data() const { return range_.words(); }
+  // どちらも size() 以下への切り詰めだけを受け、size() を超える逆方向拡大は std::abort() で止まる。
   void truncate(std::size_t size);
   // GC が生きている語を詰めたあとの大きさ。truncate と同じ動きだが、呼ぶ意図を名前で分ける。
   void reset_size_after_gc(std::size_t used);
@@ -106,7 +107,7 @@ class Heap {
   // 既定の空セル Cell{}（raw() == 0）は安全に扱い、deref はそのまま返し unbound は false を返す（M-9）。
   [[nodiscard]] bool unbound(Cell cell) const;
   [[nodiscard]] Cell deref(Cell cell) const;
-  // 未束縛の Ref 以外は std::abort() で止まる。
+  // 未束縛の Ref 以外への束縛、空セル Cell{} の束縛、および Ref 閉路は std::abort() で止まる。
   void bind(Cell variable, Cell value);
 
   [[nodiscard]] Cell atom(std::uint32_t id) const;

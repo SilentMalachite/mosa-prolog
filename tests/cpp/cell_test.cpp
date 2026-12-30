@@ -258,6 +258,28 @@ int run_box_and_struct_probe(std::string_view mode, mosa::Heap& heap, mosa::Atom
   return -1;
 }
 
+int run_bind_and_truncate_probe(std::string_view mode, mosa::Heap& heap) {
+  const auto x = heap.fresh_ref();
+  const auto y = heap.fresh_ref();
+  if (mode == "--abort-bind-val-null") {
+    return mosa_test::invoke_abort_target([&] { heap.bind(x, mosa::Cell{}); });
+  }
+  if (mode == "--abort-bind-self") {
+    return mosa_test::invoke_abort_target([&] { heap.bind(x, x); });
+  }
+  if (mode == "--abort-bind-cycle") {
+    heap.bind(x, y);
+    return mosa_test::invoke_abort_target([&] { heap.bind(y, x); });
+  }
+  if (mode == "--abort-truncate-grow") {
+    return mosa_test::invoke_abort_target([&] { heap.truncate(heap.size() + 1); });
+  }
+  if (mode == "--abort-gc-reset-grow") {
+    return mosa_test::invoke_abort_target([&] { heap.reset_size_after_gc(heap.size() + 1); });
+  }
+  return -1;
+}
+
 int run_probe(std::string_view mode) {
   mosa::AtomTable atoms;
   mosa::Heap heap(atoms);
@@ -265,11 +287,13 @@ int run_probe(std::string_view mode) {
   if (first >= 0) return first;
   const int second = run_box_and_struct_probe(mode, heap, atoms);
   if (second >= 0) return second;
+  const int third = run_bind_and_truncate_probe(mode, heap);
+  if (third >= 0) return third;
   return run_list_and_bind_probe(mode, heap, atoms);
 }
 
 void check_heap_guard_aborts(const std::filesystem::path& dir) {
-  constexpr std::array<std::string_view, 22> kModes{{
+  constexpr std::array<std::string_view, 27> kModes{{
       "--abort-arity-atom",
       "--abort-arity-list",
       "--abort-arity-null",
@@ -285,6 +309,11 @@ void check_heap_guard_aborts(const std::filesystem::path& dir) {
       "--abort-struct-invalid-atom0",
       "--abort-struct-invalid-atom-oob",
       "--abort-bind-already-bound",
+      "--abort-bind-val-null",
+      "--abort-bind-self",
+      "--abort-bind-cycle",
+      "--abort-truncate-grow",
+      "--abort-gc-reset-grow",
       "--abort-head-atom",
       "--abort-head-str",
       "--abort-head-null",

@@ -162,13 +162,28 @@ int run_probe(std::string_view mode) {
     return mosa_test::invoke_abort_target(
         [&] { std::cerr << mosa::unify(heap, trail, 0, heap.size() + 1, x, a) << '\n'; });
   }
+  if (mode == "--abort-empty-both") {
+    return mosa_test::invoke_abort_target(
+        [&] { std::cerr << mosa::unify(heap, trail, 0, heap.size(), mosa::Cell{}, mosa::Cell{}) << '\n'; });
+  }
+  if (mode == "--abort-empty-left") {
+    return mosa_test::invoke_abort_target(
+        [&] { std::cerr << mosa::unify(heap, trail, 0, heap.size(), mosa::Cell{}, a) << '\n'; });
+  }
+  if (mode == "--abort-empty-right") {
+    return mosa_test::invoke_abort_target(
+        [&] { std::cerr << mosa::unify(heap, trail, 0, heap.size(), x, mosa::Cell{}) << '\n'; });
+  }
   return 2;
 }
 
 void check_mark_guard_aborts(const std::filesystem::path& dir) {
-  constexpr std::array<std::string_view, 2> kModes{{
+  constexpr std::array<std::string_view, 5> kModes{{
       "--abort-trail-mark",
       "--abort-heap-mark",
+      "--abort-empty-both",
+      "--abort-empty-left",
+      "--abort-empty-right",
   }};
   mosa_test::check_abort_modes("unify", dir, kModes);
 }
