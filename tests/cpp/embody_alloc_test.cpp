@@ -5,17 +5,16 @@
 #include "machine/internal.hpp"
 #include "mosa/machine.hpp"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <new>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -38,35 +37,57 @@ void free_counted(void* block) noexcept {
 }
 
 // 3 OS（MSVC 含む）で std::aligned_alloc の有無や制約に依存せず C++17 std::align_val_t 確保を計数するため、
-// 余剰領域に元ポインタを格納する標準 C++20 のみのアライメントラッパを使う（パディング幅の算出のみ std::bit_cast<std::uintptr_t> を使い、
-// 整数からポインタへの逆変換は行わない。g_news はアラインメントとオーバーフローの検査を通過した確保要求だけを数える）。
+// 返却ポインタの手前への負オフセット参照（GCC -Warray-bounds）を避け、元ポインタとの対応を単方向リストで管理する
+// （パディング幅の算出のみ std::bit_cast<std::uintptr_t> を使い、整数からポインタへの逆変換は行わない。
+// g_news はアラインメントとオーバーフローの検査を通過した確保要求だけを数える）。
 static_assert(sizeof(void*) == sizeof(std::uintptr_t));
+
+struct AlignedNode {
+  void* aligned;
+  void* raw;
+  AlignedNode* next;
+};
+static_assert(std::is_trivial_v<AlignedNode>);
+
+AlignedNode* g_aligned_head = nullptr;
 
 void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
   const auto raw_align = static_cast<std::size_t>(alignment);
   if (!std::has_single_bit(raw_align)) return nullptr;
-  const std::size_t align = std::max(raw_align, alignof(void*));
+  const std::size_t align = raw_align;
   const std::size_t payload = size == 0 ? 1 : size;
-  if (payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  if (payload > std::numeric_limits<std::size_t>::max() - align) return nullptr;
   ++g_news;
-  void* raw = std::malloc(payload + align + sizeof(void*));
+  void* const raw = std::malloc(payload + align);
   if (raw == nullptr) return nullptr;
+  auto* const node = static_cast<AlignedNode*>(std::malloc(sizeof(AlignedNode)));
+  if (node == nullptr) {
+    std::free(raw);
+    return nullptr;
+  }
   auto* const raw_bytes = static_cast<unsigned char*>(raw);
-  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes + sizeof(void*));
+  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes);
   const std::size_t pad = static_cast<std::size_t>((align - (base_addr & (align - 1))) & (align - 1));
-  unsigned char* const aligned = raw_bytes + sizeof(void*) + pad;
-  std::memcpy(aligned - sizeof(void*), &raw, sizeof(void*));
+  unsigned char* const aligned = raw_bytes + pad;
+  node->aligned = aligned;
+  node->raw = raw;
+  node->next = g_aligned_head;
+  g_aligned_head = node;
   ++g_live;
   return aligned;
 }
 
 void free_aligned_counted(void* block) noexcept {
   if (block == nullptr) return;
-  --g_live;
-  const auto* const aligned = static_cast<const unsigned char*>(block);
-  void* raw = nullptr;
-  std::memcpy(&raw, aligned - sizeof(void*), sizeof(void*));
+  AlignedNode** link = &g_aligned_head;
+  while (*link != nullptr && (*link)->aligned != block) link = &(*link)->next;
+  if (*link == nullptr) std::abort();
+  AlignedNode* const node = *link;
+  *link = node->next;
+  void* const raw = node->raw;
+  std::free(node);
   std::free(raw);
+  --g_live;
 }
 
 }  // namespace

@@ -6,15 +6,14 @@
 #include "mosa/heap.hpp"
 #include "mosa/unify.hpp"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <new>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -37,34 +36,55 @@ void free_counted(void* block) noexcept {
 }
 
 // 3 OS（MSVC 含む）で std::aligned_alloc に依存せず std::align_val_t 確保を計数・失敗注入するため、
-// embody_alloc_test.cpp と同様に元ポインタを直前へ格納するラッパを使う。
+// 返却ポインタの手前への負オフセット参照（GCC -Warray-bounds）を避け、元ポインタとの対応を単方向リストで管理する。
 static_assert(sizeof(void*) == sizeof(std::uintptr_t));
+
+struct AlignedNode {
+  void* aligned;
+  void* raw;
+  AlignedNode* next;
+};
+static_assert(std::is_trivial_v<AlignedNode>);
+
+AlignedNode* g_aligned_head = nullptr;
 
 void* alloc_aligned_counted(std::size_t size, std::align_val_t alignment) noexcept {
   const auto raw_align = static_cast<std::size_t>(alignment);
   if (!std::has_single_bit(raw_align)) return nullptr;
-  const std::size_t align = std::max(raw_align, alignof(void*));
+  const std::size_t align = raw_align;
   const std::size_t payload = size == 0 ? 1 : size;
-  if (payload > std::numeric_limits<std::size_t>::max() - align - sizeof(void*)) return nullptr;
+  if (payload > std::numeric_limits<std::size_t>::max() - align) return nullptr;
   if (g_fail_at != 0 && ++g_news == g_fail_at) return nullptr;
-  void* raw = std::malloc(payload + align + sizeof(void*));
+  void* const raw = std::malloc(payload + align);
   if (raw == nullptr) return nullptr;
+  auto* const node = static_cast<AlignedNode*>(std::malloc(sizeof(AlignedNode)));
+  if (node == nullptr) {
+    std::free(raw);
+    return nullptr;
+  }
   auto* const raw_bytes = static_cast<unsigned char*>(raw);
-  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes + sizeof(void*));
+  const std::uintptr_t base_addr = std::bit_cast<std::uintptr_t>(raw_bytes);
   const std::size_t pad = static_cast<std::size_t>((align - (base_addr & (align - 1))) & (align - 1));
-  unsigned char* const aligned = raw_bytes + sizeof(void*) + pad;
-  std::memcpy(aligned - sizeof(void*), &raw, sizeof(void*));
+  unsigned char* const aligned = raw_bytes + pad;
+  node->aligned = aligned;
+  node->raw = raw;
+  node->next = g_aligned_head;
+  g_aligned_head = node;
   ++g_live;
   return aligned;
 }
 
 void free_aligned_counted(void* block) noexcept {
   if (block == nullptr) return;
-  --g_live;
-  const auto* const aligned = static_cast<const unsigned char*>(block);
-  void* raw = nullptr;
-  std::memcpy(&raw, aligned - sizeof(void*), sizeof(void*));
+  AlignedNode** link = &g_aligned_head;
+  while (*link != nullptr && (*link)->aligned != block) link = &(*link)->next;
+  if (*link == nullptr) std::abort();
+  AlignedNode* const node = *link;
+  *link = node->next;
+  void* const raw = node->raw;
+  std::free(node);
   std::free(raw);
+  --g_live;
 }
 
 }  // namespace
@@ -304,6 +324,15 @@ void check_allocator_overloads() {
                    "aligned nothrow array new succeeds");
   ::operator delete[](s, std::align_val_t{64}, std::nothrow);
   mosa_test::check(g_live == live0, "aligned nothrow array delete balanced");
+  void* const a1 = ::operator new(24, std::align_val_t{64});
+  void* const a2 = ::operator new(40, std::align_val_t{128});
+  mosa_test::check(a1 != nullptr && a2 != nullptr && g_live == live0 + 2 &&
+                       (std::bit_cast<std::uintptr_t>(a1) & 63U) == 0 &&
+                       (std::bit_cast<std::uintptr_t>(a2) & 127U) == 0,
+                   "concurrent aligned allocations succeed and stay aligned");
+  ::operator delete(a1, 24, std::align_val_t{64});
+  ::operator delete(a2, 40, std::align_val_t{128});
+  mosa_test::check(g_live == live0, "non-LIFO aligned deletes balanced");
   g_news = 0;
   g_fail_at = 1;
   void* const fail_nothrow = ::operator new(16, std::nothrow);

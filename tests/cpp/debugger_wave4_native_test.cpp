@@ -90,8 +90,17 @@ void make_dbg_native_pair(std::unique_ptr<mosa::Machine>& native, std::unique_pt
   mosa_test::check(interp->load_program(src).ok, "m10 interp load dbg_native");
   auto& n_impl = mosa::engine_impl(*native);
   const auto mod = n_impl.atoms.intern("dbg_native");
-  for (const auto& [name, arity] : std::array<std::pair<std::string_view, std::uint16_t>, 5>{
-           {{"calc", 2}, {"cmp_all", 2}, {"types_all", 1}, {"lib_call", 2}, {"two_step", 2}}}) {
+  struct PredSpec {
+    std::string_view name;
+    std::uint16_t arity;
+  };
+  for (const auto& [name, arity] : std::array<PredSpec, 5>{{
+           {"calc", std::uint16_t{2}},
+           {"cmp_all", std::uint16_t{2}},
+           {"types_all", std::uint16_t{1}},
+           {"lib_call", std::uint16_t{2}},
+           {"two_step", std::uint16_t{2}},
+       }}) {
     const auto* pred = mosa::find_pred(n_impl, mosa::PredKey{mod, n_impl.atoms.intern(name), arity});
     mosa_test::check(pred != nullptr && pred->native != nullptr, "m10 attached " + std::string{name});
   }

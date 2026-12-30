@@ -297,7 +297,7 @@ void symlink_chain_and_loop_guards(const fs::path& root) {
   fs::create_directories(sub2);
   fs::create_symlink("missing_out", sub2 / "d2", sym_err);
   if (sym_err) return;  // 記号リンクを作れない環境では見ない。
-  fs::create_symlink("../sub2/d2", sub1 / "d1", sym_err);
+  fs::create_symlink(fs::path{".."} / "sub2" / "d2", sub1 / "d1", sym_err);
   const fs::path resolved = mosa::codegen::install_place(sub1 / "d1");
   mosa_test::check(!sym_err && resolved == fs::canonical(sub2) / "missing_out" &&
                        !fs::is_symlink(fs::symlink_status(resolved, sym_err)),
