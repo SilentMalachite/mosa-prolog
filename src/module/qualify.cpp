@@ -196,6 +196,7 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
   ExportOpSet new_export_ops;
   if (const auto formal = build_export_ops(machine, ops, new_ops, new_export_ops)) return formal;
   Module* module = find_module(machine, atom_of(name));
+  const bool existed = module != nullptr;
   if (module == nullptr) {
     Module created;
     created.name = atom_of(name);
@@ -219,6 +220,9 @@ std::optional<Cell> declare_module(Impl& machine, Cell name, Cell exports, bool 
     if (!file.empty() && other.name != module->name && other.file == file) other.file.clear();
   }
   add_keys(machine, *module, keys);
+  // 既存モジュールの再宣言で exports / imports が消え、default_import の別名取り込みが露出した場合、
+  // 同一読み込み内の後続ディレクティブでも leap が素通りしないよう via を同期する（M-8）。
+  if (existed && !machine.debug.spies.empty()) respell_spies(machine);
   machine.load_module = module->name;
   return std::nullopt;
 }

@@ -483,6 +483,7 @@ void drop_run(Impl& machine) {
   machine.pending_cleanups.clear();
   // abort の印は捨てた問い合わせのものである。skip の箱ももうポートを出さないので creep に戻す（ADR 0028）。
   machine.abort_now = false;
+  machine.debug.open_boxes.clear();
   end_skip(machine.debug);
 }
 

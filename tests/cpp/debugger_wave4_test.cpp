@@ -55,6 +55,20 @@ std::string read_file_text(const std::filesystem::path& path) {
   return buf.str();
 }
 
+struct CerrCapture {
+  std::ostringstream buf;
+  std::streambuf* saved = std::cerr.rdbuf(buf.rdbuf());
+  CerrCapture() = default;
+  ~CerrCapture() { restore(); }
+  CerrCapture(const CerrCapture&) = delete;
+  CerrCapture& operator=(const CerrCapture&) = delete;
+  void restore() {
+    if (saved == nullptr) return;
+    std::cerr.rdbuf(saved);
+    saved = nullptr;
+  }
+};
+
 void attach_creep(mosa::Machine& machine, std::string& out) {
   auto& impl = mosa::engine_impl(machine);
   impl.message_lang = mosa::MessageLanguage::En;
@@ -185,6 +199,47 @@ void check_m7_after_embedding_halt() {
   std::filesystem::remove(file, ec);
 }
 
+// M-7: halt/halt_pending 後の読み込み中ディレクティブで abort が起きた場合と、abort 後に halt が起きた場合、
+// いずれも新しい停止状態だけが残り、旧停止フラグが混在・復活しないことを検証する。
+void check_m7_new_stop_overrides_saved() {
+  for (const bool via_pending : {false, true}) {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(machine->load_program("t.\n").ok, "m7 override setup");
+    if (via_pending) {
+      const auto open = machine->query("(X = 1 ; X = 2).");
+      mosa_test::check(open.kind == mosa::StopKind::Success && open.more, "m7 override pending open");
+      machine->halt(17);
+    } else {
+      const auto stopped = machine->query("halt(7).");
+      mosa_test::check(stopped.kind == mosa::StopKind::Halt && stopped.halt_code == 7, "m7 override halt(7)");
+    }
+    Scripted script{" Call: (1) t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    mosa_test::check(!machine->load_program(":- trace, t.\n").ok && script.used, "m7 override directive abort");
+    mosa_test::check(impl.abort_now && !impl.halt_now && !impl.halt_pending,
+                     "m7 override abort clears old halt flags");
+    mosa_test::check(machine->next().kind == mosa::StopKind::Abort, "m7 override next returns Abort");
+    mosa_test::check(machine->query("nodebug, t.").kind == mosa::StopKind::Success, "m7 override query resumes");
+  }
+  {
+    auto machine = mosa::Machine::create();
+    auto& impl = mosa::engine_impl(*machine);
+    impl.message_lang = mosa::MessageLanguage::En;
+    mosa_test::check(machine->load_program("t.\n").ok, "m7 abort->halt setup");
+    Scripted script{" Call: (1) t ? ", "a", {}, {}, false};
+    give_script(*machine, script);
+    mosa_test::check(machine->query("trace, t.").kind == mosa::StopKind::Abort && script.used, "m7 abort->halt abort");
+    mosa_test::check(!machine->load_program(":- nodebug, halt(5).\n").ok, "m7 abort->halt directive halt(5)");
+    mosa_test::check(impl.halt_now && impl.halt_code == 5 && !impl.abort_now && !impl.halt_pending,
+                     "m7 abort->halt clears old abort_now");
+    const auto next = machine->next();
+    mosa_test::check(next.kind == mosa::StopKind::Halt && next.halt_code == 5 && !impl.abort_now,
+                     "m7 abort->halt next returns Halt(5) with no stale abort_now");
+  }
+}
+
 // M-8: 未定義の別名取り込み述語への spy が取り込み元へ解決され leap で止まり、両名で nospy できる。
 void check_m8_alias_spy_undefined() {
   const auto mod_file = tmp_file("w4_m8_mod.pl");
@@ -193,12 +248,12 @@ void check_m8_alias_spy_undefined() {
   auto machine = make_machine();
   std::string ports;
   attach_creep(*machine, ports);
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-  const bool ok = machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n").ok &&
-                  machine->query("spy(q/1), assertz(m8:p(ok)), debug, m8:p(ok), q(ok).").kind ==
-                      mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  bool ok = false;
+  {
+    CerrCapture cap;
+    ok = machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n").ok &&
+         machine->query("spy(q/1), assertz(m8:p(ok)), debug, m8:p(ok), q(ok).").kind == mosa::StopKind::Success;
+  }
   mosa_test::check(ok && occurrences(ports, " Call: (1) p(ok) ? ") == 1 &&
                        occurrences(ports, " Exit: (1) p(ok) ? ") == 1 &&
                        occurrences(ports, " Call: (1) q(ok) ? ") == 1 &&
@@ -223,12 +278,13 @@ void check_m8_alias_spy_early_and_tombstone() {
     auto machine = make_machine();
     std::string ports;
     attach_creep(*machine, ports);
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-    const bool ok = machine->query("spy(q/1).").kind == mosa::StopKind::Success &&
-                    machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n").ok &&
-                    machine->query("assertz(m8:p(ok)), debug, m8:p(ok).").kind == mosa::StopKind::Success;
-    std::cerr.rdbuf(saved);
+    bool ok = false;
+    {
+      CerrCapture cap;
+      ok = machine->query("spy(q/1).").kind == mosa::StopKind::Success &&
+           machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n").ok &&
+           machine->query("assertz(m8:p(ok)), debug, m8:p(ok).").kind == mosa::StopKind::Success;
+    }
     mosa_test::check(ok && occurrences(ports, " Call: (1) p(ok) ? ") == 1,
                      "m8 early spy retargets via respell_spies, ports=[" + ports + "]");
   }
@@ -236,17 +292,17 @@ void check_m8_alias_spy_early_and_tombstone() {
     auto machine = make_machine();
     std::string ports;
     attach_creep(*machine, ports);
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-    const bool setup_ok =
-        machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n:- assertz(m8:p(a)).\n:- assertz(m8:p(b)).\n")
-            .ok;
-    const bool ok =
-        setup_ok &&
-        machine->query(
-                   "once((m8:p(X), X == a, abolish(m8:p/1), spy(q/1), assertz(m8:p(new)), debug, m8:p(new))).")
-                .kind == mosa::StopKind::Success;
-    std::cerr.rdbuf(saved);
+    bool ok = false;
+    {
+      CerrCapture cap;
+      const bool setup_ok =
+          machine->load_program(":- use_module(" + mod_q + ", [p/1 as q]).\n:- assertz(m8:p(a)).\n:- assertz(m8:p(b)).\n")
+              .ok;
+      ok = setup_ok &&
+           machine->query(
+                      "once((m8:p(X), X == a, abolish(m8:p/1), spy(q/1), assertz(m8:p(new)), debug, m8:p(new))).")
+                   .kind == mosa::StopKind::Success;
+    }
     mosa_test::check(ok && ports.find(" Call: (") != std::string::npos && ports.find("p(new) ? ") != std::string::npos,
                      "m8 alias spy over tombstone stops after assertz, ports=[" + ports + "]");
   }
@@ -269,17 +325,20 @@ void check_m8_alias_spy_no_user_collision() {
   mosa_test::check(machine->load_program(":- use_module(" + prolog_path(src_file) + ", [other/1 as p]).\n").ok &&
                        machine->load_program(":- use_module(" + prolog_path(cli_file) + ", []).\n").ok,
                    "m8 collision setup");
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-  const bool spy_ok = machine->query("spy(m8_c:q/1).").kind == mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  std::string notice;
+  bool spy_ok = false;
+  {
+    CerrCapture cap;
+    spy_ok = machine->query("spy(m8_c:q/1).").kind == mosa::StopKind::Success;
+    notice = cap.buf.str();
+  }
   const auto m8_mod = impl.atoms.intern("m8_col");
   const auto p_atom = impl.atoms.intern("p");
   mosa_test::check(spy_ok && impl.debug.spies.size() == 1 && impl.debug.spies[0].module == m8_mod &&
                        impl.debug.spies[0].name == p_atom && impl.debug.spies[0].arity == 1,
                    "m8 collision spy targets m8_col:p/1");
-  mosa_test::check(err.str().find("m8_col:p/1") != std::string::npos,
-                   "m8 collision notice names m8_col:p/1, got [" + err.str() + "]");
+  mosa_test::check(notice.find("m8_col:p/1") != std::string::npos,
+                   "m8 collision notice names m8_col:p/1, got [" + notice + "]");
   ports.clear();
   mosa_test::check(machine->query("debug, p(2).").kind == mosa::StopKind::Success && ports.empty(),
                    "m8 collision user:p/1 does not fire spy, ports=[" + ports + "]");
@@ -319,10 +378,11 @@ void check_m8_default_import_undef() {
       mosa_test::check(open.kind == mosa::StopKind::Success && open.more, "m8 di tombstone open");
       mosa_test::check(machine->load_program(":- abolish(m8_di1:other/1).\n").ok, "m8 di tombstone abolish");
     }
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-    const bool spy_ok = machine->query("spy(m8_di2:p/1).").kind == mosa::StopKind::Success;
-    std::cerr.rdbuf(saved);
+    bool spy_ok = false;
+    {
+      CerrCapture cap;
+      spy_ok = machine->query("spy(m8_di2:p/1).").kind == mosa::StopKind::Success;
+    }
     const auto m2_atom = impl.atoms.intern("m8_di2");
     const auto p_atom = impl.atoms.intern("p");
     mosa_test::check(spy_ok && impl.debug.spies.size() == 1 && impl.debug.spies[0].module == m2_atom &&
@@ -349,17 +409,21 @@ void check_m8_export_undef_call() {
   mosa_test::check(machine->load_program("p(from_user).\n").ok &&
                        machine->load_program(":- use_module(" + prolog_path(exp_cli) + ", []).\n").ok,
                    "m8 exp call setup");
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-  const bool hit = machine->query("spy(user:p/1), debug, m8_expm:run(X), X == from_user.").kind ==
-                   mosa::StopKind::Success;
+  bool hit = false;
+  {
+    CerrCapture cap;
+    hit = machine->query("spy(user:p/1), debug, m8_expm:run(X), X == from_user.").kind == mosa::StopKind::Success;
+  }
   mosa_test::check(hit && ports.find(" Call: (1) p(") != std::string::npos &&
                        ports.find(" Exit: (1) p(from_user) ? ") != std::string::npos,
                    "m8 exp call hits spy(user:p/1), ports=[" + ports + "]");
   ports.clear();
-  const bool miss = machine->query("nospyall, spy(m8_expc:q/1), debug, m8_expm:run(X), X == from_user.").kind ==
-                    mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  bool miss = false;
+  {
+    CerrCapture cap;
+    miss = machine->query("nospyall, spy(m8_expc:q/1), debug, m8_expm:run(X), X == from_user.").kind ==
+           mosa::StopKind::Success;
+  }
   mosa_test::check(miss && ports.empty(), "m8 exp call does not misfire spy(m8_expc:q/1), ports=[" + ports + "]");
   std::error_code ec;
   std::filesystem::remove(exp_file, ec);
@@ -379,20 +443,23 @@ void check_m8_abolish_updates_spy_via() {
   mosa_test::check(machine->load_program(":- use_module(" + prolog_path(m1_file) + ", [other/1 as p]).\n").ok &&
                        machine->consult(mosa::utf8_from_path(m2_file)),
                    "m8 ab setup");
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-  const bool ab_ok = machine->query("spy(m8_ab2:p/1), abolish(m8_ab2:p/1), debug, m8_ab1:other(ok).").kind ==
-                     mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  bool ab_ok = false;
+  {
+    CerrCapture cap;
+    ab_ok = machine->query("spy(m8_ab2:p/1), abolish(m8_ab2:p/1), debug, m8_ab1:other(ok).").kind ==
+            mosa::StopKind::Success;
+  }
   mosa_test::check(ab_ok && ports.find(" Call: (1) other(ok) ? ") != std::string::npos,
                    "m8 abolish updates spy via for default_import alias, ports=[" + ports + "]");
   // 再ロードによる abolish_stale でも via が更新されることを確認する。
   write_file(m2_file, ":- module(m8_ab2, []).\np(local).\n");
   mosa_test::check(machine->consult(mosa::utf8_from_path(m2_file)), "m8 stale reload with p/1");
   ports.clear();
-  saved = std::cerr.rdbuf(err.rdbuf());
-  const bool re_spy = machine->query("nospyall, spy(m8_ab2:p/1).").kind == mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  bool re_spy = false;
+  {
+    CerrCapture cap;
+    re_spy = machine->query("nospyall, spy(m8_ab2:p/1).").kind == mosa::StopKind::Success;
+  }
   write_file(m2_file, ":- module(m8_ab2, []).\nkeep(1).\n");
   mosa_test::check(re_spy && machine->consult(mosa::utf8_from_path(m2_file)), "m8 stale reload drops p/1");
   mosa_test::check(machine->query("debug, m8_ab1:other(ok).").kind == mosa::StopKind::Success &&
@@ -418,17 +485,19 @@ void check_m8_mid_load_directive_updates_spy_via() {
       auto& impl = mosa::engine_impl(*machine);
       std::string ports;
       attach_creep(*machine, ports);
-      std::ostringstream err;
-      std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-      bool ok = machine->load_program(setup).ok;
-      if (via_tombstone) {
-        ok = ok && machine->query("m8_mid1:assertz(other(a)), m8_mid1:assertz(other(b)).").kind ==
-                       mosa::StopKind::Success;
-        const auto open = machine->query("m8_mid1:other(X).");
-        ok = ok && open.kind == mosa::StopKind::Success && open.more &&
-             machine->load_program(":- abolish(m8_mid1:other/1).\n").ok;
+      bool ok = false;
+      {
+        CerrCapture cap;
+        ok = machine->load_program(setup).ok;
+        if (via_tombstone) {
+          ok = ok && machine->query("m8_mid1:assertz(other(a)), m8_mid1:assertz(other(b)).").kind ==
+                         mosa::StopKind::Success;
+          const auto open = machine->query("m8_mid1:other(X).");
+          ok = ok && open.kind == mosa::StopKind::Success && open.more &&
+               machine->load_program(":- abolish(m8_mid1:other/1).\n").ok;
+        }
+        ok = ok && machine->query("spy(m8_mid2:p/1).").kind == mosa::StopKind::Success;
       }
-      ok = ok && machine->query("spy(m8_mid2:p/1).").kind == mosa::StopKind::Success;
       const auto* before =
           mosa::find_pred(impl, mosa::PredKey{impl.atoms.intern("m8_mid1"), impl.atoms.intern("other"), 1});
       mosa_test::check(via_tombstone ? (before != nullptr && before->abolished) : (before == nullptr),
@@ -436,14 +505,45 @@ void check_m8_mid_load_directive_updates_spy_via() {
       const std::string prog =
           is_dynamic ? ":- dynamic(m8_mid1:other/1).\n:- debug, (m8_mid1:other(ok) -> true ; true).\n"
                      : "m8_mid1:other(ok).\n:- debug, m8_mid1:other(ok).\n";
-      ok = ok && machine->load_program(prog).ok;
-      std::cerr.rdbuf(saved);
+      {
+        CerrCapture cap;
+        ok = ok && machine->load_program(prog).ok;
+      }
       const std::string_view end_port = is_dynamic ? " Fail: (1) other(ok) ? " : " Exit: (1) other(ok) ? ";
       mosa_test::check(ok && ports.find(" Call: (1) other(ok) ? ") != std::string::npos &&
                            ports.find(end_port) != std::string::npos,
                        "m8 mid-load updates spy via before directive, ports=[" + ports + "]");
     }
   }
+  std::error_code ec;
+  std::filesystem::remove(m1_file, ec);
+  std::filesystem::remove(m2_file, ec);
+}
+
+// M-8: declare_module で既存モジュールの exports/imports がクリアされた際も respell_spies が走り、
+// 同一読み込み内の後続ディレクティブで default_import 越しの別名 spy が止まる。
+void check_m8_redeclare_module_updates_spy_via() {
+  const auto m1_file = tmp_file("w4_m8_redecl_m1.pl");
+  const auto m2_file = tmp_file("w4_m8_redecl_m2.pl");
+  write_file(m1_file, ":- module(m8_rd1, [other/1]).\nother(ok).\n");
+  write_file(m2_file, ":- module(m8_rd2, [p/1]).\n");
+  auto machine = make_machine();
+  std::string ports;
+  attach_creep(*machine, ports);
+  mosa_test::check(machine->load_program(":- use_module(" + prolog_path(m1_file) + ", [other/1 as p]).\n").ok &&
+                       machine->load_program(":- use_module(" + prolog_path(m2_file) + ", []).\n").ok,
+                   "m8 redeclare setup");
+  bool spy_ok = false;
+  {
+    CerrCapture cap;
+    spy_ok = machine->query("spy(m8_rd2:p/1).").kind == mosa::StopKind::Success;
+  }
+  mosa_test::check(spy_ok, "m8 redeclare spy(m8_rd2:p/1)");
+  write_file(m2_file, ":- module(m8_rd2, []).\n:- debug, m8_rd1:other(ok).\n");
+  mosa_test::check(machine->consult(mosa::utf8_from_path(m2_file)) &&
+                       ports.find(" Call: (1) other(ok) ? ") != std::string::npos &&
+                       ports.find(" Exit: (1) other(ok) ? ") != std::string::npos,
+                   "m8 declare_module updates spy via before directive, ports=[" + ports + "]");
   std::error_code ec;
   std::filesystem::remove(m1_file, ec);
   std::filesystem::remove(m2_file, ec);
@@ -487,14 +587,15 @@ void check_m10_inline_and_lib_ports() {
   }
   n_out.clear();
   i_out.clear();
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+  bool leap_ok = false;
   const std::string leap_goal =
       "(nodebug, spy((is)/2), spy((=)/2), spy(integer/1), spy(lists:append/3), debug,"
       " dbg_native:calc(3, 4), dbg_native:types_all(ok), dbg_native:lib_call([a], [a, z])).";
-  const bool leap_ok = native->query(leap_goal).kind == mosa::StopKind::Success &&
-                       interp->query(leap_goal).kind == mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  {
+    CerrCapture cap;
+    leap_ok = native->query(leap_goal).kind == mosa::StopKind::Success &&
+              interp->query(leap_goal).kind == mosa::StopKind::Success;
+  }
   mosa_test::check(leap_ok && n_out == i_out && n_out.find(" is ") != std::string::npos &&
                        n_out.find("4=4") != std::string::npos && n_out.find("integer(1)") != std::string::npos &&
                        n_out.find("append([a],[z],") != std::string::npos,
@@ -522,17 +623,102 @@ void check_m10_mid_query_redo_native() {
                    "m10 mid-query trace falls back to IR on redo_native, got [" + n_out + "]");
   n_out.clear();
   i_out.clear();
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+  bool mid_leap_ok = false;
   const std::string mid_leap =
       "(nodebug, nospyall, spy((is)/2), spy(lists:append/3), nodebug,"
       " dbg_native:two_step(X, R), (X == 1 -> (debug, fail) ; R == [3, z])).";
-  const bool mid_leap_ok = native->query(mid_leap).kind == mosa::StopKind::Success &&
-                           interp->query(mid_leap).kind == mosa::StopKind::Success;
-  std::cerr.rdbuf(saved);
+  {
+    CerrCapture cap;
+    mid_leap_ok = native->query(mid_leap).kind == mosa::StopKind::Success &&
+                  interp->query(mid_leap).kind == mosa::StopKind::Success;
+  }
   mosa_test::check(mid_leap_ok && n_out == i_out && n_out.find(" is ") != std::string::npos &&
                        n_out.find("append([3],[z],") != std::string::npos,
                    "m10 mid-query leap falls back to IR on redo_native, got [" + n_out + "]");
+}
+
+constinit mosa::rt::UnitTag kRedoFallbackTag{};
+constexpr std::array<std::uint32_t, 1> kRedoAlt2{mosa::rt::state_of(2, 0)};
+constexpr std::array<std::string_view, 3> kRedoAtoms{":", "user", "ok"};
+constexpr std::array<mosa::rt::NativeCallee, 1> kRedoCalls{mosa::rt::NativeCallee{"user", "w4_mp_step", 0}};
+std::size_t g_w4_mp_native_hits = 0;
+
+mosa::rt::NativeEntry make_entry(std::string_view source, std::string_view name, std::uint16_t arity,
+                                 mosa::rt::NativeProc proc) {
+  auto tmp = mosa::Machine::create();
+  mosa_test::check(tmp->load_program(source).ok, "m10 fallback fingerprint load");
+  auto& impl = mosa::engine_impl(*tmp);
+  const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern(name), arity});
+  mosa_test::check(pred != nullptr, "m10 fallback fingerprint pred");
+  return mosa::rt::NativeEntry{"user", name, arity, mosa::clause_fingerprint(impl.atoms, *pred), proc};
+}
+
+void w4_mp_proc(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == mosa::rt::kCall) {
+    frame = mosa::rt::push_alternative(m, r, frame, &w4_mp_proc, kRedoAlt2);
+    return mosa::rt::call_goal(m, r, 0, {}, mosa::rt::frame_cont(r, frame), r.cut);
+  }
+  if (state == mosa::rt::state_of(2, 0)) {
+    ++g_w4_mp_native_hits;
+    const mosa::Cell arg0 = mosa::rt::qualify(m, mosa::rt::arg(r, frame, 0), mosa::rt::frame_module(r, frame));
+    const std::array<mosa::Cell, 2> parts{mosa::rt::atom_cell(r.atoms[1]), mosa::rt::atom_cell(r.atoms[2])};
+    const mosa::Cell expected = mosa::rt::put_struct(mosa::rt::alloc(m, 3), r.atoms[0], parts);
+    if (!mosa::rt::unify(m, arg0, expected)) return mosa::rt::fail(m);
+    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+  }
+  mosa::rt::fail(m);
+}
+
+void w4_unmapped_proc(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
+  if (state == mosa::rt::kCall) {
+    frame = mosa::rt::push_alternative(m, r, frame, &w4_unmapped_proc, kRedoAlt2);
+    if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::small_int(1))) return mosa::rt::fail(m);
+    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+  }
+  if (state == mosa::rt::state_of(2, 0)) {
+    if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::small_int(2))) return mosa::rt::fail(m);
+    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
+  }
+  mosa::rt::fail(m);
+}
+
+// M-10: redo_native はデタッチ後の旧世代選択点（meta_predicate 変更後）および節位置非対応の手書き NativeProc で
+// enter_clause へ誤遷移せず元の proc へ安全にフォールバックする。
+void check_m10_redo_native_detached_and_unmapped() {
+  const auto step_file = tmp_file("w4_m10_step.pl");
+  const auto repl_file = tmp_file("w4_m10_repl.pl");
+  write_file(repl_file, "w4_mp(replaced_without_meta).\n");
+  // (consult(F), true) を一般ディレクティブとして run_parked で実行し、外の選択点を parked に退避して置換する。
+  write_file(step_file, ":- consult(" + prolog_path(repl_file) + "), true.\n");
+  constexpr std::string_view kSrc = ":- meta_predicate(w4_mp(0)).\nw4_mp(_) :- w4_mp_step.\nw4_mp(user:ok).\n"
+                                    "w4_unmapped(1).\n";
+  const std::array<mosa::rt::NativeEntry, 2> entries{make_entry(kSrc, "w4_mp", 1, &w4_mp_proc),
+                                                     make_entry(kSrc, "w4_unmapped", 1, &w4_unmapped_proc)};
+  auto machine = mosa::Machine::create();
+  auto& impl = mosa::engine_impl(*machine);
+  std::string ports;
+  attach_creep(*machine, ports);
+  mosa_test::check(mosa::rt::install_unit(
+                       *machine, mosa::rt::NativeUnit{"w4_fb", kSrc, &kRedoFallbackTag, entries, kRedoAtoms, kRedoCalls}),
+                   "m10 fallback install_unit");
+  mosa_test::check(
+      machine->load_program("w4_mp_step :- consult(" + prolog_path(step_file) + "), trace, fail.\n").ok,
+      "m10 fallback load step");
+  g_w4_mp_native_hits = 0;
+  // 第 1 節で w4_mp/1 を meta なし定義へ置換（detach_native）した後のバックトラックが旧 meta を保つ。
+  mosa_test::check(machine->query("nodebug, w4_mp(ok).").kind == mosa::StopKind::Success && g_w4_mp_native_hits == 1,
+                   "m10 detached choice falls back to proc preserving old meta_predicate");
+  const auto* after_mp = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("w4_mp"), 1});
+  mosa_test::check(after_mp != nullptr && after_mp->native == nullptr && after_mp->meta.empty() &&
+                       machine->query("nodebug, w4_mp(replaced_without_meta).").kind == mosa::StopKind::Success,
+                   "m10 w4_mp was genuinely detached and replaced without meta_predicate");
+  // 1 節しかない w4_unmapped/1 に状態 2<<16 を積む手書き proc でも !position で失敗せず proc へ戻る。
+  mosa_test::check(
+      machine->query("(nodebug, w4_unmapped(X), (X == 1 -> (trace, fail) ; X == 2)).").kind == mosa::StopKind::Success,
+      "m10 unmapped native state falls back to proc instead of failing");
+  std::error_code ec;
+  std::filesystem::remove(step_file, ec);
+  std::filesystem::remove(repl_file, ec);
 }
 
 }  // namespace
@@ -542,6 +728,7 @@ int main() {
   check_m7_after_abort();
   check_m7_heap_limit_and_portray_halt();
   check_m7_after_embedding_halt();
+  check_m7_new_stop_overrides_saved();
   check_m8_alias_spy_undefined();
   check_m8_alias_spy_early_and_tombstone();
   check_m8_alias_spy_no_user_collision();
@@ -549,7 +736,9 @@ int main() {
   check_m8_export_undef_call();
   check_m8_abolish_updates_spy_via();
   check_m8_mid_load_directive_updates_spy_via();
+  check_m8_redeclare_module_updates_spy_via();
   check_m10_inline_and_lib_ports();
   check_m10_mid_query_redo_native();
+  check_m10_redo_native_detached_and_unmapped();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

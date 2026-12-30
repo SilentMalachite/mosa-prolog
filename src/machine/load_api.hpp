@@ -37,14 +37,15 @@ class HaltSetAside {
       // 残すと後続の consult/load_program の述語置換が predicate_running で誤失敗し、ヒープや保留後始末も
       // 持ち越すため、後始末を動かさずに drop_run でまとめて破棄する（M-7）。
       drop_run(machine);
-      machine.debug.open_boxes.clear();
     }
   }
   ~HaltSetAside() {
-    machine_.halt_now = machine_.halt_now || saved_;
-    machine_.abort_now = machine_.abort_now || saved_abort_;
-    // 読み込み中の指令が新たに halt_now を立てた場合は新しい終了コードを優先し、旧 halt_pending は戻さない。
-    if (!machine_.halt_now) machine_.halt_pending = machine_.halt_pending || saved_pending_;
+    // 読み込み中に新たな停止（halt / abort / 埋め込み halt）が起きた場合は新しい停止状態を優先し、
+    // 退避していた旧停止フラグは復元しない（halt と abort の相互混在を防ぐ）。
+    if (machine_.halt_now || machine_.abort_now || machine_.halt_pending) return;
+    machine_.halt_now = saved_;
+    machine_.abort_now = saved_abort_;
+    machine_.halt_pending = saved_pending_;
   }
   HaltSetAside(const HaltSetAside&) = delete;
   HaltSetAside& operator=(const HaltSetAside&) = delete;

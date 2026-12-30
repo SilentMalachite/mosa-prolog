@@ -118,16 +118,18 @@ bool redo_native(Impl& machine) {
   const auto cut = top.cut;
   // 最後の候補なら選択点を外してから入る。残すと、その節のカットより下に空の選択点が残る。
   if (last) machine.stack.pop_back();
-  // クエリ途中でデバッガが有効化された場合でも、節先頭の選択点（push_alternative）なら
-  // IR 実行へ切り替えてインライン組込・平坦化 Lib:G の 4 ポートを通す（M-10）。
+  // クエリ途中でデバッガが有効化された場合でも、選択点作成時の翻訳単位が未変更のままアタッチされて
+  // いる節先頭の選択点（push_alternative）なら IR 実行へ切り替えて 4 ポートを通す（M-10）。
+  // デタッチ後の旧世代選択点（meta 変更の恐れ）や位置を引けない手書き NativeProc は proc へ戻す。
   if (machine.debug_on && pred.module != 0 && (state & 0xFFFFU) == 0 &&
       (machine.heap.word_at(frame + 1) & rt::kNativeBit) == 0) {
     const Predicate* predicate = find_pred(machine, pred);
-    const std::optional<std::size_t> position =
-        predicate == nullptr ? std::nullopt : native_position(*predicate, state >> 16U);
-    if (!position) return false;
-    enter_clause(machine, *predicate, *position, frame, cut);
-    return true;
+    if (predicate != nullptr && predicate->native == proc && predicate->native_unit == unit) {
+      if (const std::optional<std::size_t> position = native_position(*predicate, state >> 16U)) {
+        enter_clause(machine, *predicate, *position, frame, cut);
+        return true;
+      }
+    }
   }
   machine.native_cut = cut;
   machine.native_pred = pred;
