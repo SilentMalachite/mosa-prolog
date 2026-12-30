@@ -97,7 +97,10 @@ add_custom_command(OUTPUT "${dbg_native_unit_cpp}"
   DEPENDS mosac "${CMAKE_SOURCE_DIR}/tests/cpp/data/dbg_native.pl"
   COMMENT "mosac emit --library dbg_native.pl"
   VERBATIM)
-add_executable(debugger_wave4_test tests/cpp/debugger_wave4_test.cpp "${dbg_native_unit_cpp}")
+add_executable(debugger_wave4_test
+  tests/cpp/debugger_wave4_test.cpp
+  tests/cpp/debugger_wave4_native_test.cpp
+  "${dbg_native_unit_cpp}")
 target_include_directories(debugger_wave4_test PRIVATE tests/cpp src)
 target_compile_definitions(debugger_wave4_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(debugger_wave4_test PRIVATE mosa_pl_lists mosa_lib)

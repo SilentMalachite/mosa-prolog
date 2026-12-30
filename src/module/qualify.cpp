@@ -141,7 +141,7 @@ bool builtin_qualify(Impl& machine, const Goal& goal) {
       compiled.term->tag == IrTag::Atom || compiled.term->tag == IrTag::Fun || compiled.term->tag == IrTag::List;
   launch(machine, compiled.term, goal.cont, goal.cut, compiled.env, atom_of(module));
   // 利用者がライブラリのモジュールで修飾したゴールにも箱を作る（ADR 0028 の改訂）。デバッグを切っていれば分岐 1 つ。
-  if (single && machine.debug_on) debug_box_qualified(machine, goal.module);
+  if (single && debug_active(machine)) debug_box_qualified(machine, goal.module);
   return true;
 }
 

@@ -18,9 +18,7 @@
 #include <string>
 #include <string_view>
 
-namespace mosa_gen::mdbg_5fnative {
-mosa::rt::NativeUnit unit(std::string_view source);
-}
+void run_debugger_wave4_native_tests();
 
 namespace {
 
@@ -46,13 +44,6 @@ std::string prolog_path(const std::filesystem::path& path) {
 void write_file(const std::filesystem::path& path, std::string_view text) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   out << text;
-}
-
-std::string read_file_text(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  std::ostringstream buf;
-  buf << in.rdbuf();
-  return buf.str();
 }
 
 struct CerrCapture {
@@ -548,178 +539,6 @@ void check_m8_redeclare_module_updates_spy_via() {
   std::filesystem::remove(m1_file, ec);
   std::filesystem::remove(m2_file, ec);
 }
-void make_dbg_native_pair(std::unique_ptr<mosa::Machine>& native, std::unique_ptr<mosa::Machine>& interp) {
-  const std::string src =
-      read_file_text(std::filesystem::path{MOSA_SOURCE_DIR} / "tests" / "cpp" / "data" / "dbg_native.pl");
-  native = mosa::Machine::create();
-  interp = mosa::Machine::create();
-  mosa_test::check(native->load_program(":- use_module(library(lists)).\n").ok, "m10 native load lists");
-  mosa_test::check(mosa::rt::install_unit(*native, mosa_gen::mdbg_5fnative::unit(src)), "m10 install dbg_native");
-  mosa_test::check(interp->load_program(src).ok, "m10 interp load dbg_native");
-  auto& n_impl = mosa::engine_impl(*native);
-  const auto mod = n_impl.atoms.intern("dbg_native");
-  for (const auto& [name, arity] : std::array<std::pair<std::string_view, std::uint16_t>, 5>{
-           {{"calc", 2}, {"cmp_all", 2}, {"types_all", 1}, {"lib_call", 2}, {"two_step", 2}}}) {
-    const auto* pred = mosa::find_pred(n_impl, mosa::PredKey{mod, n_impl.atoms.intern(name), arity});
-    mosa_test::check(pred != nullptr && pred->native != nullptr, "m10 attached " + std::string{name});
-  }
-}
-
-// M-10: mosac 生成単位で全 5 述語が native 接続された状態でも、trace/leap で IR 実行へ切り替わり全 4 ポートが出る。
-void check_m10_inline_and_lib_ports() {
-  std::unique_ptr<mosa::Machine> native, interp;
-  make_dbg_native_pair(native, interp);
-  std::string n_out, i_out;
-  attach_creep(*native, n_out);
-  attach_creep(*interp, i_out);
-  const std::string trace_goal =
-      "(trace, dbg_native:calc(3, R), R == 4, dbg_native:cmp_all(2, 3), dbg_native:types_all(ok),"
-      " dbg_native:lib_call([a], L), L == [a, z]).";
-  mosa_test::check(native->query(trace_goal).kind == mosa::StopKind::Success &&
-                       interp->query(trace_goal).kind == mosa::StopKind::Success,
-                   "m10 trace goal succeeds on both");
-  mosa_test::check(n_out == i_out, "m10 trace output identical between native and interp");
-  for (const std::string_view needle :
-       {" is ", "4=4", "2=:=2", "2=\\=3", "2<3", "3>2", "2=<3", "3>=2", "var(", "nonvar(", "atom(", "integer(",
-        "float(", "number(", "atomic(", "compound(", "append([a],[z],"}) {
-    mosa_test::check(n_out.find(needle) != std::string::npos,
-                     "m10 trace includes port for [" + std::string{needle} + "], got [" + n_out + "]");
-  }
-  n_out.clear();
-  i_out.clear();
-  bool leap_ok = false;
-  const std::string leap_goal =
-      "(nodebug, spy((is)/2), spy((=)/2), spy(integer/1), spy(lists:append/3), debug,"
-      " dbg_native:calc(3, 4), dbg_native:types_all(ok), dbg_native:lib_call([a], [a, z])).";
-  {
-    CerrCapture cap;
-    leap_ok = native->query(leap_goal).kind == mosa::StopKind::Success &&
-              interp->query(leap_goal).kind == mosa::StopKind::Success;
-  }
-  mosa_test::check(leap_ok && n_out == i_out && n_out.find(" is ") != std::string::npos &&
-                       n_out.find("4=4") != std::string::npos && n_out.find("integer(1)") != std::string::npos &&
-                       n_out.find("append([a],[z],") != std::string::npos,
-                   "m10 leap matches interpreter and stops at inline and lib spy targets, got [" + n_out + "]");
-  mosa_test::check(native->query("(nodebug, dbg_native:calc(4, 5), dbg_native:lib_call([b], [b, z])).").kind ==
-                       mosa::StopKind::Success,
-                   "m10 succeeds after nodebug");
-}
-
-// M-10: debug_on == false で第 1 節がネイティブ選択点を積んだ後に trace/debug を有効化してバックトラックしても、
-// redo_native が第 2 節を IR 実行へ切り替えてインライン組込と Lib:G の 4 ポートを出す。
-void check_m10_mid_query_redo_native() {
-  std::unique_ptr<mosa::Machine> native, interp;
-  make_dbg_native_pair(native, interp);
-  std::string n_out, i_out;
-  attach_creep(*native, n_out);
-  attach_creep(*interp, i_out);
-  const std::string mid_trace =
-      "(nodebug, dbg_native:two_step(X, R), (X == 1 -> (trace, fail) ; R == [3, z])).";
-  mosa_test::check(native->query(mid_trace).kind == mosa::StopKind::Success &&
-                       interp->query(mid_trace).kind == mosa::StopKind::Success,
-                   "m10 mid-query trace succeeds on both");
-  mosa_test::check(n_out == i_out && n_out.find(" is ") != std::string::npos &&
-                       n_out.find("append([3],[z],") != std::string::npos,
-                   "m10 mid-query trace falls back to IR on redo_native, got [" + n_out + "]");
-  n_out.clear();
-  i_out.clear();
-  bool mid_leap_ok = false;
-  const std::string mid_leap =
-      "(nodebug, nospyall, spy((is)/2), spy(lists:append/3), nodebug,"
-      " dbg_native:two_step(X, R), (X == 1 -> (debug, fail) ; R == [3, z])).";
-  {
-    CerrCapture cap;
-    mid_leap_ok = native->query(mid_leap).kind == mosa::StopKind::Success &&
-                  interp->query(mid_leap).kind == mosa::StopKind::Success;
-  }
-  mosa_test::check(mid_leap_ok && n_out == i_out && n_out.find(" is ") != std::string::npos &&
-                       n_out.find("append([3],[z],") != std::string::npos,
-                   "m10 mid-query leap falls back to IR on redo_native, got [" + n_out + "]");
-}
-
-constinit mosa::rt::UnitTag kRedoFallbackTag{};
-constexpr std::array<std::uint32_t, 1> kRedoAlt2{mosa::rt::state_of(2, 0)};
-constexpr std::array<std::string_view, 3> kRedoAtoms{":", "user", "ok"};
-constexpr std::array<mosa::rt::NativeCallee, 1> kRedoCalls{mosa::rt::NativeCallee{"user", "w4_mp_step", 0}};
-std::size_t g_w4_mp_native_hits = 0;
-
-mosa::rt::NativeEntry make_entry(std::string_view source, std::string_view name, std::uint16_t arity,
-                                 mosa::rt::NativeProc proc) {
-  auto tmp = mosa::Machine::create();
-  mosa_test::check(tmp->load_program(source).ok, "m10 fallback fingerprint load");
-  auto& impl = mosa::engine_impl(*tmp);
-  const auto* pred = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern(name), arity});
-  mosa_test::check(pred != nullptr, "m10 fallback fingerprint pred");
-  return mosa::rt::NativeEntry{"user", name, arity, mosa::clause_fingerprint(impl.atoms, *pred), proc};
-}
-
-void w4_mp_proc(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == mosa::rt::kCall) {
-    frame = mosa::rt::push_alternative(m, r, frame, &w4_mp_proc, kRedoAlt2);
-    return mosa::rt::call_goal(m, r, 0, {}, mosa::rt::frame_cont(r, frame), r.cut);
-  }
-  if (state == mosa::rt::state_of(2, 0)) {
-    ++g_w4_mp_native_hits;
-    const mosa::Cell arg0 = mosa::rt::qualify(m, mosa::rt::arg(r, frame, 0), mosa::rt::frame_module(r, frame));
-    const std::array<mosa::Cell, 2> parts{mosa::rt::atom_cell(r.atoms[1]), mosa::rt::atom_cell(r.atoms[2])};
-    const mosa::Cell expected = mosa::rt::put_struct(mosa::rt::alloc(m, 3), r.atoms[0], parts);
-    if (!mosa::rt::unify(m, arg0, expected)) return mosa::rt::fail(m);
-    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
-  }
-  mosa::rt::fail(m);
-}
-
-void w4_unmapped_proc(mosa::Machine::Impl& m, mosa::rt::Regs& r, std::uint64_t frame, std::uint32_t state) {
-  if (state == mosa::rt::kCall) {
-    frame = mosa::rt::push_alternative(m, r, frame, &w4_unmapped_proc, kRedoAlt2);
-    if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::small_int(1))) return mosa::rt::fail(m);
-    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
-  }
-  if (state == mosa::rt::state_of(2, 0)) {
-    if (!mosa::rt::unify(m, mosa::rt::arg(r, frame, 0), mosa::rt::small_int(2))) return mosa::rt::fail(m);
-    return mosa::rt::proceed(m, mosa::rt::frame_cont(r, frame));
-  }
-  mosa::rt::fail(m);
-}
-
-// M-10: redo_native はデタッチ後の旧世代選択点（meta_predicate 変更後）および節位置非対応の手書き NativeProc で
-// enter_clause へ誤遷移せず元の proc へ安全にフォールバックする。
-void check_m10_redo_native_detached_and_unmapped() {
-  const auto step_file = tmp_file("w4_m10_step.pl");
-  const auto repl_file = tmp_file("w4_m10_repl.pl");
-  write_file(repl_file, "w4_mp(replaced_without_meta).\n");
-  // (consult(F), true) を一般ディレクティブとして run_parked で実行し、外の選択点を parked に退避して置換する。
-  write_file(step_file, ":- consult(" + prolog_path(repl_file) + "), true.\n");
-  constexpr std::string_view kSrc = ":- meta_predicate(w4_mp(0)).\nw4_mp(_) :- w4_mp_step.\nw4_mp(user:ok).\n"
-                                    "w4_unmapped(1).\n";
-  const std::array<mosa::rt::NativeEntry, 2> entries{make_entry(kSrc, "w4_mp", 1, &w4_mp_proc),
-                                                     make_entry(kSrc, "w4_unmapped", 1, &w4_unmapped_proc)};
-  auto machine = mosa::Machine::create();
-  auto& impl = mosa::engine_impl(*machine);
-  std::string ports;
-  attach_creep(*machine, ports);
-  mosa_test::check(mosa::rt::install_unit(
-                       *machine, mosa::rt::NativeUnit{"w4_fb", kSrc, &kRedoFallbackTag, entries, kRedoAtoms, kRedoCalls}),
-                   "m10 fallback install_unit");
-  mosa_test::check(
-      machine->load_program("w4_mp_step :- consult(" + prolog_path(step_file) + "), trace, fail.\n").ok,
-      "m10 fallback load step");
-  g_w4_mp_native_hits = 0;
-  // 第 1 節で w4_mp/1 を meta なし定義へ置換（detach_native）した後のバックトラックが旧 meta を保つ。
-  mosa_test::check(machine->query("nodebug, w4_mp(ok).").kind == mosa::StopKind::Success && g_w4_mp_native_hits == 1,
-                   "m10 detached choice falls back to proc preserving old meta_predicate");
-  const auto* after_mp = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("w4_mp"), 1});
-  mosa_test::check(after_mp != nullptr && after_mp->native == nullptr && after_mp->meta.empty() &&
-                       machine->query("nodebug, w4_mp(replaced_without_meta).").kind == mosa::StopKind::Success,
-                   "m10 w4_mp was genuinely detached and replaced without meta_predicate");
-  // 1 節しかない w4_unmapped/1 に状態 2<<16 を積む手書き proc でも !position で失敗せず proc へ戻る。
-  mosa_test::check(
-      machine->query("(nodebug, w4_unmapped(X), (X == 1 -> (trace, fail) ; X == 2)).").kind == mosa::StopKind::Success,
-      "m10 unmapped native state falls back to proc instead of failing");
-  std::error_code ec;
-  std::filesystem::remove(step_file, ec);
-  std::filesystem::remove(repl_file, ec);
-}
 
 }  // namespace
 
@@ -737,8 +556,6 @@ int main() {
   check_m8_abolish_updates_spy_via();
   check_m8_mid_load_directive_updates_spy_via();
   check_m8_redeclare_module_updates_spy_via();
-  check_m10_inline_and_lib_ports();
-  check_m10_mid_query_redo_native();
-  check_m10_redo_native_detached_and_unmapped();
+  run_debugger_wave4_native_tests();
   return mosa_test::failures() == 0 ? 0 : 1;
 }

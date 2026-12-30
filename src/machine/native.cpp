@@ -250,11 +250,8 @@ std::optional<std::uint32_t> clause_alternative(const Impl& machine, const Entry
     return std::nullopt;
   }
   const auto next = next_native_state(entry);
-  if (!next) return std::nullopt;
-  const std::uint64_t word1 = machine.heap.word_at(entry.redo_goal + 1);
-  if ((word1 & rt::kNativeBit) != 0) return std::nullopt;
-  if (goal_word_arity(word1) != predicate.arity) return std::nullopt;
-  if ((*next & 0xFFFFU) != 0) return std::nullopt;
+  if (!next || (*next & 0xFFFFU) != 0) return std::nullopt;
+  if (!is_native_goal_frame(machine, entry.redo_goal, predicate.arity)) return std::nullopt;
   return *next;
 }
 
@@ -424,6 +421,9 @@ namespace rt {
 
 bool install_unit(Machine& machine, const NativeUnit& unit) {
   Impl& impl = engine_impl(machine);
+  // consult・load_program と同じく、前の分の空きを生まない GC 数と終了済み問い合わせの停止印・実行状態を整理する。
+  reset_gc_judgement(impl);
+  const HaltSetAside set_aside(impl);
   // 埋め込みの原文は今の読み込み器で読む。library(_) の単位は use_module が引く（native_library.cpp、ADR 0009）。
   // 読み込み失敗時に既存の UnitState を壊したり空スロットを残したりしないよう、成功後に表を作って付ける。
   if (!load_unit(impl, unit)) return false;
@@ -493,7 +493,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   // アタッチ済み・常に選択点を作らない・16 引数以下・アリティ一致・デバッガ非アクティブ・後始末なしの呼び出しは
   // ヒープを確保せずレジスタ渡しにする。
   if (callee.proc != nullptr && !callee.prefers_heap && args.size() <= kMaxRegArgs && args.size() == callee.arity &&
-      !machine.debug_on && machine.pending_cleanups.empty()) {
+      !debug_active(machine) && machine.pending_cleanups.empty()) {
     for (std::size_t index = 0; index < args.size(); ++index) machine.native_args[index] = args[index];
     machine.native_arity = callee.arity;
     machine.native_name = callee.name;
@@ -519,7 +519,7 @@ void call_goal(Machine::Impl& machine, const Regs& regs, std::uint32_t number, s
   machine.ip = at;
   // 外した述語・取り込んだ述語・実引数と callee.arity が食い違う手書き呼び出し、およびデバッガ有効時は
   // native_next による直接呼び出しを抑止し、通常のゴール枠として step → enter_user に委ねる。
-  const bool direct = callee.proc != nullptr && args.size() == callee.arity && !machine.debug_on;
+  const bool direct = callee.proc != nullptr && args.size() == callee.arity && !debug_active(machine);
   machine.native_next = direct ? callee.proc : nullptr;
   machine.native_next_unit = direct ? callee.unit : nullptr;
   machine.native_next_pred = direct ? PredKey{callee.module, callee.name, callee.arity} : PredKey{};
@@ -529,7 +529,7 @@ bool can_tail_loop(Machine::Impl& machine, Regs& regs, NativeProc self, std::uin
   if (regs.tail_budget == 0) return false;
   if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) return false;
   if (machine.halt_now || machine.abort_now || !machine.pending_cleanups.empty()) return false;
-  if (machine.debug_on) return false;
+  if (debug_active(machine)) return false;
   if (self == nullptr || regs.unit == nullptr || callee >= regs.unit->calls.size()) return false;
   const NativeCall& call = regs.unit->calls[callee];
   // 節の途中ゴールで別定義や別翻訳単位へ再アタッチされた場合（リンカ ICF で同一番地になった異単位を含む）は

@@ -18,7 +18,7 @@ namespace mosa {
 // 定義は engine.cpp（builtin_api.hpp を internal.hpp より先に読む変換単位からも見えるようここで前方宣言する）。
 void drop_run(Impl& machine);
 
-// 公開の入口（Machine::consult、load_program）の読み込みの間だけ、前の問い合わせが halt か abort で止まった印を脇に
+// 公開の入口（Machine::consult、load_program、rt::install_unit）の読み込みの間だけ、前の問い合わせが halt か abort で止まった印を脇に
 // 置く。残すと、この読み込みの誤りを halt と取り違えて診断を消し（run_load）、abort の印は指令の run_loop をすぐ
 // 止める。抜けるとき戻すのは、次の問い合わせが止まった問い合わせの後始末を動かさず（ADR 0016、open_query）、
 // next() がその問い合わせへ戻らないためである。
@@ -34,7 +34,7 @@ class HaltSetAside {
     machine.halt_pending = false;
     if (saved_ || saved_abort_ || saved_pending_) {
       // 終了済み問い合わせの実行状態（選択点・ヒープ・束縛・保留後始末・開いた箱等）は二度と再開されない。
-      // 残すと後続の consult/load_program の述語置換が predicate_running で誤失敗し、ヒープや保留後始末も
+      // 残すと後続の consult/load_program/install_unit の述語置換が predicate_running で誤失敗し、ヒープや保留後始末も
       // 持ち越すため、後始末を動かさずに drop_run でまとめて破棄する（M-7）。
       drop_run(machine);
     }
@@ -140,6 +140,19 @@ inline void call_native(Impl& machine, rt::NativeProc proc, const rt::UnitState*
   machine.native_pred = pred;
   rt::Regs& regs = prepare_native_regs(machine, unit, cut);
   proc(machine, regs, frame, rt::kCall);
+}
+// push_alternative が積んだ節先頭のゴール枠として enter_clause や clause_alternative が読めるか。
+// 番兵・ヒープ境界外・制御枠（語 0 == 0）・継続枠（kNativeBit）・アリティ不一致をすべて弾く。
+[[nodiscard]] inline bool is_native_goal_frame(const Impl& machine, std::uint64_t frame,
+                                               std::uint16_t arity) noexcept {
+  const std::size_t need = rt::kFrameHead + static_cast<std::size_t>(arity);
+  if (frame == kNoFrame || frame == rt::kRegFrame || machine.heap.size() < need ||
+      frame > machine.heap.size() - need) {
+    return false;
+  }
+  if (machine.heap.word_at(frame) == 0) return false;
+  const std::uint64_t word1 = machine.heap.word_at(frame + 1);
+  return (word1 & rt::kNativeBit) == 0 && goal_word_arity(word1) == arity;
 }
 void resume_native(Impl& machine);
 [[nodiscard]] bool redo_native(Impl& machine);

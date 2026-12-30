@@ -228,7 +228,7 @@ bool debug_wants_box(Impl& machine, const Goal& goal) {
 // でも system でもない文脈なので、修飾しない呼び出しと同じく箱を作る（ADR 0028 の改訂、敵対的レビュー）。G の後の
 // 歩みはもう呼び手の文脈を知らないので、ここで開く。制御構造の G の中のゴールは作らない（open-items の既知の制限）。
 void debug_box_qualified(Impl& machine, std::uint32_t caller) {
-  if (!machine.debug_on || !machine.debug.console) return;
+  if (!debug_active(machine)) return;
   if (machine.failed || machine.exception || machine.ip == kNoFrame || machine.heap.word_at(machine.ip) == 0) return;
   if (caller == machine.system_module || in_library(machine, caller)) return;
   const Goal goal = read_goal(machine, machine.ip);

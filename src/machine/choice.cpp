@@ -239,9 +239,9 @@ void enter_user(Impl& machine, const Goal& goal) {
     raise_formal(machine, formal_existence(machine, "procedure", pi), goal.name, goal.arity);
     return;
   }
-  // 取り込みで引いた呼び出しも、付いていれば生成関数で動く。デバッグ有効時はインライン展開された組込や
-  // 平坦化された Lib:G も DebugBox 4 ポートを通すため、IR 実行へ回す（M-10）。
-  if (predicate->native != nullptr && !machine.debug_on) {
+  // 取り込みで引いた呼び出しも、付いていれば生成関数で動く。DebugConsole が繋がっていてデバッグ有効のときだけ、
+  // インライン展開された組込や平坦化された Lib:G も DebugBox 4 ポートを通すため IR 実行へ回す（ADR 0028、M-10）。
+  if (predicate->native != nullptr && !debug_active(machine)) {
     call_native(machine, predicate->native, predicate->native_unit,
                 PredKey{predicate->module, predicate->name, predicate->arity}, goal.at);
     return;

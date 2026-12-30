@@ -194,7 +194,7 @@ void step(Impl& machine) {
   }
   const Goal goal = read_goal(machine, machine.ip);
   // デバッガの口が無ければ（mosatest、mosac の実行ファイル、埋め込み）、デバッグ中でも箱を作らない（ADR 0028）。
-  if (machine.debug_on && machine.debug.console && debug_wants_box(machine, goal)) {
+  if (debug_active(machine) && debug_wants_box(machine, goal)) {
     open_box(machine, goal);
     return;
   }

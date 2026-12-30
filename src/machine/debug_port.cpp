@@ -218,7 +218,7 @@ PortAction ask(Impl& machine, DebugPort port, std::size_t box_index, const Cell*
 // leap はスパイポイントの述語の箱だけを見せる。端末でない mosa でも、書かれるのはそれだけになる（設計の
 // 「コマンド」）。skip は skip_box の箱だけを見せる。
 bool debug_port_shown(Impl& machine, std::size_t box_index) {
-  if (!machine.debug_on || !machine.debug.console) return false;
+  if (!debug_active(machine)) return false;
   const DebugState& state = machine.debug;
   if (state.mode == DebugMode::Creep) return true;
   if (state.mode == DebugMode::Leap) return box_spied(machine, box_index);

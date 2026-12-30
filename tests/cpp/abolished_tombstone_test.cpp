@@ -45,6 +45,20 @@ bool holds(mosa::Machine& machine, const std::string& goal) {
   return machine.query(goal).kind == mosa::StopKind::Success;
 }
 
+struct CerrCapture {
+  std::ostringstream buf;
+  std::streambuf* saved = std::cerr.rdbuf(buf.rdbuf());
+  CerrCapture() = default;
+  ~CerrCapture() { restore(); }
+  CerrCapture(const CerrCapture&) = delete;
+  CerrCapture& operator=(const CerrCapture&) = delete;
+  void restore() {
+    if (saved == nullptr) return;
+    std::cerr.rdbuf(saved);
+    saved = nullptr;
+  }
+};
+
 // 墓標残存中の resolve_user が default_import (user) と新規 import を解決し、開いた選択点も完走する。
 void check_tombstone_resolve_and_import() {
   const auto src_file = tmp_file("tombstone_src_m.pl");
@@ -163,14 +177,13 @@ void check_tombstone_pending_meta_and_rollback() {
                                        : ":- meta_predicate(pm(0)).\npm(x).\n";
     write_file(good_file, body);
     const std::string good_q = prolog_path(good_file);
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+    CerrCapture err;
     const bool ok = holds(
         *machine,
         "once((pm(X), X == a, abolish(pm/1), \\+ consult(" + bad_q + "), consult(" + good_q + "))).");
-    std::cerr.rdbuf(saved);
+    err.restore();
     mosa_test::check(ok, "pending meta bad then good load under open scan: " + std::string{revive_kind} +
-                             ", err=[" + err.str() + "]");
+                             ", err=[" + err.buf.str() + "]");
     const auto* adopted = mosa::find_pred(impl, mosa::PredKey{impl.user_module, impl.atoms.intern("pm"), 1});
     mosa_test::check(adopted != nullptr && !adopted->abolished && adopted->meta.size() == 1 &&
                          adopted->meta[0].kind == mosa::MetaArg::Kind::Goal && adopted->meta[0].extra == 0 &&
@@ -181,11 +194,13 @@ void check_tombstone_pending_meta_and_rollback() {
   auto rb = mosa::Machine::create();
   auto& rb_impl = mosa::engine_impl(*rb);
   mosa_test::check(rb->load_program(":- dynamic(pm/1).\npm(a).\npm(b).\n").ok, "pending rb load");
-  std::ostringstream err;
-  std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
-  const bool rb_ok = holds(
-      *rb, "findall(X, (pm(X), (X == a -> (abolish(pm/1), \\+ consult(" + bad_q + "), assertz(pm(z))) ; true)), L), L == [a, b].");
-  std::cerr.rdbuf(saved);
+  bool rb_ok = false;
+  {
+    CerrCapture err;
+    rb_ok = holds(
+        *rb, "findall(X, (pm(X), (X == a -> (abolish(pm/1), \\+ consult(" + bad_q +
+                 "), assertz(pm(z))) ; true)), L), L == [a, b].");
+  }
   const auto* rb_pred = mosa::find_pred(rb_impl, mosa::PredKey{rb_impl.user_module, rb_impl.atoms.intern("pm"), 1});
   mosa_test::check(rb_ok && rb_pred != nullptr && rb_pred->meta.empty(),
                    "failed load rolled back pending_meta before assertz");
@@ -207,15 +222,14 @@ void check_tombstone_conflicts_and_redefine_gap() {
     const std::string setup = ":- dynamic(cp/1).\ncp(a).\ncp(b).\n";
     mosa_test::check(machine->load_program(setup).ok, "conflict setup");
     write_file(decl_file, decl);
-    std::ostringstream err;
-    std::streambuf* saved = std::cerr.rdbuf(err.rdbuf());
+    CerrCapture err;
     const bool ok = holds(
         *machine,
         "findall(X, (cp(X), (X == a -> (abolish(cp/1), use_module(" + mod_q + ", [cp/1]), \\+ consult(" + decl_q +
             ")) ; true)), L), L == [a, b].");
-    std::cerr.rdbuf(saved);
-    mosa_test::check(ok && err.str().find("import_into") != std::string::npos,
-                     "expected import_into conflict for " + std::string{decl} + ", got [" + err.str() + "]");
+    err.restore();
+    mosa_test::check(ok && err.buf.str().find("import_into") != std::string::npos,
+                     "expected import_into conflict for " + std::string{decl} + ", got [" + err.buf.str() + "]");
   }
   const auto gap_file = tmp_file("tombstone_gap.pl");
   const auto gap_wrap = tmp_file("tombstone_gap_wrap.pl");

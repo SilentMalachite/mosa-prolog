@@ -307,7 +307,7 @@ struct Machine::Impl {
   std::size_t gc_last_live = 0;
   std::size_t gc_tuned_held = 0;
   // C が天井にあるとき、閾値で始めた GC のうち空きを生まなかったものの連続回数（ADR 0010 の改訂 B）。
-  // 書くのは gc.cpp の安全点（judge_collection）と reset_gc_judgement（問い合わせ・consult・load_program の始まり）だけ。
+  // 書くのは gc.cpp の安全点（judge_collection）と reset_gc_judgement（問い合わせ・consult・load_program・install_unit の始まり）だけ。
   std::size_t gc_unproductive = 0;
   // 前に判定した GC の時点の gc_stats.freed_words と gc_state_freed の和。判定はその後に空いた語（ストレスや
   // garbage_collect/0 の GC の分も含む）で行うので、ストレスの GC が先に回収しても止まるかは変わらない。
@@ -658,7 +658,12 @@ void throw_ball(Impl& machine, Cell ball);
 // 上に選択点が無ければ、戻ってくる選択点も無いので記録しない。
 void disarm_catch(Impl& machine, std::size_t index);
 void arm_halt(Impl& machine, const IrTerm& goal, const std::vector<Cell>& env, const SharedTable* shared);
-// デバッガの箱（ADR 0028、debug_box.cpp）。step は DebugConsole があってデバッグ中のときだけ debug_wants_box を見る。
+// デバッガの口（DebugConsole）が繋がっていて旗 debug が on のときだけ真（ADR 0028）。
+// mosatest（--diff 含む）・mosac 実行ファイル・口を繋がない埋め込みでは偽となり、箱を作らず生成コードのまま動かす。
+[[nodiscard]] inline bool debug_active(const Impl& machine) noexcept {
+  return machine.debug_on && machine.debug.console.has_value();
+}
+// デバッガの箱（ADR 0028、debug_box.cpp）。step は debug_active のときだけ debug_wants_box を見る。
 [[nodiscard]] bool debug_wants_box(Impl& machine, const Goal& goal);
 // builtin_qualify が caller の文脈から置いた Lib:G の G（ip のゴール枠）に箱を作る。
 void debug_box_qualified(Impl& machine, std::uint32_t caller);
