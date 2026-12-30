@@ -27,11 +27,16 @@ nth_fixed(I, [H|T], E) :-
         nth_fixed(I1, T, E)
     ).
 
+% 尾が空リストと確定しているときは最後の要素で選択点を残さない。部分リストの末尾（var(T)）は生成を続ける（レビュー L-2）。
 nth_enum([H|T], E, I0, I) :-
-    (   I = I0,
+    (   T == []
+    ->  I = I0,
         E = H
-    ;   I1 is I0 + 1,
-        nth_enum(T, E, I1, I)
+    ;   (   I = I0,
+            E = H
+        ;   I1 is I0 + 1,
+            nth_enum(T, E, I1, I)
+        )
     ).
 
 last([X|Xs], Last) :- last_(Xs, X, Last).

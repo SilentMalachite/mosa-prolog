@@ -1,6 +1,8 @@
 :- use_module(library(assoc)).
 % library(assoc)（SWI-Prolog マニュアル 10.1.20 の assoc の節）。as_del_min_empty と as_del_max_empty は iso-notes の決定どおり空で失敗する。
 as_double(X, Y) :- Y is X * 2.
+as_tag_var(V, was_var) :- var(V), !.
+as_tag_var(V, val(V)).
 as_put_range(From, To, Assoc0, Assoc) :-
     (   From > To
     ->  Assoc = Assoc0
@@ -81,3 +83,50 @@ test(as_get_det, (empty_assoc(E), as_put_range(1, 100, E, B), as_det(get_assoc(3
 test(as_del_det, (empty_assoc(E), as_put_range(1, 100, E, B), as_det(del_assoc(64, B, V, B2)), V == 64, is_assoc(B2), \+ get_assoc(64, B2, _)), true).
 test(as_del_min_det, (empty_assoc(E), as_put_range(1, 100, E, B), as_det(del_min_assoc(B, K, V, B2)), K == 1, V == 1, is_assoc(B2)), true).
 test(as_to_list_det, (list_to_assoc([b-2, a-1, c-3], A), as_det(assoc_to_list(A, L)), L == [a-1, b-2, c-3]), true).
+% レビュー M-11。未束縛のリスト・部分リスト末尾・未束縛要素を無断で束縛せず、未束縛の連想配列で無限再帰しない。
+% throw/1 は例外項をコピーする（ISO 7.8.9）ため、Culprit は元の変数とは別変数になるが形と未束縛性は保つ。
+test(m11_ord_var, (catch(ord_list_to_assoc(L, _), error(domain_error(key_ordered_pairs, Culprit), _), true), var(L), var(Culprit)), true).
+test(m11_ord_partial, (L = [a-1|T], catch(ord_list_to_assoc(L, _), error(domain_error(key_ordered_pairs, Culprit), _), true), var(T), nonvar(Culprit), Culprit = [a-1|CT], var(CT)), true).
+test(m11_ord_var_elem, (L = [X], catch(ord_list_to_assoc(L, _), error(domain_error(key_ordered_pairs, Culprit), _), true), var(X), nonvar(Culprit), Culprit = [CX], var(CX)), true).
+test(m11_ord_var_elem_after, (L = [K-1, X], catch(ord_list_to_assoc(L, _), error(domain_error(key_ordered_pairs, Culprit), _), true), var(K), var(X), nonvar(Culprit), Culprit = [CK-1, CX], var(CK), var(CX), CK \== CX), true).
+test(m11_ord_det, (as_det(ord_list_to_assoc([a-1, b-2, c-3], A)), assoc_to_list(A, L), L == [a-1, b-2, c-3]), true).
+test(m11_ord_var_key, (ord_list_to_assoc([K-1], A), assoc_to_list(A, L), L == [K-1], var(K)), true).
+test(m11_list_var, list_to_assoc(_, _), fail).
+test(m11_list_var_mismatch, list_to_assoc(_, not_assoc), fail).
+test(m11_list_partial, list_to_assoc([a-1|_], _), fail).
+test(m11_list_var_elem, list_to_assoc([_], _), fail).
+test(m11_list_var_key, (list_to_assoc([K-1], A), assoc_to_list(A, L), L == [K-1], var(K)), true).
+test(m11_get3_var, get_assoc(a, _, _), fail).
+test(m11_get3_partial, get_assoc(b, t(a, 1, =, t, _), _), fail).
+test(m11_get5_var, get_assoc(a, _, _, _, 9), fail).
+test(m11_get5_partial, get_assoc(b, t(a, 1, =, t, _), _, _, 9), fail).
+test(m11_put_var, put_assoc(a, _, 1, _), fail).
+test(m11_put_partial, put_assoc(b, t(a, 1, =, t, _), 2, _), fail).
+test(m11_del_var, del_assoc(a, _, _, _), fail).
+test(m11_del_partial, del_assoc(b, t(a, 1, =, t, _), _, _), fail).
+test(m11_del_root_partial, del_assoc(a, t(a, 1, =, t, _), _, _), fail).
+test(m11_del_min_var, del_min_assoc(_, _, _, _), fail).
+test(m11_del_min_partial, del_min_assoc(t(a, 1, =, _, t), _, _, _), fail).
+test(m11_del_min_right_partial, del_min_assoc(t(a, 1, =, t, _), _, _, _), fail).
+test(m11_del_max_var, del_max_assoc(_, _, _, _), fail).
+test(m11_del_max_partial, del_max_assoc(t(a, 1, =, t, _), _, _, _), fail).
+test(m11_del_max_left_partial, del_max_assoc(t(a, 1, =, _, t), _, _, _), fail).
+test(m11_min_var, min_assoc(_, _, _), fail).
+test(m11_min_partial, min_assoc(t(a, 1, =, _, t), _, _), fail).
+test(m11_max_var, max_assoc(_, _, _), fail).
+test(m11_max_partial, max_assoc(t(a, 1, =, t, _), _, _), fail).
+test(m11_gen_var_ground, gen_assoc(a, _, _), fail).
+test(m11_gen_var_open, gen_assoc(_, _, _), fail).
+test(m11_to_list_var, assoc_to_list(_, _), fail).
+test(m11_to_list_partial, assoc_to_list(t(a, 1, =, t, _), _), fail).
+test(m11_to_keys_var, assoc_to_keys(_, _), fail).
+test(m11_to_values_var, assoc_to_values(_, _), fail).
+test(m11_map2_var, map_assoc(integer, _), fail).
+test(m11_map2_partial, map_assoc(integer, t(a, 1, =, t, _)), fail).
+test(m11_map3_var, map_assoc(as_double, _, _), fail).
+test(m11_map3_partial, map_assoc(as_double, t(a, 1, =, t, _), _), fail).
+% map_assoc/3 は再帰と call を終えてから出力 Assoc を単一化するため、共有変数が後続の call へ漏れない。
+test(m11_map3_output_alias_right, (ord_list_to_assoc([a-1, b-X], A0), map_assoc(as_tag_var, A0, t(a, X, <, t, t(b, R, =, t, t))), X == val(1), R == was_var), true).
+test(m11_map3_output_alias_left, (ord_list_to_assoc([a-1, b-X, c-2], A0), map_assoc(as_tag_var, A0, t(b, R, =, t(a, X, =, t, t), t(c, _, =, t, t))), X == val(1), R == was_var), true).
+test(m11_map3_output_alias_inst, (ord_list_to_assoc([a-1, b-X], A0), map_assoc(as_double, A0, t(a, X, <, t, t(b, 4, =, t, t)))), error(instantiation_error)).
+test(m11_map3_det, (list_to_assoc([b-2, a-1, c-3], A), as_det(map_assoc(as_double, A, B)), assoc_to_list(B, L), L == [a-2, b-4, c-6]), true).

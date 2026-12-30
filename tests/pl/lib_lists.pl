@@ -99,3 +99,15 @@ m28_msort_ok :- m28_dag(40, X), msort([X, a], L), L = [a, Y], Y == X.
 test(m28_msort_dag, m28_msort_bad, true).
 test(m28_msort_dag_ok, m28_msort_ok, true).
 test(list_to_set_output_alias, list_to_set([_X,a], [a]), fail).
+% レビュー L-2。nth0/3・nth1/3 の列挙で確定リストの末尾（T == []）に選択点を残さず、部分リストの生成は維持する。
+test(l2_nth0_det_single, (setup_call_cleanup(true, nth0(I, [a], E), Det = true), Det == true, I == 0, E == a), true).
+test(l2_nth1_det_single, (setup_call_cleanup(true, nth1(I, [a], E), Det = true), Det == true, I == 1, E == a), true).
+test(l2_nth0_det_last, (setup_call_cleanup(true, nth0(I, [a, b, c], c), Det = true), Det == true, I == 2), true).
+test(l2_nth1_det_last, (setup_call_cleanup(true, nth1(I, [a, b, c], c), Det = true), Det == true, I == 3), true).
+test(l2_nth0_enum_last_det, (setup_call_cleanup(true, (nth0(I, [a, b], E), E == b), Det = true), Det == true, I == 1), true).
+test(l2_nth0_partial_gen, (findall(I, (nth0(I, [x|T], a), (I >= 2, ! ; true)), Is), var(T), Is == [1, 2]), true).
+test(l2_nth1_partial_gen, (findall(I, (nth1(I, [x|T], a), (I >= 3, ! ; true)), Is), var(T), Is == [2, 3]), true).
+test(l2_nth0_open_list, (findall(I, (nth0(I, _, a), (I >= 2, ! ; true)), Is), Is == [0, 1, 2]), true).
+test(l2_nth0_partial_tail_var, (once(nth0(I, [a|T], a)), I == 0, var(T)), true).
+test(l2_nth0_empty, nth0(_, [], _), fail).
+test(l2_nth1_empty, nth1(_, [], _), fail).

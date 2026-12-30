@@ -14,16 +14,22 @@ empty_assoc(t).
 
 % ---- 作る ----
 
-% 鍵が重なれば、リスト全体を添えて誤りにする。
+% 鍵が重なれば、リスト全体を添えて誤りにする。未束縛のリストや部分リスト末尾・未束縛要素は束縛せず失敗する（レビュー M-11）。
 list_to_assoc(List, Assoc) :-
     add_pairs(List, List, t, Assoc).
 
-add_pairs([], _, Assoc, Assoc).
-add_pairs([Key-Value|Pairs], Whole, Assoc0, Assoc) :-
-    (   get_assoc(Key, Assoc0, _)
-    ->  throw(error(domain_error(unique_key_pairs, Whole), context(list_to_assoc/2, _)))
-    ;   put_assoc(Key, Assoc0, Value, Assoc1),
-        add_pairs(Pairs, Whole, Assoc1, Assoc)
+add_pairs(List, Whole, Assoc0, Assoc) :-
+    nonvar(List),
+    (   List == []
+    ->  Assoc = Assoc0
+    ;   List = [Pair|Pairs],
+        nonvar(Pair),
+        Pair = Key-Value,
+        (   get_assoc(Key, Assoc0, _)
+        ->  throw(error(domain_error(unique_key_pairs, Whole), context(list_to_assoc/2, _)))
+        ;   put_assoc(Key, Assoc0, Value, Assoc1),
+            add_pairs(Pairs, Whole, Assoc1, Assoc)
+        )
     ).
 
 % 昇順と分かっているので、挿入せずに左右の大きさが 1 以下の差の木を直に組む。
@@ -31,18 +37,32 @@ add_pairs([Key-Value|Pairs], Whole, Assoc0, Assoc) :-
 ord_list_to_assoc(List, Assoc) :-
     (   keys_rise(List)
     ->  length(List, Count),
-        build_balanced(Count, List, _, Assoc, _)
+        build_balanced(Count, List, _, Result, _),
+        Assoc = Result
     ;   throw(error(domain_error(key_ordered_pairs, List), context(ord_list_to_assoc/2, _)))
     ).
 
-keys_rise([]).
-keys_rise([Key-_|Pairs]) :-
-    keys_rise_after(Pairs, Key).
+% 未束縛のリストや部分リスト末尾・未束縛要素を無断で束縛せず失敗させる（レビュー M-11）。
+keys_rise(List) :-
+    nonvar(List),
+    (   List == []
+    ->  true
+    ;   List = [Pair|Pairs],
+        nonvar(Pair),
+        Pair = Key-_,
+        keys_rise_after(Pairs, Key)
+    ).
 
-keys_rise_after([], _).
-keys_rise_after([Next-_|Pairs], Prev) :-
-    Prev @< Next,
-    keys_rise_after(Pairs, Next).
+keys_rise_after(List, Prev) :-
+    nonvar(List),
+    (   List == []
+    ->  true
+    ;   List = [Pair|Pairs],
+        nonvar(Pair),
+        Pair = Next-_,
+        Prev @< Next,
+        keys_rise_after(Pairs, Next)
+    ).
 
 build_balanced(0, Pairs, Pairs, t, 0) :- !.
 build_balanced(Count, Pairs0, Rest, t(Key, Value, Balance, Left, Right), Height) :-
@@ -56,6 +76,7 @@ build_balanced(Count, Pairs0, Rest, t(Key, Value, Balance, Left, Right), Height)
 % ---- 引く ----
 
 get_assoc(Key, Assoc, Value) :-
+    nonvar(Assoc),
     Assoc = t(Key0, Value0, _, Left, Right),
     compare(Order, Key, Key0),
     (   Order = (=)
@@ -67,6 +88,7 @@ get_assoc(Key, Assoc, Value) :-
 
 % 値を Old から New に替えた連想配列を Assoc とする。
 get_assoc(Key, Assoc0, Old, Assoc, New) :-
+    nonvar(Assoc0),
     Assoc0 = t(Key0, Value0, Balance, Left0, Right0),
     compare(Order, Key, Key0),
     (   Order = (=)
@@ -79,14 +101,18 @@ get_assoc(Key, Assoc0, Old, Assoc, New) :-
         Assoc = t(Key0, Value0, Balance, Left0, Right)
     ).
 
-max_assoc(t(Key0, Value0, _, _, Right), Key, Value) :-
+max_assoc(Assoc, Key, Value) :-
+    nonvar(Assoc),
+    Assoc = t(Key0, Value0, _, _, Right),
     (   Right == t
     ->  Key = Key0,
         Value = Value0
     ;   max_assoc(Right, Key, Value)
     ).
 
-min_assoc(t(Key0, Value0, _, Left, _), Key, Value) :-
+min_assoc(Assoc, Key, Value) :-
+    nonvar(Assoc),
+    Assoc = t(Key0, Value0, _, Left, _),
     (   Left == t
     ->  Key = Key0,
         Value = Value0
@@ -100,7 +126,9 @@ gen_assoc(Key, Assoc, Value) :-
     ;   in_order(Key, Assoc, Value)
     ).
 
-in_order(Key, t(Key0, Value0, _, Left, Right), Value) :-
+in_order(Key, Assoc, Value) :-
+    nonvar(Assoc),
+    Assoc = t(Key0, Value0, _, Left, Right),
     (   in_order(Key, Left, Value)
     ;   Key = Key0,
         Value = Value0
@@ -113,14 +141,19 @@ in_order(Key, t(Key0, Value0, _, Left, Right), Value) :-
 
 % 左の高さが 2 差になった節（左が重い）を回し、回した後の木と、高さが減ったかを返す。
 % 単回転は子の傾きが同じ側のとき、二重回転は逆の側のとき。傾きが無い子は削除のときだけ来る。
-tilt_right(Key, Value, t(KeyL, ValueL, BalanceL, Far, Near), Right, Tree, Shrunk) :-
-    (   BalanceL = (>)
+tilt_right(Key, Value, Left, Right, Tree, Shrunk) :-
+    nonvar(Left),
+    Left = t(KeyL, ValueL, BalanceL, Far, Near),
+    (   BalanceL == (>)
     ->  Tree = t(KeyL, ValueL, =, Far, t(Key, Value, =, Near, Right)),
         Shrunk = yes
-    ;   BalanceL = (=)
+    ;   BalanceL == (=)
     ->  Tree = t(KeyL, ValueL, <, Far, t(Key, Value, >, Near, Right)),
         Shrunk = no
-    ;   Near = t(KeyM, ValueM, BalanceM, MidLeft, MidRight),
+    ;   BalanceL == (<),
+        nonvar(Near),
+        Near = t(KeyM, ValueM, BalanceM, MidLeft, MidRight),
+        nonvar(BalanceM),
         pivot_balances(BalanceM, BalanceA, BalanceB),
         Tree = t(KeyM, ValueM, =,
                  t(KeyL, ValueL, BalanceA, Far, MidLeft),
@@ -129,14 +162,19 @@ tilt_right(Key, Value, t(KeyL, ValueL, BalanceL, Far, Near), Right, Tree, Shrunk
     ).
 
 % tilt_right の鏡像。右の高さが 2 差になった節（右が重い）を回す。
-tilt_left(Key, Value, Left, t(KeyR, ValueR, BalanceR, Near, Far), Tree, Shrunk) :-
-    (   BalanceR = (<)
+tilt_left(Key, Value, Left, Right, Tree, Shrunk) :-
+    nonvar(Right),
+    Right = t(KeyR, ValueR, BalanceR, Near, Far),
+    (   BalanceR == (<)
     ->  Tree = t(KeyR, ValueR, =, t(Key, Value, =, Left, Near), Far),
         Shrunk = yes
-    ;   BalanceR = (=)
+    ;   BalanceR == (=)
     ->  Tree = t(KeyR, ValueR, >, t(Key, Value, <, Left, Near), Far),
         Shrunk = no
-    ;   Near = t(KeyM, ValueM, BalanceM, MidLeft, MidRight),
+    ;   BalanceR == (>),
+        nonvar(Near),
+        Near = t(KeyM, ValueM, BalanceM, MidLeft, MidRight),
+        nonvar(BalanceM),
         pivot_balances(BalanceM, BalanceA, BalanceB),
         Tree = t(KeyM, ValueM, =,
                  t(Key, Value, BalanceA, Left, MidLeft),
@@ -157,6 +195,7 @@ put_assoc(Key, Assoc0, Value, Assoc) :-
 
 % 4 つ目の引数の木が元より高くなったかを最後の引数で返す。
 insert_node(Assoc0, Key, Value, Assoc, Grew) :-
+    nonvar(Assoc0),
     (   Assoc0 == t
     ->  Assoc = t(Key, Value, =, t, t),
         Grew = yes
@@ -184,24 +223,26 @@ insert_by_order(>, Key, Value, Key0, Value0, Balance, Left, Right0, Assoc, Grew)
 % 左が 1 高くなった。右が高かったなら釣り合い、釣り合っていたなら左が重くなって全体も高くなる。
 % 左が重かったなら差が 2 になるので回す。入れた後の回転は、回す前の高さに戻る。
 left_grew(Balance, Key, Value, Left, Right, Assoc, Grew) :-
-    (   Balance = (<)
+    (   Balance == (<)
     ->  Assoc = t(Key, Value, =, Left, Right),
         Grew = no
-    ;   Balance = (=)
+    ;   Balance == (=)
     ->  Assoc = t(Key, Value, >, Left, Right),
         Grew = yes
-    ;   tilt_right(Key, Value, Left, Right, Assoc, _),
+    ;   Balance == (>),
+        tilt_right(Key, Value, Left, Right, Assoc, _),
         Grew = no
     ).
 
 right_grew(Balance, Key, Value, Left, Right, Assoc, Grew) :-
-    (   Balance = (>)
+    (   Balance == (>)
     ->  Assoc = t(Key, Value, =, Left, Right),
         Grew = no
-    ;   Balance = (=)
+    ;   Balance == (=)
     ->  Assoc = t(Key, Value, <, Left, Right),
         Grew = yes
-    ;   tilt_left(Key, Value, Left, Right, Assoc, _),
+    ;   Balance == (<),
+        tilt_left(Key, Value, Left, Right, Assoc, _),
         Grew = no
     ).
 
@@ -212,11 +253,12 @@ del_assoc(Key, Assoc0, Value, Assoc) :-
 
 % 最後の引数は、木が元より低くなったか。鍵が無ければ失敗する。
 remove_node(Assoc0, Key, Value, Assoc, Shrunk) :-
+    nonvar(Assoc0),
     Assoc0 = t(Key0, Value0, Balance, Left, Right),
     compare(Order, Key, Key0),
     (   Order = (=)
-    ->  Value = Value0,
-        remove_root(Balance, Key0, Left, Right, Assoc, Shrunk)
+    ->  remove_root(Balance, Key0, Left, Right, Assoc, Shrunk),
+        Value = Value0
     ;   Order = (<)
     ->  remove_node(Left, Key, Value, Left1, LeftShrunk),
         left_shrank(LeftShrunk, Balance, Key0, Value0, Left1, Right, Assoc, Shrunk)
@@ -226,6 +268,8 @@ remove_node(Assoc0, Key, Value, Assoc, Shrunk) :-
 
 % 根を抜く。子が片方だけならその子が代わりになり、2 つあれば右の最小の節を根に持ち上げる。
 remove_root(Balance, _, Left, Right, Assoc, Shrunk) :-
+    nonvar(Left),
+    nonvar(Right),
     (   Left == t
     ->  Assoc = Right,
         Shrunk = yes
@@ -242,9 +286,12 @@ del_min_assoc(Assoc0, Key, Value, Assoc) :-
 del_max_assoc(Assoc0, Key, Value, Assoc) :-
     take_max(Assoc0, Key, Value, Assoc, _).
 
-take_min(t(Key0, Value0, Balance, Left0, Right), Key, Value, Assoc, Shrunk) :-
+take_min(Assoc0, Key, Value, Assoc, Shrunk) :-
+    nonvar(Assoc0),
+    Assoc0 = t(Key0, Value0, Balance, Left0, Right),
     (   Left0 == t
-    ->  Key = Key0,
+    ->  nonvar(Right),
+        Key = Key0,
         Value = Value0,
         Assoc = Right,
         Shrunk = yes
@@ -252,9 +299,12 @@ take_min(t(Key0, Value0, Balance, Left0, Right), Key, Value, Assoc, Shrunk) :-
         left_shrank(LeftShrunk, Balance, Key0, Value0, Left, Right, Assoc, Shrunk)
     ).
 
-take_max(t(Key0, Value0, Balance, Left, Right0), Key, Value, Assoc, Shrunk) :-
+take_max(Assoc0, Key, Value, Assoc, Shrunk) :-
+    nonvar(Assoc0),
+    Assoc0 = t(Key0, Value0, Balance, Left, Right0),
     (   Right0 == t
-    ->  Key = Key0,
+    ->  nonvar(Left),
+        Key = Key0,
         Value = Value0,
         Assoc = Left,
         Shrunk = yes
@@ -267,24 +317,26 @@ take_max(t(Key0, Value0, Balance, Left, Right0), Key, Value, Assoc, Shrunk) :-
 % 右が重かったなら差が 2 になるので回す。
 left_shrank(no, Balance, Key, Value, Left, Right, t(Key, Value, Balance, Left, Right), no).
 left_shrank(yes, Balance, Key, Value, Left, Right, Assoc, Shrunk) :-
-    (   Balance = (>)
+    (   Balance == (>)
     ->  Assoc = t(Key, Value, =, Left, Right),
         Shrunk = yes
-    ;   Balance = (=)
+    ;   Balance == (=)
     ->  Assoc = t(Key, Value, <, Left, Right),
         Shrunk = no
-    ;   tilt_left(Key, Value, Left, Right, Assoc, Shrunk)
+    ;   Balance == (<),
+        tilt_left(Key, Value, Left, Right, Assoc, Shrunk)
     ).
 
 right_shrank(no, Balance, Key, Value, Left, Right, t(Key, Value, Balance, Left, Right), no).
 right_shrank(yes, Balance, Key, Value, Left, Right, Assoc, Shrunk) :-
-    (   Balance = (<)
+    (   Balance == (<)
     ->  Assoc = t(Key, Value, =, Left, Right),
         Shrunk = yes
-    ;   Balance = (=)
+    ;   Balance == (=)
     ->  Assoc = t(Key, Value, >, Left, Right),
         Shrunk = no
-    ;   tilt_right(Key, Value, Left, Right, Assoc, Shrunk)
+    ;   Balance == (>),
+        tilt_right(Key, Value, Left, Right, Assoc, Shrunk)
     ).
 
 % ---- 並べる ----
@@ -294,6 +346,7 @@ assoc_to_list(Assoc, Pairs) :-
     collect_pairs(Assoc, [], Pairs).
 
 collect_pairs(Assoc, Tail, Pairs) :-
+    nonvar(Assoc),
     (   Assoc == t
     ->  Pairs = Tail
     ;   Assoc = t(Key, Value, _, Left, Right),
@@ -350,6 +403,7 @@ below_bound(none, _).
 below_bound(bound(High), Key) :- Key @< High.
 
 map_assoc(Goal, Assoc) :-
+    nonvar(Assoc),
     (   Assoc == t
     ->  true
     ;   Assoc = t(_, Value, _, Left, Right),
@@ -358,12 +412,15 @@ map_assoc(Goal, Assoc) :-
         map_assoc(Goal, Right)
     ).
 
+% 出力 Assoc が Assoc0 と変数を共有していても途中束縛が後続の call へ漏れないよう、
+% 再帰と call を終えてから Assoc を単一化する（レビュー M-11）。
 map_assoc(Goal, Assoc0, Assoc) :-
+    nonvar(Assoc0),
     (   Assoc0 == t
     ->  Assoc = t
     ;   Assoc0 = t(Key, Value0, Balance, Left0, Right0),
-        Assoc = t(Key, Value, Balance, Left, Right),
         map_assoc(Goal, Left0, Left),
         call(Goal, Value0, Value),
-        map_assoc(Goal, Right0, Right)
+        map_assoc(Goal, Right0, Right),
+        Assoc = t(Key, Value, Balance, Left, Right)
     ).
