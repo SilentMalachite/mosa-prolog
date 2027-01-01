@@ -638,6 +638,22 @@ true.
 | `format/2` | `format(F, Args)`: writes F, with the elements of the list Args in place of its directives. |
 | `format/3` | `format(S, F, Args)`: the same on the stream S. |
 
+### `library(json)`
+
+`json_atom(V, '{"tags":["mosa",null]}')` gives `V = object([tags-[string(mosa),null]])`.
+Objects hold a list of `Key-Value` pairs with atom keys, preserving order and duplicates. Arrays are lists.
+Strings are `string(Atom)`, so `string(true)` differs from `true`. Numbers, `true`, `false` and `null` stand for themselves.
+To write, give a ground, acyclic value with finite numbers. For example, `json_atom([1,true], A)` gives `A = '[1,true]'`.
+Malformed JSON raises `syntax_error(json)`, including an unpaired surrogate in a Unicode escape.
+
+<!-- predicates: json -->
+| Predicate | What it does |
+| --- | --- |
+| `json_atom/2` | `json_atom(Value, Atom)` reads one complete JSON document from Atom. If Atom is a variable, it returns compact JSON. |
+| `json_codes/2` | `json_codes(Value, Codes)` does the same with a list of Unicode character codes. |
+| `json_read/2` | `json_read(S, Value)` reads one of the whitespace-separated values on text stream S. At the end it returns `end_of_file`. |
+| `json_write/2` | `json_write(S, Value)` writes compact JSON to text stream S without a trailing newline. |
+
 ### `library(ordsets)`
 
 <!-- predicates: ordsets -->

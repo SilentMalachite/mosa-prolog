@@ -6,6 +6,7 @@
 %   syntax_col_japanese（表示の文面は tests/cpp/session_test.cpp の syntax_ja_shown と syntax_en_shown）
 % - 全角記号の旗の有無で読みの結果が同じ: fw_same_term
 :- use_module(library(japanese)).
+:- use_module(library(json)).
 :- use_module(library(format)).
 :- use_module(library(assoc)).
 :- use_module(library(ordsets)).
@@ -290,3 +291,6 @@ test(ja_dispatch_unbound, findall(V, 案内(_, V), L),
      solutions([L = [都心, 汎用1, 古都, 乗り換え, 商都, 汎用2, 雪国, 和食, 博多, 首都, 特急, 汎用3, 中京, 名山]])).
 test(ja_dispatch_fallback_atom, 案内(未知, V), solutions([V = 汎用1, V = 汎用2, V = 汎用3])).
 test(ja_dispatch_fallback_num, 案内(999, V), solutions([V = 汎用1, V = 汎用2, V = 汎用3])).
+
+test(ja_json_roundtrip, (json_atom(V, '{"姓":"\\uD842\\uDFB7野","名":"太郎"}'), json_atom(V, A)),
+     solutions([(V = object([姓-string('𠮷野'),名-string(太郎)]), A = '{"姓":"𠮷野","名":"太郎"}')])).
