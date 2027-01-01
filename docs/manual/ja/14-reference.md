@@ -597,7 +597,7 @@ JSON の構文に誤りがある場合やサロゲートが対になっていな
 | --- | --- |
 | `json_atom/2` | `json_atom(Value, Atom)` はアトム Atom 全体を 1 つの JSON 文書として読みます。Atom が変数なら、余分な空白を入れずに JSON を書きます。 |
 | `json_codes/2` | `json_codes(Value, Codes)` は Unicode の文字コードのリストで同じことをします。 |
-| `json_read/2` | `json_read(S, Value)` はテキストストリーム S から空白で区切った値を 1 つずつ読みます。末尾では `end_of_file` を返します。 |
+| `json_read/2` | `json_read(S, Value)` はテキストストリーム S から JSON の値を 1 つずつ読みます。数と `true`・`false`・`null` が続くときは間に空白が要りますが、オブジェクト・配列・文字列との間には要りません。末尾では `end_of_file` を返します。 |
 | `json_write/2` | `json_write(S, Value)` は余分な空白や末尾の改行を入れずにテキストストリーム S に JSON を書きます。 |
 
 ### `library(ordsets)`

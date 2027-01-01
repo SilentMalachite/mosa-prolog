@@ -89,18 +89,37 @@ read_json(S, PI, Value) :-
     ->  get_char(S, _),
         Value = end_of_file
     ;   read_value(Value, In, Out),
-        value_end(Out)
+        value_end(Value, Out)
     ).
 
-% ストリームは次の値との区切りを残し、アトムとコード列は末尾まで検査する。
-value_end(Out) :-
+% ストリームは自己区切り値なら先読みせず終え、数・真偽値・null は区切りを残す。
+% アトムとコード列は末尾の空白の後に EOF が来るまで検査する。
+value_end(Value, Out) :-
     Out = at(S, PI, _, _, _),
     (   PI == json_read/2
-    ->  peek_char(S, C),
-        ( C == end_of_file -> true ; space(C) -> true ; unexpected(Out) )
+    ->  (   self_delimiting(Value)
+        ->  true
+        ;   peek_char(S, C),
+            ( value_sep(C) -> true ; unexpected(Out) )
+        )
     ;   skip_space(Out, End),
         ( peek_char(S, end_of_file) -> true ; unexpected(End) )
     ).
+
+self_delimiting(object(_)).
+self_delimiting([]).
+self_delimiting([_|_]).
+self_delimiting(string(_)).
+
+% 8 鍵でフラットハッシュ表に乗る。数・真偽値・null の直後に許す区切りだけ並べる。
+value_sep(end_of_file).
+value_sep(' ').
+value_sep('\t').
+value_sep('\n').
+value_sep('\r').
+value_sep('{').
+value_sep('[').
+value_sep('"').
 
 syntax_at(at(S, PI, L, C, N), Reason, Token) :-
     Extra = syntax(stream(S, L, C, N), Token),
@@ -112,15 +131,24 @@ unexpected(In) :-
     ( C == end_of_file -> Token = '' ; Token = C ),
     syntax_at(In, json, Token).
 
-space(' ').
-space('\t').
-space('\n').
-space('\r').
+space_code(32).
+space_code(9).
+space_code(10).
+space_code(13).
 
-skip_space(In, Out) :-
-    In = at(S, _, _, _, _),
-    peek_char(S, C),
-    ( space(C) -> advance(In, Next), skip_space(Next, Out) ; Out = In ).
+skip_space(at(S, PI, L, C, N), Out) :-
+    skip_space_loop(S, PI, L, C, N, Out).
+
+% 空白の連続で位置の at/5 を文字ごとに確保しない。
+skip_space_loop(S, PI, L, C, N, Out) :-
+    peek_code(S, Code),
+    (   space_code(Code)
+    ->  get_code(S, _),
+        N1 is N + 1,
+        ( Code =:= 10 -> L1 is L + 1, C1 = 1 ; L1 = L, C1 is C + 1 ),
+        skip_space_loop(S, PI, L1, C1, N1, Out)
+    ;   Out = at(S, PI, L, C, N)
+    ).
 
 % chars.cpp と同じく、改行は LF のみで、列と通算位置はスカラー値で数える。
 advance(at(S, PI, L, C, N), at(S, PI, L1, C1, N1)) :-
@@ -172,29 +200,37 @@ items(End, [Item|Rest], In, Out) :-
         Rest = []
     ).
 
-string_body(Atom, In, Out) :-
-    string_codes(Codes, In, Out),
+string_body(Atom, at(S, PI, L, C, N), Out) :-
+    string_codes(Codes, S, PI, L, C, N, Out),
     atom_codes(Atom, Codes).
 
-string_codes(Codes, In, Out) :-
-    look(C, In),
-    (   C =:= 0'"
-    ->  advance(In, Out),
-        Codes = []
-    ;   C < 32
-    ->  unexpected(In)
-    ;   C =:= 0'\\
-    ->  escaped(Code, In, Next),
+% 通常文字は第 1 引数インデックスで直接第 3 節へ入り、at/5 の確保と余分な分岐を避ける。
+% 制御文字と EOF は string_bad_char/6 へ逃がすため、通常文字に改行は含まれず行番号は変わらない。
+string_codes(Codes, S, PI, L, C, N, Out) :-
+    get_code(S, Code),
+    string_step(Code, Codes, S, PI, L, C, N, Out).
+
+string_step(0'", [], S, PI, L, C, N, at(S, PI, L, C1, N1)) :- !,
+    C1 is C + 1, N1 is N + 1.
+string_step(0'\\, [Code|Rest], S, PI, L, C, N, Out) :- !,
+    C1 is C + 1, N1 is N + 1,
+    escaped_after(Code, at(S, PI, L, C, N), at(S, PI, L, C1, N1),
+                  at(S, PI, L2, C2, N2)),
+    string_codes(Rest, S, PI, L2, C2, N2, Out).
+string_step(Code, Codes, S, PI, L, C, N, Out) :-
+    (   Code < 32
+    ->  string_bad_char(Code, S, PI, L, C, N)
+    ;   C1 is C + 1, N1 is N + 1,
         Codes = [Code|Rest],
-        string_codes(Rest, Next, Out)
-    ;   advance(In, Next),
-        Codes = [C|Rest],
-        string_codes(Rest, Next, Out)
+        string_codes(Rest, S, PI, L, C1, N1, Out)
     ).
 
+string_bad_char(Code, S, PI, L, C, N) :-
+    ( Code =:= -1 -> Token = '' ; char_code(Token, Code) ),
+    syntax_at(at(S, PI, L, C, N), json, Token).
+
 % バックスラッシュの位置を残し、孤立サロゲートの次の文字を誤って報告しない。
-escaped(Code, Start, End) :-
-    advance(Start, Next),
+escaped_after(Code, Start, Next, End) :-
     (   take(u, Next, Hex)
     ->  hex_quad(Unit, Digits, Hex, After),
         unicode_scalar(Unit, Digits, Start, Code, After, End)
@@ -298,22 +334,25 @@ float_value(Start, Int, Suffix, Original, Number) :-
 decimal(C) :-
     C >= 0'0, C =< 0'9.
 
-required_digits([D|Ds], Tail, In, Out) :-
-    look(D, In),
+required_digits([D|Ds], Tail, at(S, PI, L, C, N), Out) :-
+    peek_code(S, D),
     (   decimal(D)
-    ->  advance(In, Next),
-        digits(Ds, Tail, Next, Out)
-    ;   unexpected(In)
+    ->  get_code(S, _),
+        C1 is C + 1, N1 is N + 1,
+        digits_loop(Ds, Tail, S, PI, L, C1, N1, Out)
+    ;   unexpected(at(S, PI, L, C, N))
     ).
 
-digits(Codes, Tail, In, Out) :-
-    look(D, In),
+% 長い数の各桁で位置の at/5 を確保しない。数字に改行は無いため行番号は変わらない。
+digits_loop(Codes, Tail, S, PI, L, C, N, Out) :-
+    peek_code(S, D),
     (   decimal(D)
-    ->  advance(In, Next),
+    ->  get_code(S, _),
+        C1 is C + 1, N1 is N + 1,
         Codes = [D|Ds],
-        digits(Ds, Tail, Next, Out)
+        digits_loop(Ds, Tail, S, PI, L, C1, N1, Out)
     ;   Codes = Tail,
-        Out = In
+        Out = at(S, PI, L, C, N)
     ).
 
 % 不正な要素に出会っても途中まで書き込まないよう、出力前に値全体を検査する。
@@ -331,18 +370,25 @@ validate_value(Value, PI) :-
     ;   throw(error(type_error(json_value, Value), context(PI, _)))
     ).
 
+% 数だけ先に判定し、残りは鍵なし節の無い第 1 引数ディスパッチへ委ねて選択点と一時確保を省く。
+% 非循環かつ ground が確定済みのため、valid_pairs/1 と valid_array/1 だけで真のリスト検査を兼ねる。
 valid_value(Value) :-
-    (   Value == true -> true
-    ;   Value == false -> true
-    ;   Value == null -> true
-    ;   Value == [] -> true
-    ;   integer(Value) -> true
-    ;   float(Value) -> abs(Value) < inf
-    ;   Value = string(A) -> atom(A)
-    ;   Value = object(Pairs) -> is_list(Pairs), valid_pairs(Pairs)
-    ;   Value = [_|_] -> is_list(Value), valid_array(Value)
-    ;   fail
+    (   number(Value)
+    ->  ( integer(Value) -> true ; abs(Value) < inf )
+    ;   valid_term(Value)
     ).
+
+valid_term(true).
+valid_term(false).
+valid_term(null).
+valid_term([]).
+valid_term(string(A)) :-
+    atom(A).
+valid_term(object(Pairs)) :-
+    valid_pairs(Pairs).
+valid_term([Item|Rest]) :-
+    valid_value(Item),
+    valid_array(Rest).
 
 valid_pairs([]).
 valid_pairs([Key-Value|Rest]) :-
@@ -359,43 +405,42 @@ encode(Value, PI, Codes) :-
     validate_value(Value, PI),
     emit_value(Value, Codes, []).
 
-% validate_value/2 で形式が確定しているため、選択点を積まずに出力する。
+% validate_value/2 で形式が確定しているため、第 1 引数ディスパッチで選択点を積まずに出力する。
 emit_value(Value, Codes, Tail) :-
-    (   Value == true -> Codes = [0't,0'r,0'u,0'e|Tail]
-    ;   Value == false -> Codes = [0'f,0'a,0'l,0's,0'e|Tail]
-    ;   Value == null -> Codes = [0'n,0'u,0'l,0'l|Tail]
-    ;   Value == [] -> Codes = [0'[,0']|Tail]
-    ;   Value = string(A) -> emit_string(A, Codes, Tail)
-    ;   Value = object(Pairs) ->
-            Codes = [0'{|C1],
-            emit_pairs(Pairs, C1, C2),
-            C2 = [0'}|Tail]
-    ;   Value = [_|_] ->
-            Codes = [0'[|C1],
-            emit_array(Value, C1, C2),
-            C2 = [0']|Tail]
-    ;   number_codes(Value, Digits),
+    (   number(Value)
+    ->  number_codes(Value, Digits),
         append(Digits, Tail, Codes)
+    ;   emit_term(Value, Codes, Tail)
     ).
+
+emit_term(true, [0't,0'r,0'u,0'e|Tail], Tail).
+emit_term(false, [0'f,0'a,0'l,0's,0'e|Tail], Tail).
+emit_term(null, [0'n,0'u,0'l,0'l|Tail], Tail).
+emit_term([], [0'[,0']|Tail], Tail).
+emit_term(string(A), Codes, Tail) :-
+    emit_string(A, Codes, Tail).
+emit_term(object(Pairs), [0'{|C1], Tail) :-
+    emit_pairs(Pairs, C1, [0'}|Tail]).
+emit_term([Item|Rest], [0'[|C1], Tail) :-
+    emit_value(Item, C1, C2),
+    emit_array_rest(Rest, C2, [0']|Tail]).
 
 emit_pairs([], Tail, Tail).
 emit_pairs([Key-Value|Rest], Codes, Tail) :-
     emit_string(Key, Codes, [0':|C1]),
     emit_value(Value, C1, C2),
-    (   Rest == []
-    ->  C2 = Tail
-    ;   C2 = [0',|C3],
-        emit_pairs(Rest, C3, Tail)
-    ).
+    emit_pairs_rest(Rest, C2, Tail).
 
-emit_array([], Tail, Tail).
-emit_array([Item|Rest], Codes, Tail) :-
-    emit_value(Item, Codes, C1),
-    (   Rest == []
-    ->  C1 = Tail
-    ;   C1 = [0',|C2],
-        emit_array(Rest, C2, Tail)
-    ).
+emit_pairs_rest([], Tail, Tail).
+emit_pairs_rest([Key-Value|Rest], [0',|C1], Tail) :-
+    emit_string(Key, C1, [0':|C2]),
+    emit_value(Value, C2, C3),
+    emit_pairs_rest(Rest, C3, Tail).
+
+emit_array_rest([], Tail, Tail).
+emit_array_rest([Item|Rest], [0',|C1], Tail) :-
+    emit_value(Item, C1, C2),
+    emit_array_rest(Rest, C2, Tail).
 
 emit_string(A, [0'"|Codes], Tail) :-
     atom_codes(A, Raw),
@@ -415,41 +460,46 @@ emit_chars([C|Cs], Codes, Tail) :-
 
 % ストリームへ直接書き出し、文書全体のコード列をヒープに積まない。
 write_value(Value, S) :-
-    (   Value == true -> write(S, true)
-    ;   Value == false -> write(S, false)
-    ;   Value == null -> write(S, null)
-    ;   Value == [] -> write(S, '[]')
-    ;   Value = string(A) -> write_string(A, S)
-    ;   Value = object(Pairs) ->
-            put_code(S, 0'{),
-            write_pairs(Pairs, S),
-            put_code(S, 0'})
-    ;   Value = [_|_] ->
-            put_code(S, 0'[),
-            write_array(Value, S),
-            put_code(S, 0'])
-    ;   write(S, Value)
+    (   number(Value)
+    ->  write(S, Value)
+    ;   write_term_val(Value, S)
     ).
+
+write_term_val(true, S) :- write(S, true).
+write_term_val(false, S) :- write(S, false).
+write_term_val(null, S) :- write(S, null).
+write_term_val([], S) :- write(S, '[]').
+write_term_val(string(A), S) :- write_string(A, S).
+write_term_val(object(Pairs), S) :-
+    put_code(S, 0'{),
+    write_pairs(Pairs, S),
+    put_code(S, 0'}).
+write_term_val([Item|Rest], S) :-
+    put_code(S, 0'[),
+    write_value(Item, S),
+    write_array_rest(Rest, S),
+    put_code(S, 0']).
 
 write_pairs([], _).
 write_pairs([Key-Value|Rest], S) :-
     write_string(Key, S),
     put_code(S, 0':),
     write_value(Value, S),
-    (   Rest == []
-    ->  true
-    ;   put_code(S, 0',),
-        write_pairs(Rest, S)
-    ).
+    write_pairs_rest(Rest, S).
 
-write_array([], _).
-write_array([Item|Rest], S) :-
+write_pairs_rest([], _).
+write_pairs_rest([Key-Value|Rest], S) :-
+    put_code(S, 0',),
+    write_string(Key, S),
+    put_code(S, 0':),
+    write_value(Value, S),
+    write_pairs_rest(Rest, S).
+
+write_array_rest([], _).
+write_array_rest([Item|Rest], S) :-
+    put_code(S, 0',),
     write_value(Item, S),
-    (   Rest == []
-    ->  true
-    ;   put_code(S, 0',),
-        write_array(Rest, S)
-    ).
+    write_array_rest(Rest, S).
 
 write_string(A, S) :-
     put_code(S, 0'"),

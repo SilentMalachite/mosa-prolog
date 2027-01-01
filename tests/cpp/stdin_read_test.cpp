@@ -513,6 +513,32 @@ void check_bad_char_code_escape_nonblocking() {
   mosa_test::check(after_ok && !pipe.blocked(), "read c after closed numeric escapes succeeds");
 }
 
+// library(json): 自己区切り値は未閉鎖パイプでも末尾空白を待たずに返り、位置無しストリームでは呼び出しごとに数える。
+void check_json_open_pipe() {
+  LivePipeBuf pipe;
+  LivePipeScope scope(pipe);
+  auto machine = mosa::Machine::create();
+  const bool loaded = machine->query("use_module(library(json)).").kind == mosa::StopKind::Success;
+  mosa_test::check(loaded, "load library(json) for pipe check");
+  pipe.push("{\"a\":1}");
+  const bool first_ok =
+      machine->query("json_read(user_input, V), V == object([a-1]).").kind == mosa::StopKind::Success;
+  mosa_test::check(first_ok && !pipe.blocked(), "json_read object does not block on open pipe");
+  pipe.push("{\"b\":2}");
+  const bool second_ok =
+      machine->query("json_read(user_input, V), V == object([b-2]).").kind == mosa::StopKind::Success;
+  mosa_test::check(second_ok && !pipe.blocked(), "json_read adjacent object does not block on open pipe");
+  pipe.push("0\n [1,]");
+  const bool spot_ok =
+      machine
+          ->query("json_read(user_input, 0), "
+                  "catch(json_read(user_input, _), "
+                  "error(syntax_error(json), context(PI, syntax(stream(user_input, L, P, C), T))), true), "
+                  "[PI, L, P, C, T] == [json_read/2, 2, 5, 5, ']'].")
+          .kind == mosa::StopKind::Success;
+  mosa_test::check(spot_ok && !pipe.blocked(), "json_read user_input relative error spot");
+}
+
 }  // namespace
 
 int main() {
@@ -532,5 +558,6 @@ int main() {
   check_unconsumed_lookahead_splice();
   check_line_comment_conv_and_mid_bom();
   check_bad_char_code_escape_nonblocking();
+  check_json_open_pipe();
   return mosa_test::failures();
 }

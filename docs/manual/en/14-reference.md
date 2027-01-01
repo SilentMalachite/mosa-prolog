@@ -652,7 +652,7 @@ Errors give the token's line and column. On streams without positions, counting 
 | --- | --- |
 | `json_atom/2` | `json_atom(Value, Atom)` reads one complete JSON document from Atom. If Atom is a variable, it returns compact JSON. |
 | `json_codes/2` | `json_codes(Value, Codes)` does the same with a list of Unicode character codes. |
-| `json_read/2` | `json_read(S, Value)` reads one of the whitespace-separated values on text stream S. At the end it returns `end_of_file`. |
+| `json_read/2` | `json_read(S, Value)` reads one JSON value at a time from text stream S. Numbers, `true`, `false` and `null` need whitespace before another of them; objects, arrays and strings do not. At the end it returns `end_of_file`. |
 | `json_write/2` | `json_write(S, Value)` writes compact JSON to text stream S without a trailing newline. |
 
 ### `library(ordsets)`

@@ -193,3 +193,121 @@ test(json_write_binary_stream,
        close(S))), true).
 test(json_write_stream_before_value,
      (catch(json_write(123, bad), error(domain_error(stream_or_alias, 123), context(PI, _)), true), PI == json_write/2), true).
+
+% 自己区切り値の連続読み込みと json_write/2 との対称性、非自己区切り値の境界検査。
+test(json_read_adjacent_values,
+     setup_call_cleanup(open_string('{"a":1}{"b":2}[3]"hi"null{"c":4}1[5]true"ok"', S),
+      (json_read(S, A), json_read(S, B), json_read(S, C), json_read(S, D),
+       json_read(S, E), json_read(S, F), json_read(S, G), json_read(S, H),
+       json_read(S, I), json_read(S, J), json_read(S, K)),
+      close(S)),
+     solutions([(A = object([a-1]), B = object([b-2]), C = [3], D = string(hi),
+                 E = null, F = object([c-4]), G = 1, H = [5], I = true, J = string(ok), K = end_of_file)])).
+test(json_read_write_adjacent_roundtrip,
+     (with_output_to(atom(Text),
+       (current_output(O),
+        json_write(O, [string('😀\n'),0,false]),
+        json_write(O, null),
+        json_write(O, object([k-1])))),
+      setup_call_cleanup(open_string(Text, S),
+       (json_read(S, A), json_read(S, B), json_read(S, C), json_read(S, D)),
+       close(S))),
+     solutions([(A = [string('😀\n'),0,false], B = null, C = object([k-1]), D = end_of_file)])).
+test(json_read_adjacent_after_obj_bad,
+     setup_call_cleanup(open_string('{"a":1}x', S),
+      (json_read(S, V),
+       catch(json_read(S, _), error(syntax_error(json), context(PI, syntax(stream(S,L,P,C),T))), true),
+       [V,PI,L,P,C,T] == [object([a-1]),json_read/2,1,8,7,x]),
+      close(S)), true).
+test(json_atom_adjacent_error, json_atom(_, '{"a":1}{"b":2}'), error(syntax_error(json))).
+test(json_codes_adjacent_error, json_codes(_, "[1][2]"), error(syntax_error(json))).
+test(json_read_num_bad_sep,
+     setup_call_cleanup(open_string('123x', S), json_read(S, _), close(S)),
+     error(syntax_error(json))).
+test(json_read_num_minus_sep,
+     setup_call_cleanup(open_string('123-4', S), json_read(S, _), close(S)),
+     error(syntax_error(json))).
+test(json_read_num_bracket_sep,
+     setup_call_cleanup(open_string('123]', S), json_read(S, _), close(S)),
+     error(syntax_error(json))).
+test(json_read_true_digit_sep,
+     setup_call_cleanup(open_string('true1', S), json_read(S, _), close(S)),
+     error(syntax_error(json))).
+test(json_read_self_delim_eof_error,
+     (Path = 'tests/tmp/json_sd_eof_err.json',
+      write_tmp_text(Path, '{"a":1}'),
+      setup_call_cleanup(open(Path, read, S, [eof_action(error)]),
+       (json_read(S, A), json_read(S, B),
+        catch(json_read(S, _), error(permission_error(input, past_end_of_stream, S), context(PI, _)), true),
+        A == object([a-1]), B == end_of_file, PI == json_read/2),
+       close(S))), true).
+test(json_read_self_delim_eof_reset,
+     (Path = 'tests/tmp/json_sd_eof_reset.json',
+      write_tmp_text(Path, '{"a":1}'),
+      setup_call_cleanup(open(Path, read, S, [eof_action(reset)]),
+       (json_read(S, A), json_read(S, B), json_read(S, C)),
+       close(S))),
+     solutions([(A = object([a-1]), B = end_of_file, C = object([a-1]))])).
+
+% 文字列中の構文エラー位置と字面。
+test(json_raw_control_spot,
+     (catch(json_atom(_, '"x\ny"'),
+       error(syntax_error(json), context(PI, syntax(stream(_,L,P,C),T))), true),
+      [PI,L,P,C,T] == [json_atom/2,1,3,2,'\n']), true).
+test(json_unterminated_string_spot,
+     (catch(json_atom(_, '"x'),
+       error(syntax_error(json), context(PI, syntax(stream(_,L,P,C),T))), true),
+      [PI,L,P,C,T] == [json_atom/2,1,3,2,'']), true).
+test(json_bad_escape_spot,
+     (catch(json_atom(_, '"\\x20"'),
+       error(syntax_error(json), context(PI, syntax(stream(_,L,P,C),T))), true),
+      [PI,L,P,C,T] == [json_atom/2,1,3,2,x]), true).
+test(json_dangling_backslash_spot,
+     (catch(json_atom(_, '"\\'),
+       error(syntax_error(json), context(PI, syntax(stream(_,L,P,C),T))), true),
+      [PI,L,P,C,T] == [json_atom/2,1,3,2,'']), true).
+
+% 閉じたストリーム、不正 UTF-8、位置を持たないストリームの回帰テスト。
+write_tmp_bytes(Path, Bytes) :-
+    setup_call_cleanup(open(Path, write, W, [type(binary)]), write_bytes(Bytes, W), close(W)).
+
+write_bytes([], _).
+write_bytes([B|Bs], W) :-
+    put_byte(W, B),
+    write_bytes(Bs, W).
+
+test(json_read_closed_stream,
+     (open_string('1', S), close(S),
+      catch(json_read(S, _), error(existence_error(stream, S), context(PI, _)), true),
+      PI == json_read/2), true).
+test(json_write_closed_stream,
+     (Path = 'tests/tmp/json_closed_w.json',
+      open(Path, write, S), close(S),
+      catch(json_write(S, true), error(existence_error(stream, S), context(PI, _)), true),
+      PI == json_write/2), true).
+test(json_read_invalid_utf8_error,
+     (Path = 'tests/tmp/json_bad_utf8_err.json',
+      write_tmp_bytes(Path, [34,128,34]),
+      setup_call_cleanup(open(Path, read, S),
+       (catch(json_read(S, _), error(representation_error(character), context(PI, _)), true),
+        PI == json_read/2),
+       close(S))), true).
+test(json_read_invalid_utf8_replace,
+     (Path = 'tests/tmp/json_bad_utf8_rep.json',
+      write_tmp_bytes(Path, [34,128,34]),
+      current_prolog_flag(invalid_utf8, Old),
+      setup_call_cleanup(set_prolog_flag(invalid_utf8, replace),
+       setup_call_cleanup(open(Path, read, S),
+        (json_read(S, string(A)), atom_codes(A, [0xfffd])),
+        close(S)),
+       set_prolog_flag(invalid_utf8, Old))), true).
+test(json_read_no_position_spot,
+     (Path = 'tests/tmp/json_nopos.json',
+      write_tmp_text(Path, '0\n [1,]'),
+      setup_call_cleanup(open(Path, read, S, [reposition(false)]),
+       (\+ stream_property(S, position(_)),
+        json_read(S, 0),
+        catch(json_read(S, _),
+         error(syntax_error(json), context(PI, syntax(stream(S,L,P,C),T))), true),
+        [PI,L,P,C,T] == [json_read/2,2,5,5,']']),
+       close(S))), true).
