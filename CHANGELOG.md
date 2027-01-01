@@ -5,6 +5,18 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
+## 0.6.0 (2027-01-02)
+
+This release adds three pure-Prolog standard libraries for JSON data interchange and 2D graphics (`library(json)`, `library(svg)`, and `library(html_canvas)`), with full interpreter/`mosac` parity and bounded streaming output.
+
+### Added
+
+- **`library(json)`** ([Chapter 12](docs/manual/en/12-modules-libraries.md), [Chapter 14](docs/manual/en/14-reference.md)): Pure-Prolog RFC 8259 JSON parser and serializer (`json_atom/2`, `json_codes/2`, `json_read/2`, `json_write/2`). Supports UTF-16 surrogate pairs, self-delimiting sequential reads on open streams, syntax errors with token line/column/character positions, pre-write validation of the full term, and direct streaming output within an 8 MiB heap budget.
+- **`library(svg)`** ([Chapter 12](docs/manual/en/12-modules-libraries.md), [Chapter 14](docs/manual/en/14-reference.md)): Pure-Prolog declarative 2D vector graphics library emitting SVG 1.1 XML (`svg_atom/2`, `svg_codes/2`, `svg_write/2`, `svg_file/2`). Supports basic shapes, structured path commands, groups, `defs`, linear/radial gradients, transforms, and generic `element/3` with `text_node/1` children; validates the entire document before writing (rejecting cyclic/unbound terms, disallowed XML control characters, non-ASCII QNames, and duplicate/reserved attributes), escapes XML special characters, and streams directly without interning temporary atoms.
+- **`library(html_canvas)`** ([Chapter 12](docs/manual/en/12-modules-libraries.md), [Chapter 14](docs/manual/en/14-reference.md)): Pure-Prolog self-contained HTML viewer generator (`html_canvas_atom/2`, `html_canvas_codes/2`, `html_canvas_write/2`, `html_canvas_file/2`) with zero external dependencies. Supports static Canvas 2D scenes (`canvas/3,4`), multi-frame animations with playback controls (`animation/3,4`), and embedded SVG viewers (`svg_view/1,2`), featuring pan, zoom, coordinate readout, grid overlay, light/dark themes, PNG/SVG export, IEEE-754 double-range validation, and single-pass direct JSON streaming with `<script>`-boundary escaping.
+
+See the [Japanese release notes](CHANGELOG.ja.md) and [installation instructions](docs/manual/en/02-install.md).
+
 ## 0.5.9 (2026-12-30)
 
 This maintenance release strengthens file-overwrite protection, memory-budget enforcement, ISO/module conformance, and cross-platform stability across `mosa`, `mosac`, `mosatest`, and the standard libraries.

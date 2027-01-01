@@ -6,6 +6,18 @@
 
 Mosa Prolog の主な変更点をまとめています。動作環境とインストール手順は [マニュアル第 2 章](docs/manual/ja/02-install.md) を参照してください。
 
+## 0.6.0（2027-01-02）
+
+JSON の読み書きと 2D グラフィクス出力のための純 Prolog 標準ライブラリ 3 種（`library(json)`・`library(svg)`・`library(html_canvas)`）を追加したリリースです。いずれも `mosa` と `mosac` で完全に一致し、直接ストリーム出力により省メモリで動作します。
+
+### 追加
+
+- **`library(json)`**（[マニュアル第 12 章](docs/manual/ja/12-modules-libraries.md)・[第 14 章](docs/manual/ja/14-reference.md)）: RFC 8259 準拠の純 Prolog JSON パーサ・シリアライザ（`json_atom/2`・`json_codes/2`・`json_read/2`・`json_write/2`）を追加しました。UTF-16 サロゲート対の復元、未閉鎖ストリームからの自己区切り連続読込、トークンの行・列・文字位置付き構文エラー、書き出し前の全体検証、および 8 MiB ヒープ上限でも動作する直接ストリーム出力を備えます。
+- **`library(svg)`**（[マニュアル第 12 章](docs/manual/ja/12-modules-libraries.md)・[第 14 章](docs/manual/ja/14-reference.md)）: 宣言的な Prolog 項から SVG 1.1 の XML を生成する純 Prolog 2D ベクタ描画ライブラリ（`svg_atom/2`・`svg_codes/2`・`svg_write/2`・`svg_file/2`）を追加しました。基本図形、構造化パスコマンド、グループ、`defs`、線形／放射グラデーション、`transform`、汎用 `element/3`（`text_node/1` 対応）を扱えます。書き出し前に文書全体を検証し（循環項・未束縛・XML 禁止制御文字・ASCII 外の QName・固定／重複属性を拒否）、XML エスケープと一時アトムを作らない直接ストリーム出力を行います。
+- **`library(html_canvas)`**（[マニュアル第 12 章](docs/manual/ja/12-modules-libraries.md)・[第 14 章](docs/manual/ja/14-reference.md)）: 外部依存のない自己完結型 HTML ビューアを生成する純 Prolog ライブラリ（`html_canvas_atom/2`・`html_canvas_codes/2`・`html_canvas_write/2`・`html_canvas_file/2`）を追加しました。Canvas 2D 静止画（`canvas/3,4`）、再生操作付きアニメーション（`animation/3,4`）、埋め込み SVG ビューア（`svg_view/1,2`）に対応し、パン・ズーム・論理座標表示・グリッド表示・ライト／ダークテーマ・PNG/SVG 保存、IEEE-754 倍精度範囲検証、および `<script>` 境界エスケープ込みの直接ストリーム JSON 出力を備えます。
+
+[英語版の変更履歴](CHANGELOG.md)と[インストール手順](docs/manual/ja/02-install.md)も参照してください。
+
 ## 0.5.9（2026-12-30）
 
 `mosa`・`mosac`・`mosatest`・標準ライブラリの全般にわたり、既存ファイルの上書き保護、メモリ予算管理、ISO・モジュール準拠、および各 OS での安定性を強化した保守リリースです。

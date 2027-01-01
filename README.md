@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 [![CI](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml)
 [![ISO conformance](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FSilentMalachite%2Fmosa-prolog%2Fmain%2Fdocs%2Fconformance.json)](https://github.com/SilentMalachite/mosa-prolog/blob/main/docs/conformance.md)
-[![Version](https://img.shields.io/badge/version-0.5.9-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Mosa Prolog is an ISO/IEC 13211-1 Prolog system written in C++20.
@@ -15,13 +15,13 @@ Mosa Prolog is an ISO/IEC 13211-1 Prolog system written in C++20.
 
 ## Install
 
-Download Mosa Prolog 0.5.9 from the [Releases page](https://github.com/SilentMalachite/mosa-prolog/releases):
+Download Mosa Prolog 0.6.0 from the [Releases page](https://github.com/SilentMalachite/mosa-prolog/releases):
 
 | Platform | Package | Requirements |
 | --- | --- | --- |
-| macOS (Apple Silicon) | `mosa-0.5.9-macos-arm64.tar.gz` | macOS 26 or later |
-| Linux (x86_64) | `mosa-0.5.9-linux-x86_64.tar.gz` | glibc of Ubuntu 24.04 or later |
-| Windows (x64) | `mosa-0.5.9-windows-x86_64.zip` | Windows 10 22H2+ / 11 (Smart App Control off) |
+| macOS (Apple Silicon) | `mosa-0.6.0-macos-arm64.tar.gz` | macOS 26 or later |
+| Linux (x86_64) | `mosa-0.6.0-linux-x86_64.tar.gz` | glibc of Ubuntu 24.04 or later |
+| Windows (x64) | `mosa-0.6.0-windows-x86_64.zip` | Windows 10 22H2+ / 11 (Smart App Control off) |
 
 Unpack the archive and add its `bin` folder to your `PATH`. Because the packages are not signed, see [Chapter 2 of the manual](docs/manual/en/02-install.md) for step-by-step installation (including macOS quarantine removal and Windows SmartScreen).
 
@@ -92,7 +92,7 @@ Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.3
 - [CHANGELOG](CHANGELOG.md) — release notes and known limits
 - [Specification](docs/SPEC.md) — language specification and architecture
 - [Benchmarks](docs/bench.md) — `mosa` vs. `mosac` performance (up to 16.9× speedup) and GC memory stability
-- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,558/7,558)
+- [Conformance](docs/conformance.md) & [Interpreter/Compiler Agreement](docs/agreement.md) — 99.3% ISO conformance and zero interpreter/`mosac` diff mismatches (7,763/7,763)
 
 ## License
 

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SilentMalachite/mosa-prolog/actions/workflows/ci.yml)
 [![ISO conformance](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FSilentMalachite%2Fmosa-prolog%2Fmain%2Fdocs%2Fconformance.json)](https://github.com/SilentMalachite/mosa-prolog/blob/main/docs/conformance.md)
-[![Version](https://img.shields.io/badge/version-0.5.9-blue)](CHANGELOG.ja.md)
+[![Version](https://img.shields.io/badge/version-0.6.0-blue)](CHANGELOG.ja.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 この文書は [英語版](README.md) の日本語訳です。食い違うときは英語版に従います。
@@ -17,13 +17,13 @@ Mosa Prolog は、C++20 で実装された ISO/IEC 13211-1 準拠の Prolog 処�
 
 ## インストール
 
-[Releases ページ](https://github.com/SilentMalachite/mosa-prolog/releases) から Mosa Prolog 0.5.9 のパッケージをダウンロードしてください。
+[Releases ページ](https://github.com/SilentMalachite/mosa-prolog/releases) から Mosa Prolog 0.6.0 のパッケージをダウンロードしてください。
 
 | OS | パッケージ | 動作環境 |
 | --- | --- | --- |
-| macOS（Apple Silicon） | `mosa-0.5.9-macos-arm64.tar.gz` | macOS 26 以降 |
-| Linux（x86_64） | `mosa-0.5.9-linux-x86_64.tar.gz` | Ubuntu 24.04 相当以降の glibc |
-| Windows（x64） | `mosa-0.5.9-windows-x86_64.zip` | Windows 10 22H2 以降 / Windows 11（Smart App Control 無効） |
+| macOS（Apple Silicon） | `mosa-0.6.0-macos-arm64.tar.gz` | macOS 26 以降 |
+| Linux（x86_64） | `mosa-0.6.0-linux-x86_64.tar.gz` | Ubuntu 24.04 相当以降の glibc |
+| Windows（x64） | `mosa-0.6.0-windows-x86_64.zip` | Windows 10 22H2 以降 / Windows 11（Smart App Control 無効） |
 
 アーカイブを展開し、中の `bin` フォルダを `PATH` に追加します。パッケージには署名がないため、展開・`PATH` 設定・macOS の隔離属性解除や Windows の SmartScreen への対処などの詳しい手順は [マニュアル第 2 章](docs/manual/ja/02-install.md) を参照してください。
 
@@ -95,7 +95,7 @@ Apple M1 Max（macOS 27.3、Apple Clang 21.0.0、Release ビルド）で、`mosa
 - [CHANGELOG](CHANGELOG.ja.md) — リリースノートと既知の制限
 - [仕様書](docs/SPEC.ja.md) — 言語仕様とアーキテクチャ
 - [ベンチマーク](docs/bench.ja.md) — 最大 16.9 倍など、`mosa` と `mosac` の性能比較と GC メモリ安定性
-- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,558/7,558）
+- [適合性](docs/conformance.md)・[インタプリタ／コンパイラ一致報告](docs/agreement.md) — ISO 99.3% 準拠、インタプリタと `mosac` の差分テスト不一致ゼロ（7,763/7,763）
 
 ## ライセンス
 
