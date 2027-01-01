@@ -187,6 +187,8 @@ Mosa には次のライブラリが付いてきます。どれも `use_module(li
 | `format` | `format/1`、`format/2`、`format/3` |
 | `strings` | `atomic_list_concat/2`、`atomic_list_concat/3`、`split_atom/4`、`upcase_atom/2` |
 | `json` | `json_atom/2`、`json_codes/2`、`json_read/2`、`json_write/2` |
+| `svg` | `svg_atom/2`、`svg_codes/2`、`svg_write/2`、`svg_file/2` |
+| `html_canvas` | `html_canvas_atom/2`、`html_canvas_codes/2`、`html_canvas_write/2`、`html_canvas_file/2` |
 | `dcg` | `expand_term/2` |
 | `japanese` | `ひらがな_カタカナ/2`、`全角_半角/2`、`読み幅/2` |
 | `pairs` | `pairs_keys_values/3`、`pairs_keys/2`、`pairs_values/2`、`group_pairs_by_key/2`、`transpose_pairs/2` |

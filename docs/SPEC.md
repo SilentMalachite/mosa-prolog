@@ -194,6 +194,8 @@ Libraries are written in Prolog and searched in `$MOSA_LIB` and `lib/` next to t
 | `library(format)` | `format/1,2,3` (`~w`, `~p`, `~q`, `~k`, `~W`, `~a`, `~d`, `~D`, `~r`, `~R`, `~f`, `~e`, `~E`, `~g`, `~G`, `~s`, `~c`, `~i`, `~n`, `~N`, `~t`, `~\|`, `~+`) |
 | `library(strings)` | `atomic_list_concat/2,3`, `split_atom/4`, `upcase_atom/2` |
 | `library(json)` | `json_atom/2`, `json_codes/2`, `json_read/2`, `json_write/2` |
+| `library(svg)` | `svg_atom/2`, `svg_codes/2`, `svg_write/2`, `svg_file/2` |
+| `library(html_canvas)` | `html_canvas_atom/2`, `html_canvas_codes/2`, `html_canvas_write/2`, `html_canvas_file/2` |
 | `library(dcg)` | `expand_term/2` |
 | `library(japanese)` | `ひらがな_カタカナ/2`, `全角_半角/2`, `読み幅/2` |
 | `library(pairs)` | `pairs_keys_values/3`, `pairs_keys/2`, `pairs_values/2`, `group_pairs_by_key/2`, `transpose_pairs/2`, `map_list_to_pairs/3` |

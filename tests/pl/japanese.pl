@@ -294,3 +294,19 @@ test(ja_dispatch_fallback_num, 案内(999, V), solutions([V = 汎用1, V = 汎�
 
 test(ja_json_roundtrip, (json_atom(V, '{"姓":"\\uD842\\uDFB7野","名":"太郎"}'), json_atom(V, A)),
      solutions([(V = object([姓-string('𠮷野'),名-string(太郎)]), A = '{"姓":"𠮷野","名":"太郎"}')])).
+
+:- use_module(library(svg)).
+:- use_module(library(html_canvas)).
+test(ja_svg_text_emoji,
+     svg_atom(svg(120, 40, [text(10, 25, '𠮷野太郎😀', [])]), A),
+     solutions([A = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" viewBox="0 0 120 40"><text x="10" y="25">𠮷野太郎😀</text></svg>'])).
+test(ja_html_canvas_animation,
+     (html_canvas_atom(animation(120, 60, [title('軌道😀')],
+                       [frame('第1コマ 吉野', [text(8, 20, '𠮷野', [])])]), H),
+      sub_atom(H, _, _, _, '<title>軌道😀</title>'),
+      sub_atom(H, _, _, _, '"label":"第1コマ 吉野"'),
+      sub_atom(H, _, _, _, '"text":"𠮷野"')), true).
+test(ja_html_canvas_svg_view,
+     (html_canvas_atom(svg_view([title('図形表示')], svg(40, 20, [title('日本語')])), H),
+      sub_atom(H, _, _, _, '<title>図形表示</title>'),
+      sub_atom(H, _, _, _, '日本語')), true).

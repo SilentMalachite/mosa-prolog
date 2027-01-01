@@ -638,6 +638,25 @@ true.
 | `format/2` | `format(F, Args)`: writes F, with the elements of the list Args in place of its directives. |
 | `format/3` | `format(S, F, Args)`: the same on the stream S. |
 
+### `library(html_canvas)`
+
+Generates a self-contained HTML viewer using `<canvas>` or an embedded `<svg>` document, with no external dependencies.
+The viewer supports pan, zoom, coordinate readout, grid toggle, light/dark themes, animation playback controls, and PNG or SVG download.
+Scenes are `canvas(W, H, Commands)`, `canvas(W, H, Options, Commands)`, `animation(W, H, Frames)`, `animation(W, H, Options, Frames)`, `svg_view(SvgDoc)`, or `svg_view(Options, SvgDoc)`.
+Frames are `frame(Commands)`, `frame(Label, Commands)`, or `frame(Label, DurationMs, Commands)`.
+Options include `title/1`, `background/1`, `fps/1`, `loop/1`, `grid/1`, `controls/1`, and `theme/1` (`light` or `dark`).
+Commands include `clear`, `clear/1`, `rect/5`, `circle/4`, `ellipse/5`, `line/5`, `polyline/2`, `polygon/2`, `arc/6`, `bezier/9`, `quad/7`, `path/2`, `text/4`, and `group/2`.
+The entire scene is validated before any output is written. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid scenes raise `type_error(html_canvas_scene, Scene)`.
+Embedded JSON escapes `<`, `>`, `&`, U+2028, and U+2029 so values cannot break out of the `<script>` tag.
+
+<!-- predicates: html_canvas -->
+| Predicate | What it does |
+| --- | --- |
+| `html_canvas_atom/2` | `html_canvas_atom(Scene, Atom)` serializes Scene as a complete HTML viewer document into Atom. |
+| `html_canvas_codes/2` | `html_canvas_codes(Scene, Codes)` does the same into a list of Unicode character codes. |
+| `html_canvas_write/2` | `html_canvas_write(S, Scene)` writes the HTML viewer directly to text stream S without a trailing newline. |
+| `html_canvas_file/2` | `html_canvas_file(Path, Scene)` validates Scene first, then writes the HTML viewer as UTF-8 to Path. |
+
 ### `library(json)`
 
 `json_atom(V, '{"tags":["mosa",null]}')` gives `V = object([tags-[string(mosa),null]])`.
@@ -702,6 +721,22 @@ Errors give the token's line and column. On streams without positions, counting 
 | `atomic_list_concat/3` | `atomic_list_concat(L, Sep, A)`: joins them with Sep between them. With L unbound, splits A at each Sep. |
 | `split_atom/4` | `split_atom(Text, Seps, Pad, Parts)`: splits Text at each character of Seps, and removes the characters of Pad around each part. |
 | `upcase_atom/2` | The atom with its letters made capital. |
+
+### `library(svg)`
+
+Serializes declarative Prolog terms to SVG 1.1 XML, escaping `&`, `<`, `>`, `"`, and `'` automatically.
+Documents are `svg(Width, Height, Elements)` or `svg(Width, Height, Attrs, Elements)` with positive finite dimensions; `xmlns` and `viewBox` are added when omitted.
+Elements include `rect/5`, `circle/4`, `ellipse/5`, `line/5`, `polyline/2`, `polygon/2`, `path/2`, `text/4`, `group/2`, `defs/1`, `use/4`, `title/1`, `linear_gradient/6`, `radial_gradient/5`, and generic `element/3` (with `text_node/1` children).
+Attributes are arity-1 compound terms `Name(Value)` with unique valid XML names; `transform` also accepts a list of `translate`, `rotate`, `scale`, `skew_x`, `skew_y`, and `matrix` terms.
+The entire document is validated before writing. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid documents (including disallowed XML control characters) raise `type_error(svg_document, Doc)`.
+
+<!-- predicates: svg -->
+| Predicate | What it does |
+| --- | --- |
+| `svg_atom/2` | `svg_atom(Doc, Atom)` serializes the SVG document Doc into Atom. |
+| `svg_codes/2` | `svg_codes(Doc, Codes)` does the same into a list of Unicode character codes. |
+| `svg_write/2` | `svg_write(S, Doc)` writes Doc directly to text stream S without a trailing newline. |
+| `svg_file/2` | `svg_file(Path, Doc)` validates Doc first, then writes it as UTF-8 to Path. |
 
 ### `library(dcg)`
 

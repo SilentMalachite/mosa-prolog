@@ -583,6 +583,25 @@ true.
 | `format/2` | `format(F, Args)`: F を書きます。指示のところには、リスト Args の要素を書きます。 |
 | `format/3` | `format(S, F, Args)`: 同じことをストリーム S に行います。 |
 
+### `library(html_canvas)`
+
+外部依存のない自己完結型 HTML ビューア（`<canvas>` または埋め込み `<svg>`）を生成します。
+ビューアはパン、ズーム、論理座標表示、グリッド切替、ライト／ダークテーマ、アニメーション再生操作、PNG・SVG 保存を備えます。
+シーンは `canvas(W, H, Commands)`、`canvas(W, H, Options, Commands)`、`animation(W, H, Frames)`、`animation(W, H, Options, Frames)`、`svg_view(SvgDoc)`、`svg_view(Options, SvgDoc)` です。
+フレームは `frame(Commands)`、`frame(Label, Commands)`、`frame(Label, DurationMs, Commands)` です。
+オプションは `title/1`、`background/1`、`fps/1`、`loop/1`、`grid/1`、`controls/1`、`theme/1`（`light` または `dark`）です。
+コマンドは `clear`、`clear/1`、`rect/5`、`circle/4`、`ellipse/5`、`line/5`、`polyline/2`、`polygon/2`、`arc/6`、`bezier/9`、`quad/7`、`path/2`、`text/4`、`group/2` です。
+書き出し前にシーン全体を検証し、循環項は `resource_error(cyclic_term)`、未束縛を含む項は `instantiation_error`、不正なシーンは `type_error(html_canvas_scene, Scene)` を送出します。
+埋め込み JSON では `<`、`>`、`&`、U+2028、U+2029 をエスケープし、`<script>` タグ境界を壊さないようにします。
+
+<!-- predicates: html_canvas -->
+| 述語 | すること |
+| --- | --- |
+| `html_canvas_atom/2` | `html_canvas_atom(Scene, Atom)` は Scene を完全な HTML ビューア文書として Atom に返します。 |
+| `html_canvas_codes/2` | `html_canvas_codes(Scene, Codes)` は Unicode の文字コードのリストで同じことをします。 |
+| `html_canvas_write/2` | `html_canvas_write(S, Scene)` は末尾の改行を付けずにテキストストリーム S へ直接 HTML ビューアを書きます。 |
+| `html_canvas_file/2` | `html_canvas_file(Path, Scene)` は先に Scene を検証してから、UTF-8 で Path に HTML ビューアを書きます。 |
+
 ### `library(json)`
 
 `json_atom(V, '{"tags":["mosa",null]}')` の答えは `V = object([tags-[string(mosa),null]])` です。
@@ -647,6 +666,22 @@ JSON の構文に誤りがある場合やサロゲートが対になっていな
 | `atomic_list_concat/3` | `atomic_list_concat(L, Sep, A)`: 間に Sep をはさんでつなぎます。L に値がなければ、A を Sep のところで分けます。 |
 | `split_atom/4` | `split_atom(Text, Seps, Pad, Parts)`: Text を Seps のどの文字のところでも分け、分けたものの前後から Pad の文字を除きます。 |
 | `upcase_atom/2` | 原子の英字などを大文字にしたものです。 |
+
+### `library(svg)`
+
+宣言的な Prolog 項を SVG 1.1 の XML として書き出し、`&`、`<`、`>`、`"`、`'` を自動でエスケープします。
+文書は `svg(Width, Height, Elements)` または `svg(Width, Height, Attrs, Elements)` で、幅と高さは正の有限数です。`xmlns` と `viewBox` は省略すると自動付与されます。
+要素は `rect/5`、`circle/4`、`ellipse/5`、`line/5`、`polyline/2`、`polygon/2`、`path/2`、`text/4`、`group/2`、`defs/1`、`use/4`、`title/1`、`linear_gradient/6`、`radial_gradient/5`、および汎用 `element/3`（子に `text_node/1` も可）です。
+属性は重複のない有効な XML 名を持つアリティ 1 の複合項 `Name(Value)` です。`transform` には `translate`・`rotate`・`scale`・`skew_x`・`skew_y`・`matrix` のリストも渡せます。
+書き出し前に文書全体を検証し、循環項は `resource_error(cyclic_term)`、未束縛を含む項は `instantiation_error`、不正な文書（XML 禁止制御文字を含む）は `type_error(svg_document, Doc)` を送出します。
+
+<!-- predicates: svg -->
+| 述語 | すること |
+| --- | --- |
+| `svg_atom/2` | `svg_atom(Doc, Atom)` は SVG 文書 Doc を Atom に書き出します。 |
+| `svg_codes/2` | `svg_codes(Doc, Codes)` は Unicode の文字コードのリストで同じことをします。 |
+| `svg_write/2` | `svg_write(S, Doc)` は末尾の改行を付けずにテキストストリーム S へ直接 Doc を書きます。 |
+| `svg_file/2` | `svg_file(Path, Doc)` は先に Doc を検証してから、UTF-8 で Path に書きます。 |
 
 ### `library(dcg)`
 
