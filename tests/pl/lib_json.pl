@@ -87,5 +87,109 @@ test(json_cyclic, (X = [X], json_atom(X, _)), error(resource_error(cyclic_term))
 test(json_bad_key, json_atom(object([1-null]), _), error(type_error(json_value, _))).
 test(json_bad_string, json_atom(string(1), _), error(type_error(json_value, _))).
 test(json_bad_list, json_atom([1|x], _), error(type_error(json_value, _))).
+test(json_bad_object, json_atom(object(x), _), error(type_error(json_value, _))).
+test(json_bad_pair, json_atom(object([x]), _), error(type_error(json_value, _))).
+test(json_bad_object_tail, json_atom(object([a-1|x]), _), error(type_error(json_value, _))).
 test(json_inf, json_atom(1.0Inf, _), error(type_error(json_value, _))).
 test(json_nan, json_codes(1.5NaN, _), error(type_error(json_value, _))).
+
+% Unicode・数値の境界値と決定性。
+test(json_surrogate_bounds,
+     (json_atom([string(A),string(B)], '["\\uD800\\uDC00","\\uDBFF\\uDFFF"]'),
+      atom_codes(A, [0x10000]), atom_codes(B, [0x10ffff])), true).
+test(json_del_char,
+     (atom_codes(A, [127]), json_atom(string(A), J), json_atom(string(B), J), A == B), true).
+test(json_neg_zero_roundtrip, (json_atom(V, '-0.0'), json_atom(V, A), A == '-0.0'), true).
+test(json_underflow, (json_atom(V, '[1e-400,-1e-400,0e400]'), json_atom(V, A), A == '[0.0,-0.0,0.0]'), true).
+test(json_write_det,
+     (setup_call_cleanup(true,
+       with_output_to(atom(A), (current_output(S), json_write(S, object([a-[1,true,string('x\n')],b-object([])])))),
+       Done = yes),
+      Done == yes, A == '{"a":[1,true,"x\\n"],"b":{}}'), true).
+test(json_atom_write_det,
+     (setup_call_cleanup(true,
+       json_atom(object([a-[1,true,string('x\n')],b-object([])]), A),
+       Done = yes),
+      Done == yes, A == '{"a":[1,true,"x\\n"],"b":{}}'), true).
+
+% EOF 消費と eof_action(error/reset) の振る舞い（read/2 と揃える）。
+drain_stream(S) :-
+    get_char(S, C),
+    ( C == end_of_file -> true ; drain_stream(S) ).
+
+write_tmp_text(Path, Text) :-
+    setup_call_cleanup(open(Path, write, W), write(W, Text), close(W)).
+
+test(json_read_eof_past,
+     setup_call_cleanup(open_string('', S),
+      (json_read(S, V), V == end_of_file, stream_property(S, end_of_stream(past))),
+      close(S)), true).
+test(json_read_eof_error,
+     (Path = 'tests/tmp/json_eof_err.json',
+      write_tmp_text(Path, ' '),
+      setup_call_cleanup(open(Path, read, S, [eof_action(error)]),
+       (json_read(S, A),
+        catch(json_read(S, _), error(permission_error(input, past_end_of_stream, S), context(PI, _)), true),
+        A == end_of_file, PI == json_read/2),
+       close(S))), true).
+test(json_read_eof_reset,
+     (Path = 'tests/tmp/json_eof_reset.json',
+      write_tmp_text(Path, ' 1 '),
+      setup_call_cleanup(open(Path, read, S, [eof_action(reset)]),
+       (json_read(S, A), json_read(S, B), json_read(S, C),
+        stream_property(S, position(Pos))),
+       close(S)),
+      Pos == stream_position(2, 1, 3)),
+     solutions([(A = 1, B = end_of_file, C = 1)])).
+test(json_read_eof_reset_spot,
+     (Path = 'tests/tmp/json_eof_reset_spot.json',
+      write_tmp_text(Path, ' [1,]'),
+      setup_call_cleanup(open(Path, read, S, [eof_action(reset)]),
+       (drain_stream(S),
+        catch(json_read(S, _),
+         error(syntax_error(json), context(PI, syntax(stream(S, L, P, C), T))), true),
+        [PI, L, P, C, T] == [json_read/2, 1, 5, 4, ']']),
+       close(S))), true).
+
+% 公開述語ごとの例外 context(PI, _) の一貫性。
+test(json_atom_bad_type,
+     (catch(json_atom(_, 123), error(type_error(atom, 123), context(PI, _)), true), PI == json_atom/2), true).
+test(json_codes_bad_type,
+     (catch(json_codes(_, not_list), error(type_error(list, not_list), context(PI, _)), true), PI == json_codes/2), true).
+test(json_codes_improper,
+     (catch(json_codes(_, [49|x]), error(type_error(list, [49|x]), context(PI, _)), true), PI == json_codes/2), true).
+test(json_codes_partial_in,
+     (catch(json_codes(_, [49|_]), error(instantiation_error, context(PI, _)), true), PI == json_codes/2), true).
+test(json_codes_cyclic_in,
+     (X = [49|X], catch(json_codes(_, X), error(type_error(list, _), context(PI, _)), true), PI == json_codes/2), true).
+test(json_codes_bad_elem,
+     (catch(json_codes(_, [a]), error(type_error(integer, a), context(PI, _)), true), PI == json_codes/2), true).
+test(json_codes_surrogate_in,
+     (catch(json_codes(_, [0xd800]), error(representation_error(character_code), context(PI, _)), true), PI == json_codes/2), true).
+test(json_read_bad_stream,
+     (catch(json_read(123, _), error(domain_error(stream_or_alias, 123), context(PI, _)), true), PI == json_read/2), true).
+test(json_read_var_stream,
+     (catch(json_read(_, _), error(instantiation_error, context(PI, _)), true), PI == json_read/2), true).
+test(json_read_output_stream,
+     (catch(json_read(user_output, _), error(permission_error(input, stream, user_output), context(PI, _)), true), PI == json_read/2), true).
+test(json_read_binary_stream,
+     (Path = 'tests/tmp/json_bin_r.bin',
+      setup_call_cleanup(open(Path, write, W, [type(binary)]), true, close(W)),
+      setup_call_cleanup(open(Path, read, S, [type(binary)]),
+       (catch(json_read(S, _), error(permission_error(input, binary_stream, S), context(PI, _)), true),
+        PI == json_read/2),
+       close(S))), true).
+test(json_write_bad_stream,
+     (catch(json_write(123, true), error(domain_error(stream_or_alias, 123), context(PI, _)), true), PI == json_write/2), true).
+test(json_write_var_stream,
+     (catch(json_write(_, true), error(instantiation_error, context(PI, _)), true), PI == json_write/2), true).
+test(json_write_input_stream,
+     (catch(json_write(user_input, true), error(permission_error(output, stream, user_input), context(PI, _)), true), PI == json_write/2), true).
+test(json_write_binary_stream,
+     (Path = 'tests/tmp/json_bin_w.bin',
+      setup_call_cleanup(open(Path, write, S, [type(binary)]),
+       (catch(json_write(S, true), error(permission_error(output, binary_stream, S), context(PI, _)), true),
+        PI == json_write/2),
+       close(S))), true).
+test(json_write_stream_before_value,
+     (catch(json_write(123, bad), error(domain_error(stream_or_alias, 123), context(PI, _)), true), PI == json_write/2), true).
