@@ -71,10 +71,10 @@ test(svg_defs_grad_use_title,
 
 test(svg_element_and_text_node,
      svg_atom(svg(10, 10, [
-         element('custom:node', [id(n1)], [text_node('hi'), element(empty, [], [])]),
+         element('custom:node', ['xmlns:custom'('urn:example:custom'), id(n1)], [text_node('hi'), element(empty, [], [])]),
          text(1, 2, 42, [])
      ]), A),
-     solutions([A = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><custom:node id="n1">hi<empty/></custom:node><text x="1" y="2">42</text></svg>'])).
+     solutions([A = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><custom:node xmlns:custom="urn:example:custom" id="n1">hi<empty/></custom:node><text x="1" y="2">42</text></svg>'])).
 
 % XML 特殊文字エスケープと数値表記。
 test(svg_xml_escape,
@@ -183,3 +183,78 @@ test(svg_err_write_binary_stream,
        (catch(svg_write(S, svg(10, 10, [])), error(permission_error(output, binary_stream, S), context(PI, _)), true),
         PI == svg_write/2),
        close(S))), true).
+
+% レビュー指摘の回帰テスト（H-1, H-2, H-3, H-5, M-5, M-6, L-3）。
+test(svg_path_empty_list,
+     svg_atom(svg(10, 10, [path([], [])]), A),
+     solutions([A = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d=""/></svg>'])).
+
+test(svg_err_dup_reserved_attrs,
+     (Bad = [
+         rect(0, 0, 1, 1, [x(2)]), rect(0, 0, 1, 1, [y(2)]),
+         rect(0, 0, 1, 1, [width(2)]), rect(0, 0, 1, 1, [height(2)]),
+         circle(0, 0, 1, [cx(2)]), circle(0, 0, 1, [cy(2)]), circle(0, 0, 1, [r(2)]),
+         ellipse(0, 0, 1, 1, [cx(2)]), ellipse(0, 0, 1, 1, [cy(2)]),
+         ellipse(0, 0, 1, 1, [rx(2)]), ellipse(0, 0, 1, 1, [ry(2)]),
+         line(0, 0, 1, 1, [x1(2)]), line(0, 0, 1, 1, [y1(2)]),
+         line(0, 0, 1, 1, [x2(2)]), line(0, 0, 1, 1, [y2(2)]),
+         polyline([], [points('0,0')]), polygon([], [points('0,0')]),
+         path([], [d('M0 0')]),
+         text(0, 0, hi, [x(2)]), text(0, 0, hi, [y(2)]),
+         use('#g', 0, 0, [href('#h')]), use('#g', 0, 0, [x(2)]), use('#g', 0, 0, [y(2)])
+      ],
+      forall_bad_svg(Bad)), true).
+
+forall_bad_svg([]).
+forall_bad_svg([E|Rest]) :-
+    catch((svg_atom(svg(10, 10, [E]), _), fail),
+          error(type_error(svg_document, _), context(svg_atom/2, _)),
+          true),
+    forall_bad_svg(Rest).
+
+test(svg_err_bad_qname,
+     forall_bad_svg([
+         element('a:b:c', [], []), element('trailing:', [], []),
+         element('a:1', [], []), element(':lead', [], []),
+         element(ok, ['a:b:c'(1)], []), element(ok, ['trailing:'(1)], []),
+         element(ok, ['a:1'(1)], []), element(ok, [':lead'(1)], []),
+         element(ok, ['a:-b'(1)], [])
+     ]), true).
+
+test(svg_radial_grad_zero_and_neg_r,
+     (svg_atom(svg(10, 10, [defs([radial_gradient(g0, 0, 0, 0, [stop(0, red)])])]), A),
+      sub_atom(A, _, _, _, 'r="0"'),
+      catch(svg_atom(svg(10, 10, [defs([radial_gradient(gn, 0, 0, -5, [])])]), _),
+            error(type_error(svg_document, _), context(PI, _)), true),
+      PI == svg_atom/2), true).
+
+test(svg_err_codes_bad_elem,
+     (catch(svg_codes(svg(5, 5, []), [a]), error(type_error(integer, a), context(P1, _)), true),
+      catch(svg_codes(svg(5, 5, []), [60, a|_]), error(type_error(integer, a), context(P2, _)), true),
+      catch(svg_codes(svg(5, 5, []), [a|bad]), error(type_error(list, [a|bad]), context(P3, _)), true),
+      [P1, P2, P3] == [svg_codes/2, svg_codes/2, svg_codes/2]), true).
+
+test(svg_err_codes_bad_code,
+     (catch(svg_codes(svg(5, 5, []), [-1]), error(representation_error(character_code), context(P1, _)), true),
+      catch(svg_codes(svg(5, 5, []), [0xd800]), error(representation_error(character_code), context(P2, _)), true),
+      catch(svg_codes(svg(5, 5, []), [0x110000]), error(representation_error(character_code), context(P3, _)), true),
+      [P1, P2, P3] == [svg_codes/2, svg_codes/2, svg_codes/2]), true).
+
+test(svg_err_write_stream_before_doc,
+     (catch(svg_write(123, bad), error(domain_error(stream_or_alias, 123), context(PI, _)), true),
+      PI == svg_write/2), true).
+
+test(svg_write_and_file_det,
+     (Doc = svg(10, 10, [path([m(0, 0), a(5, 5, 0, 0, 0, 10, 10)], [])]),
+      P1 = 'tests/tmp/svg_det_w.svg', P2 = 'tests/tmp/svg_det_f.svg',
+      setup_call_cleanup(open(P1, write, S, [encoding('UTF-8')]),
+       setup_call_cleanup(true, svg_write(S, Doc), D1 = yes),
+       close(S)),
+      setup_call_cleanup(true, svg_file(P2, Doc), D2 = yes),
+      [D1, D2] == [yes, yes]), true).
+
+test(svg_arc_flag_det,
+     (setup_call_cleanup(true,
+       svg_atom(svg(10, 10, [path([a(5, 5, 0, 0, 0, 10, 10)], [])]), A),
+       Done = yes),
+      Done == yes, atom(A)), true).

@@ -646,7 +646,7 @@ Scenes are `canvas(W, H, Commands)`, `canvas(W, H, Options, Commands)`, `animati
 Frames are `frame(Commands)`, `frame(Label, Commands)`, or `frame(Label, DurationMs, Commands)`.
 Options include `title/1`, `background/1`, `fps/1`, `loop/1`, `grid/1`, `controls/1`, and `theme/1` (`light` or `dark`).
 Commands include `clear`, `clear/1`, `rect/5`, `circle/4`, `ellipse/5`, `line/5`, `polyline/2`, `polygon/2`, `arc/6`, `bezier/9`, `quad/7`, `path/2`, `text/4`, and `group/2`.
-The entire scene is validated before any output is written. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid scenes raise `type_error(html_canvas_scene, Scene)`.
+The entire scene is validated before any output is written. Numbers must fit in the finite IEEE-754 double range supported by JavaScript. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid scenes raise `type_error(html_canvas_scene, Scene)`.
 Embedded JSON escapes `<`, `>`, `&`, U+2028, and U+2029 so values cannot break out of the `<script>` tag.
 
 <!-- predicates: html_canvas -->
@@ -727,7 +727,7 @@ Errors give the token's line and column. On streams without positions, counting 
 Serializes declarative Prolog terms to SVG 1.1 XML, escaping `&`, `<`, `>`, `"`, and `'` automatically.
 Documents are `svg(Width, Height, Elements)` or `svg(Width, Height, Attrs, Elements)` with positive finite dimensions; `xmlns` and `viewBox` are added when omitted.
 Elements include `rect/5`, `circle/4`, `ellipse/5`, `line/5`, `polyline/2`, `polygon/2`, `path/2`, `text/4`, `group/2`, `defs/1`, `use/4`, `title/1`, `linear_gradient/6`, `radial_gradient/5`, and generic `element/3` (with `text_node/1` children).
-Attributes are arity-1 compound terms `Name(Value)` with unique valid XML names; `transform` also accepts a list of `translate`, `rotate`, `scale`, `skew_x`, `skew_y`, and `matrix` terms.
+Attributes are arity-1 compound terms `Name(Value)` with unique valid XML QNames that do not duplicate an element's fixed attributes; `transform` also accepts a list of `translate`, `rotate`, `scale`, `skew_x`, `skew_y`, and `matrix` terms.
 The entire document is validated before writing. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid documents (including disallowed XML control characters) raise `type_error(svg_document, Doc)`.
 
 <!-- predicates: svg -->
