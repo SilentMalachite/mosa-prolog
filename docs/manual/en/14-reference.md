@@ -727,7 +727,7 @@ Errors give the token's line and column. On streams without positions, counting 
 Serializes declarative Prolog terms to SVG 1.1 XML, escaping `&`, `<`, `>`, `"`, and `'` automatically.
 Documents are `svg(Width, Height, Elements)` or `svg(Width, Height, Attrs, Elements)` with positive finite dimensions; `xmlns` and `viewBox` are added when omitted.
 Elements include `rect/5`, `circle/4`, `ellipse/5`, `line/5`, `polyline/2`, `polygon/2`, `path/2`, `text/4`, `group/2`, `defs/1`, `use/4`, `title/1`, `linear_gradient/6`, `radial_gradient/5`, and generic `element/3` (with `text_node/1` children).
-Attributes are arity-1 compound terms `Name(Value)` with unique valid XML QNames that do not duplicate an element's fixed attributes; `transform` also accepts a list of `translate`, `rotate`, `scale`, `skew_x`, `skew_y`, and `matrix` terms.
+Attributes are arity-1 compound terms `Name(Value)` with unique ASCII XML QNames that do not duplicate an element's fixed attributes (generic `element/3` tag names also require an ASCII XML QName); `transform` also accepts a list of `translate`, `rotate`, `scale`, `skew_x`, `skew_y`, and `matrix` terms.
 The entire document is validated before writing. Cyclic terms raise `resource_error(cyclic_term)`, unbound terms raise `instantiation_error`, and invalid documents (including disallowed XML control characters) raise `type_error(svg_document, Doc)`.
 
 <!-- predicates: svg -->

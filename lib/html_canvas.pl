@@ -9,77 +9,42 @@
 :- set_prolog_flag(double_quotes, codes).
 :- use_module(library(svg), []).
 
+% 既束縛アトムとの照合時は codes 比較にし、不一致結果が AtomTable へ残るのを防ぐ。
 html_canvas_atom(Scene, Atom) :-
     prepare_scene(Scene, html_canvas_atom/2, Plan),
-    must_be_atom_or_var(Atom, html_canvas_atom/2),
-    catch(with_output_to(atom(Out), write_plan_current(Plan)),
-          error(Formal, _), throw(error(Formal, context(html_canvas_atom/2, _)))),
-    Atom = Out.
+    svg:must_be_atom_or_var(Atom, html_canvas_atom/2),
+    (   var(Atom)
+    ->  catch(with_output_to(atom(Out), write_plan_current(Plan)),
+              error(Formal, _), throw(error(Formal, context(html_canvas_atom/2, _)))),
+        Atom = Out
+    ;   catch(with_output_to(codes(Out), write_plan_current(Plan)),
+              error(Formal, _), throw(error(Formal, context(html_canvas_atom/2, _)))),
+        atom_codes(Atom, Expected),
+        Out == Expected
+    ).
 
 % 部分リスト指定時に with_output_to/2 が instantiation_error を出さないよう、一旦変数に受ける。
 html_canvas_codes(Scene, Codes) :-
     prepare_scene(Scene, html_canvas_codes/2, Plan),
-    must_be_code_list_or_partial(Codes, html_canvas_codes/2),
+    svg:must_be_code_list_or_partial(Codes, html_canvas_codes/2),
     catch(with_output_to(codes(Out), write_plan_current(Plan)),
           error(Formal, _), throw(error(Formal, context(html_canvas_codes/2, _)))),
     Codes = Out.
 
 html_canvas_write(Stream, Scene) :-
-    check_text_stream(Stream, output, html_canvas_write/2),
+    svg:check_text_stream(Stream, output, html_canvas_write/2),
     prepare_scene(Scene, html_canvas_write/2, Plan),
     catch(write_plan(Plan, Stream),
           error(Formal, _), throw(error(Formal, context(html_canvas_write/2, _)))).
 
 html_canvas_file(Path, Scene) :-
-    must_be_atom(Path, html_canvas_file/2),
+    svg:must_be_atom(Path, html_canvas_file/2),
     prepare_scene(Scene, html_canvas_file/2, Plan),
     catch(setup_call_cleanup(open(Path, write, S, [encoding('UTF-8')]),
                              write_plan(Plan, S), close(S)),
           error(Formal, _), throw(error(Formal, context(html_canvas_file/2, _)))).
 
 write_plan_current(Plan) :- current_output(S), write_plan(Plan, S).
-
-% --- 引数・ストリーム検証 ---
-
-must_be_atom(X, PI) :-
-    ( var(X) -> throw(error(instantiation_error, context(PI, _)))
-    ; atom(X) -> true
-    ; throw(error(type_error(atom, X), context(PI, _))) ).
-
-must_be_atom_or_var(X, PI) :-
-    ( var(X) -> true
-    ; atom(X) -> true
-    ; throw(error(type_error(atom, X), context(PI, _))) ).
-
-must_be_code_list_or_partial(List, PI) :-
-    must_be_list_or_partial(List, PI),
-    check_code_elems(List, PI).
-
-must_be_list_or_partial(List, PI) :-
-    ( catch(length_once(List), error(Formal, _), throw(error(Formal, context(PI, _)))), fail ; true ).
-
-length_once(List) :- length(List, _), !.
-
-check_code_elems(L, PI) :-
-    ( var(L) -> true
-    ; L == [] -> true
-    ; L = [C|Rest], check_code_elem(C, PI), check_code_elems(Rest, PI) ).
-
-check_code_elem(C, PI) :-
-    ( var(C) -> true
-    ; \+ integer(C) -> throw(error(type_error(integer, C), context(PI, _)))
-    ; ( C < 0 ; C > 0x10FFFF ; ( C >= 0xD800, C =< 0xDFFF ) )
-    -> throw(error(representation_error(character_code), context(PI, _)))
-    ; true ).
-
-check_text_stream(Stream, Dir, PI) :-
-    ( var(Stream) -> throw(error(instantiation_error, context(PI, _))) ; true ),
-    (   catch(stream_property(Stream, Dir), error(Formal, _), throw(error(Formal, context(PI, _))))
-    ->  true
-    ;   throw(error(permission_error(Dir, stream, Stream), context(PI, _)))
-    ),
-    ( stream_property(Stream, type(text)) -> true
-    ; throw(error(permission_error(Dir, binary_stream, Stream), context(PI, _))) ).
 
 % --- シーン検証と実行計画 ---
 
@@ -101,11 +66,26 @@ build_plan(svg_view(SvgDoc), PI, plan(svg, W, H, Opts, SvgDoc)) :-
 build_plan(svg_view(OptList, SvgDoc), PI, plan(svg, W, H, Opts, SvgDoc)) :-
     parse_opts(OptList, Opts), prepare_svg_view(SvgDoc, svg_view(OptList, SvgDoc), PI, W, H).
 
-% svg_atom/2 を使わず検証だけ行い、AtomTable への永続 intern と選択点蓄積を防ぐ。
+% svg_atom/2 を使わず検証だけ行い、子要素の数値も IEEE-754 倍精度範囲に揃える。
 prepare_svg_view(SvgDoc, Scene, PI, W, H) :-
     ( SvgDoc = svg(W, H, _) -> true ; SvgDoc = svg(W, H, _, _) ),
     pos_num(W), pos_num(H),
-    catch(svg:validate_doc(SvgDoc, PI), error(Formal, _), rethrow_svg_error(Formal, Scene, PI)).
+    catch(svg:validate_doc(SvgDoc, PI), error(Formal, _), rethrow_svg_error(Formal, Scene, PI)),
+    check_js_nums(SvgDoc).
+
+% 非循環・地上確定済みの SVG 項を走査する。リストは末尾再帰で深スタックを避ける。
+check_js_nums(T) :-
+    (   number(T) -> finite_num(T)
+    ;   T = [H|Rest] -> check_js_nums(H), check_js_nums(Rest)
+    ;   compound(T) -> functor(T, _, A), check_js_args(1, A, T)
+    ;   true
+    ).
+
+check_js_args(I, A, T) :-
+    arg(I, T, Arg),
+    (   I =:= A -> check_js_nums(Arg)
+    ;   check_js_nums(Arg), I1 is I + 1, check_js_args(I1, A, T)
+    ).
 
 rethrow_svg_error(type_error(svg_document, _), Scene, PI) :- !,
     throw(error(type_error(html_canvas_scene, Scene), context(PI, _))).
@@ -483,7 +463,7 @@ write_plan(plan(Mode, W, H, Opts, Payload), S) :-
     Opts = opts(Title, _, _, _, _, Controls, Theme),
     write(S, '<!DOCTYPE html><html lang="en" data-theme="'), write(S, Theme),
     write(S, '"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'),
-    write_html_escaped(Title, S),
+    svg:write_escaped_atom(Title, S),
     write(S, '</title><style>'), write_css(S), write(S, '</style></head><body><div class="app">'),
     write_header(Mode, Title, Controls, S),
     write(S, '<main class="stage" id="stage">'),
@@ -499,7 +479,7 @@ write_plan(plan(Mode, W, H, Opts, Payload), S) :-
 
 write_header(_, _, false, _) :- !.
 write_header(Mode, Title, _, S) :-
-    write(S, '<header class="bar"><span class="title">'), write_html_escaped(Title, S),
+    write(S, '<header class="bar"><span class="title">'), svg:write_escaped_atom(Title, S),
     write(S, '</span><span class="spacer"></span>'),
     write(S, '<button id="btn-zoom-out" title="Zoom out">-</button>'),
     write(S, '<button id="btn-zoom-reset" title="Reset view (0)">100%</button>'),
@@ -539,17 +519,6 @@ write_scene_json(animation, W, H, Opts, Frames, S) :-
     write(S, '{"mode":"animation","width":'), write(S, W), write(S, ',"height":'), write(S, H),
     write(S, ',"options":'), write_opts_json(Opts, S),
     write(S, ',"frames":['), write_frames_json(Frames, S), write(S, ']}').
-
-write_html_escaped(Atom, S) :- atom_codes(Atom, Codes), write_html_codes(Codes, S).
-write_html_codes([], _).
-write_html_codes([C|Rest], S) :- write_html_code(C, S), write_html_codes(Rest, S).
-
-write_html_code(0'&, S) :- !, write(S, '&amp;').
-write_html_code(0'<, S) :- !, write(S, '&lt;').
-write_html_code(0'>, S) :- !, write(S, '&gt;').
-write_html_code(0'", S) :- !, write(S, '&quot;').
-write_html_code(39, S) :- !, write(S, '&#39;').
-write_html_code(C, S) :- put_code(S, C).
 
 write_css(S) :-
     write(S, ':root{--bg:#f3f4f6;--bar:#ffffff;--fg:#111827;--bd:#d1d5db;--bt:#f9fafb;--hv:#e5e7eb}'),
@@ -605,7 +574,7 @@ js_style_line('function applyStyle(c, st) {').
 js_style_line('  if (!st) return;').
 js_style_line('  if (st.fill !== undefined && st.fill !== "none") c.fillStyle = st.fill;').
 js_style_line('  if (st.stroke !== undefined && st.stroke !== "none") c.strokeStyle = st.stroke;').
-js_style_line('  if (st.lineWidth !== undefined) c.lineWidth = st.lineWidth;').
+js_style_line('  if (st.lineWidth !== undefined && st.lineWidth > 0) c.lineWidth = st.lineWidth;').
 js_style_line('  if (st.lineCap) c.lineCap = st.lineCap;').
 js_style_line('  if (st.lineJoin) c.lineJoin = st.lineJoin;').
 js_style_line('  if (Array.isArray(st.dash)) c.setLineDash(st.dash);').
@@ -616,7 +585,7 @@ js_style_line('  if (st.baseline) c.textBaseline = st.baseline;').
 js_style_line('}').
 js_style_line('function paint(c, st, p) {').
 js_style_line('  const hasF = st && st.fill !== undefined && st.fill !== "none";').
-js_style_line('  const noS = st && st.stroke === "none";').
+js_style_line('  const noS = st && (st.stroke === "none" || st.lineWidth === 0);').
 js_style_line('  const hasS = st && st.stroke !== undefined && !noS;').
 js_style_line('  const defS = !hasF && !noS && (!st || st.fill === undefined);').
 js_style_line('  if (hasF) { if (p) c.fill(p); else c.fill(); }').
@@ -646,7 +615,7 @@ js_cmds_line('      if (col !== "transparent" && col !== "none") { c.fillStyle =
 js_cmds_line('    } else if (m.op === "rect") { c.beginPath(); c.rect(m.x, m.y, m.w, m.h); paint(c, st); }').
 js_cmds_line('    else if (m.op === "circle") { c.beginPath(); c.arc(m.cx, m.cy, m.r, 0, Math.PI * 2); paint(c, st); }').
 js_cmds_line('    else if (m.op === "ellipse") { c.beginPath(); c.ellipse(m.cx, m.cy, m.rx, m.ry, 0, 0, Math.PI * 2); paint(c, st); }').
-js_cmds_line('    else if (m.op === "line") { c.beginPath(); c.moveTo(m.x1, m.y1); c.lineTo(m.x2, m.y2); if (!st || st.stroke !== "none") c.stroke(); }').
+js_cmds_line('    else if (m.op === "line") { c.beginPath(); c.moveTo(m.x1, m.y1); c.lineTo(m.x2, m.y2); if (!st || (st.stroke !== "none" && st.lineWidth !== 0)) c.stroke(); }').
 js_cmds_line('    else if (m.op === "polyline" || m.op === "polygon") {').
 js_cmds_line('      if (m.points.length) {').
 js_cmds_line('        c.beginPath(); c.moveTo(m.points[0][0], m.points[0][1]);').
@@ -660,7 +629,7 @@ js_cmds_line('    else if (m.op === "path") { paint(c, st, new Path2D(m.d)); }')
 js_cmds_line('    else if (m.op === "text") {').
 js_cmds_line('      const s = String(m.text);').
 js_cmds_line('      if (!st || st.fill === undefined || st.fill !== "none") c.fillText(s, m.x, m.y);').
-js_cmds_line('      if (st && st.stroke !== undefined && st.stroke !== "none") c.strokeText(s, m.x, m.y);').
+js_cmds_line('      if (st && st.stroke !== undefined && st.stroke !== "none" && st.lineWidth !== 0) c.strokeText(s, m.x, m.y);').
 js_cmds_line('    } else if (m.op === "group") { applyTf(c, m.transforms); drawCmds(c, m.children); }').
 js_cmds_line('    c.restore();').
 js_cmds_line('  }').
@@ -671,9 +640,11 @@ js_render_line('  const raw = Math.pow(10, Math.floor(Math.log10(80 / zoom)));')
 js_render_line('  const step = Number.isFinite(raw) && raw > 0 ? raw : 10;').
 js_render_line('  const x0 = Math.max(0, Math.floor((-ox / zoom) / step) * step), x1 = Math.min(W, (vw - ox) / zoom);').
 js_render_line('  const y0 = Math.max(0, Math.floor((-oy / zoom) / step) * step), y1 = Math.min(H, (vh - oy) / zoom);').
+js_render_line('  if (!(x0 <= x1 && y0 <= y1)) return;').
+js_render_line('  const nx = Math.min(4096, Math.floor((x1 - x0) / step) + 2), ny = Math.min(4096, Math.floor((y1 - y0) / step) + 2);').
 js_render_line('  c.save(); c.strokeStyle = "rgba(128,128,128,0.28)"; c.lineWidth = 1 / zoom;').
-js_render_line('  for (let x = x0; x <= x1; x += step) { c.beginPath(); c.moveTo(x, Math.max(0, y0)); c.lineTo(x, Math.min(H, y1)); c.stroke(); }').
-js_render_line('  for (let y = y0; y <= y1; y += step) { c.beginPath(); c.moveTo(Math.max(0, x0), y); c.lineTo(Math.min(W, x1), y); c.stroke(); }').
+js_render_line('  for (let i = 0; i < nx; i++) { const x = x0 + i * step; if (x > x1) break; c.beginPath(); c.moveTo(x, y0); c.lineTo(x, y1); c.stroke(); if (x + step <= x) break; }').
+js_render_line('  for (let i = 0; i < ny; i++) { const y = y0 + i * step; if (y > y1) break; c.beginPath(); c.moveTo(x0, y); c.lineTo(x1, y); c.stroke(); if (y + step <= y) break; }').
 js_render_line('  c.restore();').
 js_render_line('}').
 js_render_line('function activeCmds() {').
@@ -727,7 +698,7 @@ js_anim_line('  if (data.mode !== "animation" || !data.frames.length) return;').
 js_anim_line('  if (playing) stopPlay(); else { playing = true; updateFrameUI(); scheduleNext(); }').
 js_anim_line('}').
 js_anim_line('function zoomAt(cx, cy, f) {').
-js_anim_line('  const minZ = Math.min(0.05, baseZoom / 32), maxZ = Math.max(32, baseZoom * 32);').
+js_anim_line('  const minZ = baseZoom / 64, maxZ = baseZoom * 64;').
 js_anim_line('  const nz = Math.min(maxZ, Math.max(minZ, zoom * f));').
 js_anim_line('  ox = cx - (cx - ox) * (nz / zoom); oy = cy - (cy - oy) * (nz / zoom); zoom = nz; render();').
 js_anim_line('}').
@@ -747,14 +718,15 @@ js_anim_line('  drawCmds(oc, activeCmds()); a.href = off.toDataURL("image/png");
 js_anim_line('}').
 
 js_events_line('function endDrag(e) { if (!drag || (e && e.pointerId !== drag.id)) return; drag = null; stage.classList.remove("drag"); }').
-js_events_line('stage.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox, oy }; stage.classList.add("drag"); stage.setPointerCapture(e.pointerId); });').
+js_events_line('stage.addEventListener("pointerdown", (e) => { if (e.button !== 0 || drag) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox, oy }; stage.classList.add("drag"); stage.setPointerCapture(e.pointerId); });').
 js_events_line('stage.addEventListener("pointermove", (e) => {').
 js_events_line('  const r = stage.getBoundingClientRect(), lx = (e.clientX - r.left - ox) / zoom, ly = (e.clientY - r.top - oy) / zoom;').
 js_events_line('  const ce = el("coords"); if (ce) ce.textContent = "(" + lx.toFixed(1) + ", " + ly.toFixed(1) + ")";').
-js_events_line('  if (drag) { ox = drag.ox + e.clientX - drag.x; oy = drag.oy + e.clientY - drag.y; render(); }').
+js_events_line('  if (drag && e.pointerId === drag.id) { ox = drag.ox + e.clientX - drag.x; oy = drag.oy + e.clientY - drag.y; render(); }').
 js_events_line('});').
 js_events_line('stage.addEventListener("pointerup", endDrag);').
 js_events_line('stage.addEventListener("pointercancel", endDrag);').
+js_events_line('stage.addEventListener("lostpointercapture", endDrag);').
 js_events_line('stage.addEventListener("wheel", (e) => { e.preventDefault(); const r = stage.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });').
 js_events_line('const bind = (id, ev, fn) => { const n = el(id); if (n) n.addEventListener(ev, fn); };').
 js_events_line('bind("btn-zoom-in", "click", () => { const r = stage.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.25); });').
@@ -769,6 +741,7 @@ js_events_line('bind("btn-next", "click", () => { stopPlay(); stepFrame(1); });'
 js_events_line('bind("seek", "input", (e) => { stopPlay(); frameIdx = Number(e.target.value); render(); });').
 js_events_line('bind("speed", "change", (e) => { speed = Number(e.target.value) || 1; });').
 js_events_line('window.addEventListener("keydown", (e) => {').
+js_events_line('  if (e.ctrlKey || e.metaKey || e.altKey) return;').
 js_events_line('  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;').
 js_events_line('  if (e.key === " ") { e.preventDefault(); togglePlay(); }').
 js_events_line('  else if (e.key === "ArrowLeft") { stopPlay(); stepFrame(-1); }').

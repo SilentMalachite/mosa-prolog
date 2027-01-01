@@ -4,13 +4,21 @@
 :- module(svg, [svg_atom/2, svg_codes/2, svg_write/2, svg_file/2]).
 :- set_prolog_flag(double_quotes, codes).
 
+% 既束縛アトムとの照合時は codes 比較にし、不一致結果が AtomTable へ残るのを防ぐ。
 svg_atom(Doc, Atom) :-
     validate_doc(Doc, svg_atom/2),
     must_be_atom_or_var(Atom, svg_atom/2),
-    catch(with_output_to(atom(Out), write_doc_current(Doc)),
-          error(Formal, _),
-          throw(error(Formal, context(svg_atom/2, _)))),
-    Atom = Out.
+    (   var(Atom)
+    ->  catch(with_output_to(atom(Out), write_doc_current(Doc)),
+              error(Formal, _),
+              throw(error(Formal, context(svg_atom/2, _)))),
+        Atom = Out
+    ;   catch(with_output_to(codes(Out), write_doc_current(Doc)),
+              error(Formal, _),
+              throw(error(Formal, context(svg_atom/2, _)))),
+        atom_codes(Atom, Expected),
+        Out == Expected
+    ).
 
 % 部分リスト指定時に with_output_to/2 が instantiation_error を出さないよう、一旦変数に受ける。
 svg_codes(Doc, Codes) :-

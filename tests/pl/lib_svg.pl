@@ -258,3 +258,16 @@ test(svg_arc_flag_det,
        svg_atom(svg(10, 10, [path([a(5, 5, 0, 0, 0, 10, 10)], [])]), A),
        Done = yes),
       Done == yes, atom(A)), true).
+
+test(svg_atom_bound_match_and_fail,
+     (Doc = svg(10, 10, [rect(1, 2, 3, 4, [])]),
+      svg_atom(Doc, Expected),
+      setup_call_cleanup(true, svg_atom(Doc, Expected), Done = yes),
+      Done == yes,
+      \+ svg_atom(Doc, 'wrong')), true).
+
+test(svg_err_non_ascii_qname,
+     forall_bad_svg([
+         element('図形', [], []),
+         element(ok, ['名前'(a)], [])
+     ]), true).

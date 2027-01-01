@@ -257,5 +257,34 @@ test(hc_js_guards_and_features,
       contains_sub(H, 'svg-grid'),
       contains_sub(H, 'parsererror'),
       contains_sub(H, 'pointercancel'),
-      contains_sub(H, 'e.button !== 0'),
+      contains_sub(H, 'lostpointercapture'),
+      contains_sub(H, 'e.button !== 0 || drag'),
+      contains_sub(H, 'e.pointerId === drag.id'),
+      contains_sub(H, 'e.ctrlKey || e.metaKey || e.altKey'),
+      contains_sub(H, 'st.lineWidth === 0'),
+      contains_sub(H, 'baseZoom * 64'),
+      contains_sub(H, 'x + step <= x'),
       contains_sub(H, 'stroke === "none"')), true).
+
+test(hc_atom_bound_match_and_fail,
+     (Scene = canvas(20, 20, [rect(1, 2, 3, 4, [line_width(0)])]),
+      html_canvas_atom(Scene, Expected),
+      setup_call_cleanup(true, html_canvas_atom(Scene, Expected), Done = yes),
+      Done == yes,
+      \+ html_canvas_atom(Scene, 'wrong')), true).
+
+test(hc_err_svg_view_child_bigint,
+     (Big is 10 ^ 400,
+      catch(html_canvas_atom(svg_view(svg(10, 10, [rect(0, 0, Big, 5, [])])), _),
+            error(type_error(html_canvas_scene, _), context(P1, _)), true),
+      catch(html_canvas_atom(svg_view(svg(10, 10, [path([m(0, 0), l(Big, 0)], [])])), _),
+            error(type_error(html_canvas_scene, _), context(P2, _)), true),
+      catch(html_canvas_atom(svg_view(svg(10, 10, [text(0, 0, Big, [])])), _),
+            error(type_error(html_canvas_scene, _), context(P3, _)), true),
+      [P1, P2, P3] == [html_canvas_atom/2, html_canvas_atom/2, html_canvas_atom/2]), true).
+
+test(hc_err_codes_cyclic,
+     (X = [60|X],
+      catch(html_canvas_codes(canvas(5, 5, []), X),
+            error(type_error(list, _), context(PI, _)), true),
+      PI == html_canvas_codes/2), true).

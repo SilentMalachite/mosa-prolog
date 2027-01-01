@@ -672,7 +672,7 @@ JSON の構文に誤りがある場合やサロゲートが対になっていな
 宣言的な Prolog 項を SVG 1.1 の XML として書き出し、`&`、`<`、`>`、`"`、`'` を自動でエスケープします。
 文書は `svg(Width, Height, Elements)` または `svg(Width, Height, Attrs, Elements)` で、幅と高さは正の有限数です。`xmlns` と `viewBox` は省略すると自動付与されます。
 要素は `rect/5`、`circle/4`、`ellipse/5`、`line/5`、`polyline/2`、`polygon/2`、`path/2`、`text/4`、`group/2`、`defs/1`、`use/4`、`title/1`、`linear_gradient/6`、`radial_gradient/5`、および汎用 `element/3`（子に `text_node/1` も可）です。
-属性は重複のない有効な XML QName を持ち、要素の固定属性とも重複しないアリティ 1 の複合項 `Name(Value)` です。`transform` には `translate`・`rotate`・`scale`・`skew_x`・`skew_y`・`matrix` のリストも渡せます。
+属性は重複のない ASCII の XML QName を持ち、要素の固定属性とも重複しないアリティ 1 の複合項 `Name(Value)` です（汎用 `element/3` のタグ名も ASCII の XML QName に限られます）。`transform` には `translate`・`rotate`・`scale`・`skew_x`・`skew_y`・`matrix` のリストも渡せます。
 書き出し前に文書全体を検証し、循環項は `resource_error(cyclic_term)`、未束縛を含む項は `instantiation_error`、不正な文書（XML 禁止制御文字を含む）は `type_error(svg_document, Doc)` を送出します。
 
 <!-- predicates: svg -->
