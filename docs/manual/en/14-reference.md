@@ -644,7 +644,8 @@ true.
 Objects hold a list of `Key-Value` pairs with atom keys, preserving order and duplicates. Arrays are lists.
 Strings are `string(Atom)`, so `string(true)` differs from `true`. Numbers, `true`, `false` and `null` stand for themselves.
 To write, give a ground, acyclic value with finite numbers. For example, `json_atom([1,true], A)` gives `A = '[1,true]'`.
-Malformed JSON raises `syntax_error(json)`, including an unpaired surrogate in a Unicode escape.
+Malformed JSON, including unpaired surrogates, raises `syntax_error(json)`. Float overflow raises `syntax_error(float_overflow)`.
+Errors give the token's line and column. On streams without positions, counting starts at each call to `json_read/2`.
 
 <!-- predicates: json -->
 | Predicate | What it does |

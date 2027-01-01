@@ -30,8 +30,14 @@ test(json_read_many, setup_call_cleanup(open_string(' 1\n[null] "x" ', S),
      close(S)), solutions([(A = 1, B = [null], C = string(x), D = end_of_file)])).
 test(json_read_bad, setup_call_cleanup(open_string('truex', S), json_read(S, _), close(S)),
      error(syntax_error(json))).
+% 選択点が残ると、読み終えた時点ではまだ後始末が走らない。
+test(json_escape_det, (setup_call_cleanup(open_string('"\\u0041\\u0042"', S),
+     json_read(S, V), (close(S), Done = yes)), Done == yes, V == string('AB')), true).
 test(json_write_stream, with_output_to(atom(A),
      (current_output(S), json_write(S, object([a-true])))), solutions([A = '{"a":true}'])).
+test(json_write_codes, with_output_to(atom(A),
+     (current_output(S), json_write(S, [string('😀\n'),0,false]), json_write(S, null))),
+     solutions([A = '["😀\\n",0,false]null'])).
 test(json_no_partial_write, with_output_to(atom(A),
      (current_output(S), catch(json_write(S, [1,bad]), error(type_error(json_value, _), _), true))),
      solutions([A = ''])).
@@ -59,6 +65,21 @@ test(json_no_integer, json_atom(_, '.1'), error(syntax_error(json))).
 test(json_no_fraction, json_atom(_, '1.e2'), error(syntax_error(json))).
 test(json_no_exponent, json_atom(_, '1e+'), error(syntax_error(json))).
 test(json_overflow, json_atom(_, '1e400'), error(syntax_error(float_overflow))).
+
+% read.pl の syntax_spot_lf と同じく、診断で利用者に示す位置と字面を確かめる。
+test(json_overflow_spot, (catch(json_atom(_, '[\n "😀", -1E+400]'),
+     error(syntax_error(float_overflow), context(PI, syntax(stream(_,L,P,C),T))), true),
+     [PI,L,P,C,T] == [json_atom/2,2,7,8,'-1E+400']), true).
+test(json_surrogate_spot, (catch(json_codes(_, "\"\\uDc00abc\""),
+     error(syntax_error(json), context(_, syntax(stream(_,L,P,C),T))), true),
+     [L,P,C,T] == [1,2,1,'\\uDc00']), true).
+test(json_high_spot, (catch(json_atom(_, '{"\\ud800\\u0041":0}'),
+     error(syntax_error(json), context(_, syntax(stream(_,L,P,C),T))), true),
+     [L,P,C,T] == [1,3,2,'\\ud800']), true).
+test(json_read_spot, setup_call_cleanup(open_string('0\n [1,]', S),
+     (json_read(S, 0), catch(json_read(S, _),
+      error(syntax_error(json), context(_, syntax(stream(S,L,P,C),T))), true),
+      [L,P,C,T] == [2,5,6,']']), close(S)), true).
 
 test(json_unbound, json_atom(_, _), error(instantiation_error)).
 test(json_partial, json_codes([1|_], _), error(instantiation_error)).

@@ -33,99 +33,125 @@ json_read(Stream, Value) :-
 
 json_write(Stream, Value) :-
     encode(Value, json_write/2, Codes),
-    atom_codes(Text, Codes),
-    write(Stream, Text).
+    write_codes(Stream, Codes).
 
-% ストリームでは次の値の手前で止める。アトムとコード列は前後の空白を除いてちょうど1個。
+% アトム表は GC の対象外なので、ストリームに書く文書全体をアトムにしない。
+write_codes(_, []).
+write_codes(S, [C|Cs]) :-
+    put_code(S, C),
+    write_codes(S, Cs).
+
+% 読み込みの DCG は入力位置を受け渡す。位置を公開しない標準入力などでは
+% json_read/2 の呼び出し開始から数える。先読みでは位置を進めない。
 read_json(S, PI, Value) :-
-    skip_space(S),
+    (   nonvar(S), stream_property(S, position(stream_position(N, L, C)))
+    ->  Start = at(S, PI, L, C, N)
+    ;   Start = at(S, PI, 1, 1, 0)
+    ),
+    skip_space(Start, In),
     (   PI == json_read/2, peek_char(S, end_of_file)
     ->  Value = end_of_file
-    ;   read_value(S, Value), value_end(S, PI)
-    ->  true
-    ;   json_error(S, PI)
+    ;   read_value(Value, In, Out),
+        value_end(Out)
     ).
 
-value_end(S, json_read/2) :-
-    !,
-    peek_char(S, C),
-    ( C == end_of_file ; space(C) ).
-value_end(S, _) :-
-    skip_space(S),
-    peek_char(S, end_of_file).
-
-json_error(S, PI) :-
-    (   stream_property(S, position(stream_position(N, Line, Col)))
+% ストリームは次の値との区切りを残し、アトムとコード列は末尾まで検査する。
+value_end(Out) :-
+    Out = at(S, PI, _, _, _),
+    (   PI == json_read/2
     ->  peek_char(S, C),
-        ( C == end_of_file -> Token = '' ; Token = C ),
-        Extra = syntax(stream(S, Line, Col, N), Token)
-    ;   true
-    ),
-    throw(error(syntax_error(json), context(PI, Extra))).
+        ( C == end_of_file -> true ; space(C) -> true ; unexpected(Out, _) )
+    ;   skip_space(Out, End),
+        ( peek_char(S, end_of_file) -> true ; unexpected(End, _) )
+    ).
+
+syntax_at(at(S, PI, L, C, N), Reason, Token) :-
+    Extra = syntax(stream(S, L, C, N), Token),
+    throw(error(syntax_error(Reason), context(PI, Extra))).
+
+unexpected(In, _) :-
+    In = at(S, _, _, _, _),
+    peek_char(S, C),
+    ( C == end_of_file -> Token = '' ; Token = C ),
+    syntax_at(In, json, Token).
 
 space(' ').
 space('\t').
 space('\n').
 space('\r').
 
-skip_space(S) :-
+skip_space(In, Out) :-
+    In = at(S, _, _, _, _),
     peek_char(S, C),
-    ( space(C) -> get_char(S, _), skip_space(S) ; true ).
+    ( space(C) -> advance(In, Next), skip_space(Next, Out) ; Out = In ).
 
-% get_char/2 は照合に失敗しても1文字進むので、区切りは先読みする。
-take(S, C) :-
-    peek_char(S, C),
-    get_char(S, _).
+% chars.cpp と同じく、改行は LF のみで、列と通算位置はスカラー値で数える。
+advance(at(S, PI, L, C, N), at(S, PI, L1, C1, N1)) :-
+    get_code(S, Code),
+    N1 is N + 1,
+    ( Code =:= 10 -> L1 is L + 1, C1 = 1 ; L1 = L, C1 is C + 1 ).
 
-read_value(S, Value) :-
-    (   take(S, '{') -> Value = object(Pairs), collection(S, '}', Pairs)
-    ;   take(S, '[') -> collection(S, ']', Value)
-    ;   take(S, '"') -> Value = string(A), string_body(S, A)
-    ;   take(S, t) -> Value = true, take(S, r), take(S, u), take(S, e)
-    ;   take(S, f) -> Value = false, take(S, a), take(S, l), take(S, s), take(S, e)
-    ;   take(S, n) -> Value = null, take(S, u), take(S, l), take(S, l)
-    ;   read_number(S, Value)
+look(Code, In, In) :-
+    In = at(S, _, _, _, _),
+    peek_code(S, Code).
+
+take(Char, In, Out) :-
+    In = at(S, _, _, _, _),
+    peek_char(S, Char),
+    advance(In, Out).
+
+expect(Char) --> ( take(Char) -> [] ; unexpected ).
+
+read_value(Value) -->
+    (   take('{') -> { Value = object(Pairs) }, collection('}', Pairs)
+    ;   take('[') -> collection(']', Value)
+    ;   take('"') -> { Value = string(A) }, string_body(A)
+    ;   take(t) -> expect(r), expect(u), expect(e), { Value = true }
+    ;   take(f) -> expect(a), expect(l), expect(s), expect(e), { Value = false }
+    ;   take(n) -> expect(u), expect(l), expect(l), { Value = null }
+    ;   read_number(Value)
     ).
 
-collection(S, End, Items) :-
-    skip_space(S),
-    ( take(S, End) -> Items = [] ; items(S, End, Items) ).
+collection(End, Items) -->
+    skip_space,
+    ( take(End) -> { Items = [] } ; items(End, Items) ).
 
 % コンマの直後には必ず要素が要る。キーの順序と重複はそのまま残す。
-items(S, End, [Item|Rest]) :-
-    (   End == '}'
-    ->  take(S, '"'), string_body(S, Key), skip_space(S), take(S, ':'), skip_space(S),
-        Item = Key-Value
-    ;   Item = Value
+items(End, [Item|Rest]) -->
+    (   { End == '}' }
+    ->  expect('"'), string_body(Key), skip_space, expect(':'), skip_space,
+        { Item = Key-Value }
+    ;   { Item = Value }
     ),
-    read_value(S, Value),
-    skip_space(S),
-    (   take(S, ',')
-    ->  skip_space(S), items(S, End, Rest)
-    ;   take(S, End), Rest = []
+    read_value(Value),
+    skip_space,
+    (   take(',')
+    ->  skip_space, items(End, Rest)
+    ;   expect(End), { Rest = [] }
     ).
 
-string_body(S, Atom) :-
-    string_codes(S, Codes),
-    atom_codes(Atom, Codes).
+string_body(Atom) -->
+    string_codes(Codes),
+    { atom_codes(Atom, Codes) }.
 
-string_codes(S, Codes) :-
-    peek_code(S, C),
-    C >= 32,
-    get_code(S, _),
-    (   C =:= 0'"
-    ->  Codes = []
-    ;   Codes = [Code|Rest],
-        ( C =:= 0'\\ -> escaped(S, Code) ; Code = C ),
-        string_codes(S, Rest)
+string_codes(Codes) -->
+    look(C),
+    (   { C =:= 0'" } -> advance, { Codes = [] }
+    ;   { C < 32 } -> unexpected
+    ;   { Codes = [Code|Rest] },
+        ( { C =:= 0'\\ } -> escaped(Code) ; advance, { Code = C } ),
+        string_codes(Rest)
     ).
 
-escaped(S, Code) :-
-    (   take(S, u)
-    ->  hex_quad(S, Unit), unicode_scalar(S, Unit, Code)
-    ;   peek_code(S, Escape),
-        ( Escape =:= 0'/ -> Code = 0'/ ; short_escape(Escape, Code) ),
-        get_code(S, _)
+% バックスラッシュの位置を残し、孤立サロゲートの次の文字を誤って報告しない。
+escaped(Code, Start, End) :-
+    advance(Start, Next),
+    (   take(u, Next, Hex)
+    ->  hex_quad(Unit, Digits, Hex, After),
+        unicode_scalar(Unit, Digits, Start, Code, After, End)
+    ;   take('/', Next, End) -> Code = 0'/
+    ;   look(Escape, Next, Next), short_escape(Escape, Code) -> advance(Next, End)
+    ;   unexpected(Next, End)
     ).
 
 % スラッシュは読み込むときだけエスケープを認め、ほかは出力でも同じ表を引く。
@@ -137,59 +163,80 @@ short_escape(0'n, 10).
 short_escape(0'r, 13).
 short_escape(0't, 9).
 
-% RFC 8259 §8.2。Mosa の文字は Unicode スカラー値なので孤立サロゲートは受け取らない。
-unicode_scalar(S, Unit, Code) :-
-    (   Unit >= 0xd800, Unit =< 0xdbff
-    ->  take(S, '\\'), take(S, u), hex_quad(S, Low),
-        Low >= 0xdc00, Low =< 0xdfff,
-        Code is 0x10000 + (Unit - 0xd800) * 1024 + Low - 0xdc00
-    ;   ( Unit < 0xd800 ; Unit > 0xdfff ),
-        Code = Unit
+% RFC 8259 §8.2。通常の文字はここで確定し、選択点を文字ごとに積まない。
+unicode_scalar(Unit, Digits, Start, Code) -->
+    (   { Unit < 0xd800 ; Unit > 0xdfff }
+    ->  { Code = Unit }
+    ;   { Unit =< 0xdbff }, take('\\'), take(u), hex_quad(Low, _),
+        { Low >= 0xdc00, Low =< 0xdfff }
+    ->  { Code is 0x10000 + (Unit - 0xd800) * 1024 + Low - 0xdc00 }
+    ;   { atom_codes(Token, [0'\\,0'u|Digits]), syntax_at(Start, json, Token) }
     ).
 
-hex_quad(S, Unit) :-
-    hex_digit(S, A), hex_digit(S, B), hex_digit(S, C), hex_digit(S, D),
-    Unit is ((A * 16 + B) * 16 + C) * 16 + D.
+hex_quad(Unit, [W,X,Y,Z]) -->
+    hex_digit(W, A), hex_digit(X, B), hex_digit(Y, C), hex_digit(Z, D),
+    { Unit is ((A * 16 + B) * 16 + C) * 16 + D }.
 
-hex_digit(S, N) :-
-    peek_code(S, C),
-    (   decimal(C) -> N is C - 0'0
-    ;   C >= 0'a, C =< 0'f -> N is C - 0'a + 10
-    ;   C >= 0'A, C =< 0'F, N is C - 0'A + 10
+hex_digit(C, N) -->
+    look(C),
+    (   { decimal(C) } -> { N is C - 0'0 }
+    ;   { C >= 0'a, C =< 0'f } -> { N is C - 0'a + 10 }
+    ;   { C >= 0'A, C =< 0'F } -> { N is C - 0'A + 10 }
+    ;   unexpected
     ),
-    get_code(S, _).
+    advance.
 
 % Prolog 固有の数表記を通さないよう、先に JSON の字句だけを切り出す。
-read_number(S, Number) :-
-    ( take(S, '-') -> Codes = [0'-|Int] ; Codes = Int ),
-    Int = [First|Rest],
-    digit(S, First),
-    ( First =:= 0'0 -> Rest = Fraction ; digits(S, Rest, Fraction) ),
-    (   take(S, '.')
-    ->  Fraction = [0'.,D|Ds], digit(S, D), digits(S, Ds, Exp)
-    ;   % number_codes/2 は指数部の前に小数点を要する。
-        ( peek_char(S, e) ; peek_char(S, 'E') )
-    ->  Fraction = [0'.,0'0|Exp]
-    ;   Fraction = Exp
-    ),
-    (   ( take(S, e) ; take(S, 'E') )
-    ->  Exp = [0'e|Sign],
-        ( take(S, '-') -> Sign = [0'-|Tail] ; take(S, '+') -> Sign = [0'+|Tail] ; Sign = Tail ),
-        Tail = [E|Es], digit(S, E), digits(S, Es, [])
-    ;   Exp = []
-    ),
-    number_codes(Number, Codes).
+read_number(Number, Start, End) :-
+    integer_part(Int, Start, After),
+    (   take('.', After, Point)
+    ->  required_digits(Ds, Exp, Point, E),
+        exponent(Exp, E, End),
+        float_value(Start, Int, [0'.|Ds], [0'.|Ds], Number)
+    ;   exponent(Exp, After, End),
+        (   Exp == []
+        ->  number_codes(Number, Int)
+        ;   float_value(Start, Int, [0'.,0'0|Exp], Exp, Number)
+        )
+    ).
+
+integer_part(Int) -->
+    ( take('-') -> { Int = [0'-|Body] } ; { Int = Body } ),
+    (   take('0') -> { Body = [0'0] }
+    ;   required_digits(Body, [])
+    ).
+
+exponent(Exp) -->
+    look(C),
+    (   { C =:= 0'e ; C =:= 0'E }
+    ->  advance, { Exp = [C|Sign] },
+        (   take('-') -> { Sign = [0'-|Tail] }
+        ;   take('+') -> { Sign = [0'+|Tail] }
+        ;   { Sign = Tail }
+        ),
+        required_digits(Tail, [])
+    ;   { Exp = [] }
+    ).
+
+% number_codes/2 に補った .0 は例外の字面に含めず、公開述語と数の開始位置を伝える。
+float_value(Start, Int, Suffix, Original, Number) :-
+    append(Int, Suffix, Codes),
+    catch(number_codes(Number, Codes), error(syntax_error(Reason), _),
+          (append(Int, Original, Raw), atom_codes(Token, Raw), syntax_at(Start, Reason, Token))).
 
 decimal(C) :-
     C >= 0'0, C =< 0'9.
 
-digit(S, D) :-
-    peek_code(S, D),
-    decimal(D),
-    get_code(S, _).
+required_digits([D|Ds], Tail) -->
+    look(D),
+    ( { decimal(D) } -> advance, digits(Ds, Tail) ; unexpected ).
 
-digits(S, Codes, Tail) :-
-    ( digit(S, D) -> Codes = [D|Ds], digits(S, Ds, Tail) ; Codes = Tail ).
+digits(Codes, Tail) -->
+    look(D),
+    (   { decimal(D) }
+    ->  advance, { Codes = [D|Ds] }, digits(Ds, Tail)
+    ;   { Codes = Tail }
+    ).
 
 % 不正な要素に出会っても途中まで書き込まないよう、先に全体をコード列にする。
 encode(Value, PI, Codes) :-
@@ -218,8 +265,9 @@ emit_value(N, Codes, Tail) :-
     append(Digits, Tail, Codes).
 
 emit_items([], _) --> [].
+% 入力は具体化済みで各要素の表現は一意。次の要素まで前の選択点を残さない。
 emit_items([Item|Rest], Kind) -->
-    emit_item(Kind, Item),
+    emit_item(Kind, Item), !,
     ( { Rest == [] } -> [] ; ",", emit_items(Rest, Kind) ).
 
 emit_item(object, Key-Value) --> emit_string(Key), ":", emit_value(Value).
