@@ -208,6 +208,11 @@ bool parse_clause_pattern(McpMachine& mcp, const std::string& raw, Cell& pat_hea
     error = "invalid module qualifier in remove_clauses";
     return false;
   }
+  // load.cpp と同じく M:(H --> B) や M:(:- G) は節として受理しない。
+  if (is_rule_arrow(state.heap, term) || is_directive(state.heap, term)) {
+    error = "invalid clause in remove_clauses";
+    return false;
+  }
   const bool is_rule = split_clause_term(state, term, pat_head, pat_body);
   if (!head_key_of(state, pat_head, module, key)) {
     error = "clause head must be callable in remove_clauses";

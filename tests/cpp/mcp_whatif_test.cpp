@@ -208,6 +208,29 @@ void test_replace_counts_and_remove_clauses_body_check() {
                    "remove_clauses still accepts unbound variable rule body pattern");
 }
 
+void test_remove_clauses_rejects_qualified_dcg_and_directive() {
+  McpServerConfig cfg;
+  const std::string dcg_mod_kb = ":- module(m, [g/2]).\ng --> [a].\n";
+  // M:(H --> B) や M:(:- G) は load.cpp（add_clauses / replace_clauses）と対称に overlay_error で拒否する。
+  for (const std::string_view bad : {"m:(g --> [a])", "m:(:- true)", ":- true"}) {
+    JsonValue args = make_kb_args(dcg_mod_kb, "phrase(g, [a])");
+    JsonValue list = JsonValue::array();
+    list.push(bad);
+    args.set("remove_clauses", std::move(list));
+    mosa_test::check(tool_what_if(args, cfg).payload.get_string("status") == "overlay_error",
+                     "remove_clauses rejects module-qualified DCG or directive");
+  }
+  // モジュール定義 KB 内の無修飾 DCG 規則は引き続き削除できる。
+  JsonValue ok_dcg = make_kb_args(dcg_mod_kb, "phrase(g, [a])");
+  JsonValue ok_list = JsonValue::array();
+  ok_list.push("g --> [a]");
+  ok_dcg.set("remove_clauses", std::move(ok_list));
+  const auto r_ok = tool_what_if(ok_dcg, cfg);
+  mosa_test::check(r_ok.payload.get_string("status") == "ok" && r_ok.payload.get_int("removed_clause_count") == 1 &&
+                       r_ok.payload.find("hypothetical")->get_string("status") == "false",
+                   "remove_clauses still removes unqualified DCG rule in module KB");
+}
+
 }  // namespace
 
 int main() {
@@ -215,5 +238,6 @@ int main() {
   test_overlay_resolves_imported_add_replace();
   test_overlay_resolves_aliased_and_revived_imports();
   test_replace_counts_and_remove_clauses_body_check();
+  test_remove_clauses_rejects_qualified_dcg_and_directive();
   return mosa_test::failures();
 }
