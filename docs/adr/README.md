@@ -36,3 +36,4 @@ ADRs are numbered sequentially. Each ADR gives "Context, Decision, Rejected alte
 | [0030](0030-unit-names.md) | Generated unit names: a program unit is `mosa_gen::u<k>` and `u<k>.cpp` by its position; a prebuilt library unit keeps `m<mangle(module)>` | Approved (2026-11-21) |
 | [0031](0031-native-registers-and-tail-loop.md) | Native argument registers, O(1) unit resolution, and bounded self-tail-recursion loop | Approved (2026-12-08) |
 | [0032](0032-slim-choice-and-arg-index.md) | Slim choice points (`EntryAux` split) and `mosac` discriminating-argument dispatch | Approved (2026-12-19) |
+| [0033](0033-mcp-server.md) | MCP server (`mosa-mcp`): standalone stdio JSON-RPC 2.0, sandbox, and `TraceObserver` | Approved (2027-01-02) |

@@ -35,6 +35,7 @@ C++20 で実装する ISO/IEC 13211-1 準拠 Prolog 処理系 **Mosa Prolog**（
 | `mosa` | 対話型インタプリタ（REPL、`consult/1`、`-g`、`-t halt`、スクリプト実行、デバッガ） | 実行ファイル |
 | `mosac` | Prolog → C++20 コンパイラ（`build` / `run` / `emit` / `dist` / `toolchain`） | 実行ファイル |
 | `mosatest` | テストランナー（Prolog テスト、準拠スイート、差分テスト、マニュアル検証、ベンチマーク） | 実行ファイル |
+| `mosa-mcp` | stdio JSON-RPC 2.0 対応 MCP サーバ（`check_kb` / `reason` / `diagnose` / `what_if`、ADR 0033） | 実行ファイル |
 
 **対応ビルド環境（3 OS すべてで CI 通過）**
 
@@ -252,6 +253,7 @@ SWI-Prolog 互換の条件付きコンパイル（ADR 0027）を、`mosa`・`mos
 | `src/builtins/` | ISO 章別の組込述語実装 |
 | `src/module/` | モジュール表、インポート解決、`meta_predicate` |
 | `src/codegen/` | IR → C++20 コード生成器と `mosac` ドライバ |
+| `src/mcp/` | MCP サーバ（`mosa-mcp`）、JSON-RPC 層、サンドボックス、証明木記録、推論ツール |
 | `src/platform/` | OS 依存処理（コンソール、仮想メモリ、プロセス起動、パス処理） |
 | `lib/` | Prolog 製標準ライブラリとメッセージカタログ（`messages_en.pl`, `messages_ja.pl`） |
 

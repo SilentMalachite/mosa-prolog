@@ -33,6 +33,7 @@ All deliverables are built from a single CMake project:
 | `mosa` | Interactive interpreter (REPL, `consult/1`, `-g`, `-t halt`, scripts, debugger) | Executable |
 | `mosac` | Prolog-to-C++20 compiler (`build`, `run`, `emit`, `dist`, `toolchain`) | Executable |
 | `mosatest` | Test runner (unit/Prolog tests, conformance suite, differential tests, manual check, benchmarks) | Executable |
+| `mosa-mcp` | MCP server over stdio JSON-RPC 2.0 (`check_kb`, `reason`, `diagnose`, `what_if`; ADR 0033) | Executable |
 
 **Supported build environments (CI on all three OSes)**
 
@@ -250,6 +251,7 @@ Libraries are written in Prolog and searched in `$MOSA_LIB` and `lib/` next to t
 | `src/builtins/` | Built-in predicates grouped by ISO chapter |
 | `src/module/` | Module table, import resolution, `meta_predicate` |
 | `src/codegen/` | IR → C++20 code generator and `mosac` driver |
+| `src/mcp/` | MCP server (`mosa-mcp`), JSON-RPC layer, sandbox, proof recorder, reasoning tools |
 | `src/platform/` | OS-specific code (console, virtual memory, process spawning, paths) |
 | `lib/` | Prolog standard libraries and message catalogs (`messages_en.pl`, `messages_ja.pl`) |
 

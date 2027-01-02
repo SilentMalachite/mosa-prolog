@@ -36,3 +36,4 @@ ADR を連番で置く。各 ADR は「背景・決定・捨てた案・影響�
 | [0030](0030-unit-names.ja.md) | 生成する単位の名前: プログラムの単位は位置から `mosa_gen::u<k>` と `u<k>.cpp`。翻訳済みの同梱ライブラリの単位は `m<mangle(モジュール)>` のまま | 承認済み（2026-11-21） |
 | [0031](0031-native-registers-and-tail-loop.ja.md) | ネイティブ引数レジスタ、O(1) 単位解決、有界自己末尾再帰ループ | 承認済み（2026-12-08） |
 | [0032](0032-slim-choice-and-arg-index.ja.md) | 選択点の軽量化（`EntryAux` 分離）と `mosac` の判別引数ディスパッチ | 承認済み（2026-12-19） |
+| [0033](0033-mcp-server.ja.md) | MCP サーバ（`mosa-mcp`）: 単体 stdio JSON-RPC 2.0・サンドボックス・`TraceObserver` | 承認済み（2027-01-02） |
