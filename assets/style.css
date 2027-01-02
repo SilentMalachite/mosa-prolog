@@ -694,11 +694,11 @@ p + .code,
   background: var(--paper);
 }
 
-/* 3 つのコマンド */
+/* 4 つのコマンド */
 
 .cmds {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(24px, 3vw, 40px);
 }
 
