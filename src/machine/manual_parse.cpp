@@ -172,7 +172,7 @@ bool plain_file_name(std::string_view name) {
 }
 
 bool allowed_program(std::string_view word) {
-  if (word == "mosa" || word == "mosac" || word == "mosatest") return true;
+  if (word == "mosa" || word == "mosac" || word == "mosatest" || word == "mosa-mcp") return true;
   return word.starts_with("./") && plain_file_name(word.substr(2));
 }
 

@@ -17,12 +17,14 @@ think about a problem as a set of facts and rules.
 ## What Mosa Prolog is
 
 Mosa Prolog is a Prolog system that follows the international standard for Prolog, ISO/IEC 13211-1. It comes with
-three commands:
+four commands:
 
 - `mosa` runs Prolog. You type queries and it answers them. Chapters 2 to 12 use it.
 - `mosac` turns a Prolog program into an executable file that runs without `mosa`. It needs a C++ compiler.
   Chapter 13 shows it.
 - `mosatest` runs tests. It is also what checks every example in this manual.
+- `mosa-mcp` is an MCP server that exposes Mosa Prolog reasoning over standard input and output (JSON-RPC 2.0) for AI
+  agents and other clients. Chapter 14 lists its options and tools.
 
 Mosa reads and writes text as UTF-8, so you can write names in Japanese and other languages. Chapter 11 shows how.
 

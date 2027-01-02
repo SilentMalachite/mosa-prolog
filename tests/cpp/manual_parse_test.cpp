@@ -238,6 +238,9 @@ void manual_parse_console() {
   check(commands[1].argv == std::vector<std::string>{"mosa", "-g", "X = 'a b'.", "-t", "halt"},
         "console: quoted argument is one");
   check(commands[1].output == "a b\n\n" && commands[1].offset == 2, "console: second output and offset");
+  const mosa::ParsedManual mcp =
+      mosa::parse_manual("<!-- check: mcp -->\n```console\n$ mosa-mcp --version\nmosa 0.1.0\n```\n", "m.md");
+  check(mcp.errors.empty() && mcp.examples.size() == 1, "console: mosa-mcp is allowed");
 }
 
 // 囲いの行は開きも閉じも 0 桁目だけ（Task 5 の修正 5）。字下げした囲いは箇条書きの中でも誤りで、中の行は読まない。

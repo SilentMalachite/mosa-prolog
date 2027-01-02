@@ -9,7 +9,7 @@ need to read this chapter in order.
 
 ## Commands
 
-All three commands print the same version line:
+All four commands print the same version line:
 
 <!-- check: versions -->
 ```console
@@ -18,6 +18,8 @@ mosa 0.6.0
 $ mosac --version
 mosa 0.6.0
 $ mosatest --version
+mosa 0.6.0
+$ mosa-mcp --version
 mosa 0.6.0
 ```
 
@@ -98,6 +100,29 @@ manual. The others are tools for the developers of Mosa.
 | `mosatest --roundtrip file` | Writes each term and reads it back. An empty file or one containing only comments fails. In ordinary source files, the checker applies direct operator, reader flag and character conversion declarations without running goals or loading modules. |
 | `mosatest --manual folder` | Runs the examples of this manual. The folder holds `en` and `ja`, as `docs/manual` of the package does. `--work folder` names where the examples run, `--mosa path` the `mosa` to check, and `--all-tables` requires every table of predicates. |
 
+### `mosa-mcp`
+
+`mosa-mcp [--heap-max MiB] [--max-steps N] [--allow-dir DIR]... [--version] [--help]` starts the MCP (Model Context Protocol) server. It speaks newline-delimited JSON-RPC 2.0 over standard input and output, running every tool call statelessly on a fresh sandboxed `Machine`.
+
+| Option | What it does |
+| --- | --- |
+| `--heap-max MiB` | The most memory each call may use, in MiB (default 64). Also caps the per-call `heap_max_mib` argument. |
+| `--max-steps N` | Default maximum inference steps per call (1 to 10000000, default 100000). |
+| `--allow-dir DIR` | Allow `kb_file` and file loads inside `DIR` (repeatable). Without it, file reads outside the standard library are disabled. |
+| `--version` | Prints `mosa 0.6.0` and quits. |
+| `--help` / `-h` | Prints usage and quits. |
+
+It exposes four tools:
+
+| Tool | What it does |
+| --- | --- |
+| `check_kb` | Validates a knowledge base for syntax errors, singleton variables (including Japanese `_変数` names), undefined calls, and undefined exports. |
+| `reason` | Proves a query deterministically and returns bindings, `false`, and exact derivation proof trees (`facts_used`, `rules_used`). |
+| `diagnose` | Explains why a query succeeded (`why`) or failed (`why_not` / `what_needs`: missing facts, undefined predicates, blocking negations). |
+| `what_if` | Runs counterfactual reasoning by comparing a baseline KB against temporary changes (`add_clauses`, `remove_clauses`, `remove_predicates`, `replace_clauses`). |
+
+Inside the sandbox, file operations via `open/3,4` and reads outside allowed directories and standard libraries are disabled. Prolog standard output and standard error are captured into the response's `stdout` and `stderr` fields so the JSON-RPC stream is never corrupted. It exits with 0 on EOF, 1 on invalid command-line arguments, and 2 if the server hits its heap limit.
+
 ## Environment variables
 
 An environment variable is a setting that your shell passes to each program it starts (chapter 11 sets `LANG`).
@@ -106,12 +131,12 @@ An environment variable is a setting that your shell passes to each program it s
 | --- | --- | --- |
 | `LANG` | all | The language of messages: Japanese when the value starts with `ja`, English otherwise. When it is not set or empty, Mosa on Windows follows the Windows display language, and Mosa on macOS and Linux uses English (chapter 11). |
 | `MOSA_HEAP_MAX` | `mosa`, executables of `mosac` | The memory limit in MiB, as `--heap-max`. A value that is not a whole number is ignored with a warning. |
-| `MOSA_LIB` | `mosa`, `mosac` | A folder that `library(Name)` looks in before the folder `lib` beside the program (chapter 12). |
+| `MOSA_LIB` | `mosa`, `mosac`, `mosa-mcp` | A folder that `library(Name)` looks in before the folder `lib` beside the program (chapter 12). |
 | `MOSA_CXX` | `mosac` | The C++ compiler to use, when `--cxx` is not given. |
 | `CXX` | `mosac` | The C++ compiler to use, when neither `--cxx` nor `MOSA_CXX` is given. |
 | `MOSA_NO_CMAKE` | `mosac` | With `1`, `mosac` calls the compiler itself even when CMake is installed. |
 | `MOSA_WERROR` | `mosac` | With `1`, a warning of the compiler on the generated C++ counts as an error. Mosa's own tests set it. |
-| `MOSA_GC_STRESS` | `mosa`, executables of `mosac` | For testing Mosa only: with a number N, memory is collected every N steps, which makes programs much slower. |
+| `MOSA_GC_STRESS` | `mosa`, `mosa-mcp`, executables of `mosac` | For testing Mosa only: with a number N, memory is collected every N steps, which makes programs much slower. |
 | `MOSA_TRANSCRIPT` | `mosa` | For testing Mosa only: with `1`, `mosa` reads input that is not typed at a terminal as if it were, and shows each line it reads. `mosatest --manual` sets it. |
 
 ## Flags
