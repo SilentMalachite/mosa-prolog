@@ -52,13 +52,15 @@ struct Answer {
   Cell witness{};
   std::vector<Cell> values;
   Cell list{};
+  // 対応する Packet::groups の添字。setof のソート後も元の収集グループと厳密に対応付ける。
+  std::size_t trace_group = 0;
 };
 
 [[nodiscard]] std::vector<Answer> answers_from(Impl& machine, const std::vector<Group>& groups, bool sorting,
                                                const std::vector<std::uint64_t>& ext_raw);
 void bind_answers(Impl& machine, const Goal& goal, const std::vector<Cell>& witnesses,
-                  const std::vector<Answer>& answers);
-void bind_found(Impl& machine, const Goal& goal, const Packet& packet);
+                  const std::vector<Answer>& answers, std::uint64_t collect_id = 0);
+void bind_found(Impl& machine, const Goal& goal, const Packet& packet, std::uint64_t collect_id = 0);
 
 // ゴールを動かす前の検査と証人（solutions_goal.cpp）。
 enum class Which { None, Findall, Bagof, Setof };

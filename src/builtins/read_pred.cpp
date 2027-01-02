@@ -327,8 +327,8 @@ std::size_t lookahead_span(std::string_view tail) {
 
 // 項（または誤り）の後ろに標準入力から足した字（from から先）を、読み取り口へ返す。終止符を確かめるためだけに読んだ字で、
 // 返さないと user_input に残り、REPL が次の行として読めない（レビュー M12）。peek_char が前に取り込んだ字は残す。
-void give_back(Stream& stream, std::size_t from) {
-  if (stream.kind != Stream::Kind::Standard || stream.bytes.size() <= from) return;
+void give_back(const Impl& machine, Stream& stream, std::size_t from) {
+  if (stream.kind != Stream::Kind::Standard || machine.disable_stdin || stream.bytes.size() <= from) return;
   const std::string_view tail = std::string_view{stream.bytes}.substr(from);
   const std::size_t lookahead_end = from + lookahead_span(tail);
   while (stream.bytes.size() > from) {
@@ -369,7 +369,7 @@ void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& 
   if (failure.reason == SyntaxReason::InvalidUtf8) {
     // 置き換える位置が見つからないときだけここに来る。進めずに出す。
     guard.restore();
-    give_back(stream, std::max(had, stream.cursor));
+    give_back(machine, stream, std::max(had, stream.cursor));
     drop_consumed(stream);
     stdin_guard.commit();
     raise_formal(machine, formal_representation(machine, "character"), goal.name, goal.arity);
@@ -380,7 +380,7 @@ void raise_syntax(Impl& machine, const Goal& goal, Stream& stream, SpliceGuard& 
   const std::size_t take = consumed > slice.size() ? slice.size() : consumed;
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
-  give_back(stream, std::max(had, stream.cursor));
+  give_back(machine, stream, std::max(had, stream.cursor));
   drop_consumed(stream);
   stdin_guard.commit();
   const Cell key = machine.heap.atom(machine.atoms.intern(syntax_key(failure.reason)));
@@ -576,7 +576,7 @@ Intake intake_term(Impl& machine, Stream& stream, std::uint32_t module, bool end
       }
       // 項が読めた後の終わりは終止符の区切りとしてだけ使う。印を残すと、端末で foo. の後の Ctrl-D が
       // REPL の次の行の読みまで終わらせる。パイプは下ろしても次の読みでまた終わりを見る。
-      if (outcome.term && stream.kind == Stream::Kind::Standard) standard_input_clear();
+      if (outcome.term && stream.kind == Stream::Kind::Standard && !machine.disable_stdin) standard_input_clear();
       return Intake{std::move(outcome), consumed, false, ended};
     }
     // 再試行前に前回試行が積んだ部分項セル（outcome.term がある場合も含む）を解放する（M-3）。
@@ -614,7 +614,7 @@ void deliver(Impl& machine, const Goal& goal, Stream& stream, StdinReadGuard& st
   }
   advance_slice(stream, slice.substr(0, take));
   guard.restore();
-  give_back(stream, std::max(had, stream.cursor));
+  give_back(machine, stream, std::max(had, stream.cursor));
   drop_consumed(stream);
   stdin_guard.commit();
   if (refused) {
@@ -662,7 +662,7 @@ void run_one(Impl& machine, const Goal& goal, bool term_pred) {
     raise_permit(machine, goal, "past_end_of_stream", culprit);
     return;
   }
-  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(stream);
+  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(machine, stream);
   const Cell term_cell = goal.arg(machine, spec.term_at);
   if (stream.past_end) {
     bind_read(machine, goal, term_cell, chosen, eof_term(machine));

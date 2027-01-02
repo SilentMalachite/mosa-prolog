@@ -182,7 +182,7 @@ void trace_line(Impl& machine, std::size_t before, std::size_t after, std::chron
                          std::to_string(hundredths % 100);
   const std::array<std::string, 5> numbers{std::to_string(machine.gc_stats.count), kib(before), kib(after),
                                            kib(machine.gc_capacity), ms};
-  std::cerr << gc_trace_text(machine, numbers) << '\n';
+  standard_err(machine) << gc_trace_text(machine, numbers) << '\n';
 }
 
 void collect_garbage(Impl& machine) {

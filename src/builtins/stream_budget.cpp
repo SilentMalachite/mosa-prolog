@@ -249,6 +249,7 @@ PullStatus pull_stream(Impl& machine, Stream& stream) {
   }
   std::size_t remaining = total - used;
   if (stream.kind == Stream::Kind::Standard) {
+    if (machine.disable_stdin) return PullStatus::Eof;
     if (remaining == 0 && reclaim_flushed_streams(machine) > 0) {
       used = stream_bytes_used(machine);
       remaining = used >= total ? 0 : total - used;

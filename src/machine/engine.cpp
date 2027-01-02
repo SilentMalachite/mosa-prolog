@@ -90,12 +90,24 @@ void step_control(Impl& machine) {
     collect_step(machine, trim_to);
     return;
   }
+  if (ctrl == Ctrl::CollectEmit) {
+    if (machine.trace_observer != nullptr) {
+      machine.trace_observer->on_collect_emit(machine, machine.extras[index].soft_id, trim_to,
+                                              machine.extras[index].cut != 0);
+    }
+    machine.ip = cont;
+    return;
+  }
   if (ctrl == Ctrl::CaptureExit) {
     finish_capture(machine, trim_to, cont);
     return;
   }
   if (ctrl == Ctrl::CleanupExit) {
     exit_cleanup(machine, trim_to, cont);
+    return;
+  }
+  if (ctrl == Ctrl::CleanupRunExit) {
+    exit_cleanup_run(machine, trim_to, machine.extras[index].soft_id, cont);
     return;
   }
   if (ctrl == Ctrl::DebugExit) {
@@ -387,7 +399,7 @@ Stop run_loop(Impl& machine) try {
       if (machine.ip == rt::kRegFrame) machine.ip = kNoFrame;
       // abort（ADR 0028）は問い合わせを止めるだけで、プロセスは続く。止める前にこの実行の後始末を動かす（改訂、持ち主の
       // 決定 A）。書き出しは halt だけにする。後始末の中の halt はプロセスを終えるので、下の halt の道へ進む。
-      if (!machine.halt_now) run_abort_cleanups(machine);
+      if (!machine.halt_now && !machine.step_limit_hit) run_abort_cleanups(machine);
       unwind_captures(machine);
       if (!machine.halt_now) return Stop{StopKind::Abort, 0, {}, {}, false};
       // 埋め込みでは halt の後も Machine が生きるので、終わりを待たずにここで書き出す（レビュー M5）。
@@ -415,6 +427,11 @@ Stop run_loop(Impl& machine) try {
     if (machine.heap.size() + machine.heap.state() >= machine.gc_trigger) gc_safe_point(machine);
     if (machine.ip == kNoFrame) {
       return Stop{StopKind::Success, 0, {}, machine.bindings, has_more(machine)};
+    }
+    if (machine.step_limit != 0 && ++machine.step_count > machine.step_limit) {
+      machine.step_limit_hit = true;
+      machine.abort_now = true;
+      continue;
     }
     step(machine);
   }
@@ -481,6 +498,7 @@ void drop_run(Impl& machine) {
   machine.ip = kNoFrame;
   machine.bindings.clear();
   machine.pending_cleanups.clear();
+  machine.cleanup_scopes.clear();
   // abort の印は捨てた問い合わせのものである。skip の箱ももうポートを出さないので creep に戻す（ADR 0028）。
   machine.abort_now = false;
   machine.debug.open_boxes.clear();

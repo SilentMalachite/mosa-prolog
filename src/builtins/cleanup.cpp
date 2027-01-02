@@ -140,10 +140,43 @@ void run_arm(Impl& machine, const Goal& goal) {
   launch(machine, compiled.term, at, machine.stack.size(), compiled.env, goal.module);
 }
 
+// 既にスタックから外れた CleanupRun 記録を末尾から掃除する。
+void prune_cleanup_scopes(Impl& machine) {
+  auto& scopes = machine.cleanup_scopes;
+  while (!scopes.empty()) {
+    const CatchRecord top = scopes.back();
+    if (top.index < machine.stack.size() && machine.stack[top.index].pick == Pick::CleanupRun &&
+        machine.stack[top.index].effect_id == top.id) {
+      break;
+    }
+    scopes.pop_back();
+  }
+}
+
+// TraceObserver 有効時のみ Cleanup 実行区間を隔離する番兵を積み、出口枠を返す。通常実行は一切変化しない。
+std::uint64_t push_cleanup_run(Impl& machine, std::uint64_t cont) {
+  if (machine.trace_observer == nullptr) return cont;
+  prune_cleanup_scopes(machine);
+  Entry scope;
+  scope.pick = Pick::CleanupRun;
+  scope.heap_mark = machine.heap.size();
+  scope.trail_mark = machine.trail.slots.size();
+  push_frame(machine, std::move(scope));
+  const std::size_t index = machine.stack.size() - 1;
+  const std::uint64_t id = machine.stack[index].effect_id;
+  machine.cleanup_scopes.push_back(CatchRecord{index, id});
+  Extra exit;
+  exit.ctrl = Ctrl::CleanupRunExit;
+  exit.trim_to = index;
+  exit.soft_id = id;
+  exit.cont = cont;
+  return push_extra(machine, std::move(exit));
+}
+
 // abort の後始末を、それぞれ自分の catch/3 の中で順に動かす。下にまだ Entry が残るので、受けずに投げると利用者の
 // catch/3 が後始末の誤りを捕まえ、止めたはずのプログラムが先へ進んでしまう。失敗しても次へ進む。
 void run_aborted(Impl& machine, std::span<const PendingCleanup> cleanups) {
-  std::uint64_t cont = kNoFrame;
+  std::uint64_t cont = push_cleanup_run(machine, kNoFrame);
   for (std::size_t index = cleanups.size(); index-- > 0;) {
     const Cell goal = guarded(machine, cleanups[index].goal, machine.heap.fresh_ref());
     cont = frame_of(machine, goal, cont, cleanups[index].module);
@@ -201,6 +234,20 @@ void exit_cleanup(Impl& machine, std::size_t index, std::uint64_t cont) {
   machine.ip = cont;
 }
 
+void exit_cleanup_run(Impl& machine, std::size_t index, std::uint64_t id, std::uint64_t cont) {
+  if (index < machine.stack.size() && machine.stack[index].pick == Pick::CleanupRun &&
+      machine.stack[index].effect_id == id) {
+    trim_stack(machine, index);
+  }
+  prune_cleanup_scopes(machine);
+  machine.ip = cont;
+}
+
+bool in_cleanup_run_slow(Impl& machine) {
+  prune_cleanup_scopes(machine);
+  return !machine.cleanup_scopes.empty();
+}
+
 void settle_cleanups(Impl& machine) {
   // 後始末のゴールが固定引数レジスタを上書きする前に、保留中のレジスタ枠をヒープへ退避する（ADR 0031）。
   if (machine.native_reg_active) machine.ip = spill_native_regs(machine, machine.stack.size());
@@ -216,14 +263,17 @@ void settle_cleanups(Impl& machine) {
   }
   machine.exception = false;
   machine.failed = false;
+  cont = push_cleanup_run(machine, cont);
   machine.ip = chain_cleanups(machine, pending, cont);
 }
 
 void throw_through_cleanup(Impl& machine, const Entry& entry, const ExportedTerm& ball) {
   assert(entry.aux != nullptr);
   restore_state(machine, entry.heap_mark, entry.trail_mark, entry.extras_mark);
+  // CallCleanup（位置 i）のポップ直後なので stack.size() == i。Goal 内部（depth >= i + 1）だけを巻き戻す。
+  if (machine.trace_observer != nullptr) machine.trace_observer->on_rewind(machine.stack.size() + 1);
   const Cell again = structure(machine, "throw", std::array<Cell, 1>{import_term(machine, ball)});
-  const std::uint64_t rethrow = frame_of(machine, again, kNoFrame, entry.aux->module);
+  const std::uint64_t rethrow = push_cleanup_run(machine, frame_of(machine, again, kNoFrame, entry.aux->module));
   machine.ip = frame_of(machine, guarded(machine, entry.aux->pattern, machine.heap.fresh_ref()), rethrow,
                         entry.aux->module);
   machine.failed = false;

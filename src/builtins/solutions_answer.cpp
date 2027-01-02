@@ -261,19 +261,58 @@ IrTerm fold(IrTag tag, const std::vector<IrTerm>& parts) {
   return tree;
 }
 
+// トレース観察時は各解グループ専用の Ctrl::CollectEmit 継続を先に全確保してから選択点を積み、
+// 束縛に成功したグループだけの導出を親へ接合し、バックトラック時は次グループの選択点手前で巻き戻させる。
+void launch_traced_answers(Impl& machine, const Goal& goal, const std::vector<Answer>& answers,
+                           std::vector<IrTerm>& branches, EnvRef env, std::uint64_t collect_id) {
+  std::vector<std::uint64_t> conts;
+  conts.reserve(answers.size());
+  for (std::size_t i = 0; i < answers.size(); ++i) {
+    Extra emit;
+    emit.ctrl = Ctrl::CollectEmit;
+    emit.soft_id = collect_id;
+    emit.trim_to = answers[i].trace_group;
+    emit.cut = (i + 1 == answers.size()) ? 1 : 0;
+    emit.cont = goal.cont;
+    conts.push_back(push_extra(machine, std::move(emit)));
+  }
+  const std::size_t cut = machine.stack.size();
+  const std::size_t heap_mark = machine.heap.size();
+  const std::size_t trail_mark = machine.trail.slots.size();
+  for (std::size_t i = answers.size(); i-- > 1;) {
+    Entry entry;
+    entry.pick = Pick::ElseGoal;
+    EntryAux& aux = entry.ensure_aux(machine.heap);
+    aux.else_goal = make_run_goal(machine.heap, std::move(branches[i]));
+    aux.env = env;
+    aux.cont = conts[i];
+    aux.module = machine.system_module;
+    entry.cut = cut;
+    entry.heap_mark = heap_mark;
+    entry.trail_mark = trail_mark;
+    push_frame(machine, std::move(entry));
+  }
+  launch(machine, make_run_goal(machine.heap, std::move(branches[0])), conts[0], cut, std::move(env),
+         machine.system_module);
+}
+
 }  // namespace
 
 std::vector<Answer> answers_from(Impl& machine, const std::vector<Group>& groups, bool sorting,
                                  const std::vector<std::uint64_t>& ext_raw) {
   std::vector<Answer> answers;
   answers.reserve(groups.size());
-  for (const Group& group : groups) answers.push_back(make_answer(machine, group, sorting, ext_raw));
+  for (std::size_t i = 0; i < groups.size(); ++i) {
+    Answer ans = make_answer(machine, groups[i], sorting, ext_raw);
+    ans.trace_group = i;
+    answers.push_back(std::move(ans));
+  }
   if (sorting) sort_answers(machine, answers);
   return answers;
 }
 
 void bind_answers(Impl& machine, const Goal& goal, const std::vector<Cell>& witnesses,
-                  const std::vector<Answer>& answers) {
+                  const std::vector<Answer>& answers, std::uint64_t collect_id) {
   const auto eq = machine.atoms.intern("=");
   std::vector<Cell> env;
   env.push_back(goal.arg(machine, 2));
@@ -292,29 +331,41 @@ void bind_answers(Impl& machine, const Goal& goal, const std::vector<Cell>& witn
     parts.push_back(eq_term(eq, 0, list_slot));
     branches.push_back(fold(IrTag::And, parts));
   }
+  EnvRef shared_env = make_env(machine.heap, std::move(env));
+  if (machine.trace_observer != nullptr && collect_id != 0) {
+    launch_traced_answers(machine, goal, answers, branches, std::move(shared_env), collect_id);
+    return;
+  }
   // 束縛は収集が例外なく終わったあと。残りの証人は選択点で返す。単一化は = だけで、= は文脈モジュールを見ないので、
   // system の文脈で動かす。デバッガはそこから出る呼び出しに箱を作らない（組込の中には入らない。ADR 0028）。
   launch(machine, make_run_goal(machine.heap, fold(IrTag::Or, branches)), goal.cont, machine.stack.size(),
-         make_env(machine.heap, std::move(env)), machine.system_module);
+         std::move(shared_env), machine.system_module);
 }
 
 // 空の findall/3 は []。空の findall/4 は List と Tail を同じにし、Tail を [] にしない。
-void bind_found(Impl& machine, const Goal& goal, const Packet& packet) {
+void bind_found(Impl& machine, const Goal& goal, const Packet& packet, std::uint64_t collect_id) {
   if (packet.groups.empty()) {
+    if (machine.trace_observer != nullptr && collect_id != 0) {
+      machine.trace_observer->on_collect_discard(collect_id, false);
+    }
     if (goal.arity == 3) {
-      bind_answers(machine, goal, {}, {blank_answer(machine)});
+      bind_answers(machine, goal, {}, {blank_answer(machine)}, 0);
       return;
     }
     Answer answer;
     answer.list = goal.arg(machine, 3);
-    bind_answers(machine, goal, {}, {answer});
+    bind_answers(machine, goal, {}, {answer}, 0);
     return;
   }
   const Cell tail = goal.arity == 4 ? goal.arg(machine, 3) : machine.heap.atom(machine.atoms.intern("[]"));
   std::vector<Answer> answers;
   answers.reserve(packet.groups.size());
-  for (const Group& group : packet.groups) answers.push_back(make_copied(machine, group, false, tail));
-  bind_answers(machine, goal, {}, answers);
+  for (std::size_t i = 0; i < packet.groups.size(); ++i) {
+    Answer ans = make_copied(machine, packet.groups[i], false, tail);
+    ans.trace_group = i;
+    answers.push_back(std::move(ans));
+  }
+  bind_answers(machine, goal, {}, answers, collect_id);
 }
 
 }  // namespace sol

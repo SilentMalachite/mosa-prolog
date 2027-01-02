@@ -218,6 +218,7 @@ PortAction ask(Impl& machine, DebugPort port, std::size_t box_index, const Cell*
 // leap はスパイポイントの述語の箱だけを見せる。端末でない mosa でも、書かれるのはそれだけになる（設計の
 // 「コマンド」）。skip は skip_box の箱だけを見せる。
 bool debug_port_shown(Impl& machine, std::size_t box_index) {
+  if (machine.trace_observer != nullptr) return true;
   if (!debug_active(machine)) return false;
   const DebugState& state = machine.debug;
   if (state.mode == DebugMode::Creep) return true;
@@ -225,7 +226,13 @@ bool debug_port_shown(Impl& machine, std::size_t box_index) {
   return machine.stack[box_index].next == state.skip_box;
 }
 
+std::string debug_goal_text(Impl& machine, std::size_t box_index, const Cell* ball, int depth) {
+  return goal_text(machine, box_index, ball, depth);
+}
+
 PortAction debug_port(Impl& machine, DebugPort port, std::size_t box_index, const Cell* ball) {
+  if (machine.trace_observer != nullptr) machine.trace_observer->on_port(machine, port, box_index, ball);
+  if (!machine.debug_on || !machine.debug.console.has_value()) return PortAction::Go;
   // n と nodebug の後は、まだ開いている箱もポートを出さない。
   if (!debug_port_shown(machine, box_index)) return PortAction::Go;
   // skip は skip_box の箱のポートに着いたら creep に戻り、そこで止まる。

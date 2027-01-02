@@ -246,7 +246,7 @@ void emit_text(Impl& machine, std::size_t index, std::string_view raw) {
     advance_text(stream, text);
     // 項は一回で出す。パイプが全バッファでも、標準ストリームはここで見える。
     if (stream.kind != Stream::Kind::Standard || (index != 1 && index != 2)) return;
-    std::ostream& out = index == 2 ? std::cerr : std::cout;
+    std::ostream& out = index == 2 ? standard_err(machine) : standard_out(machine);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     out.flush();
     return;

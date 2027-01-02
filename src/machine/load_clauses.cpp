@@ -31,13 +31,15 @@ bool keeps_clauses(const Impl& machine, std::uint32_t module, std::uint32_t name
 }
 
 // この読み込みで初めて見る述語に、前の読み込みの生きた節が残っている。宣言が無ければ置き換える。
-bool take_over(Impl& machine, Predicate& predicate, PredKey key) {
+bool take_over(Impl& machine, Predicate& predicate, PredKey key, bool force_replace = false,
+               std::size_t* removed_clauses = nullptr) {
   if (has_running_choice_point(machine)) {
     fail_load(machine, message_text(machine, "predicate_running"));
     return false;
   }
-  // 宣言が残っている述語は足す。無い述語は、これまでどおり置き換える。
-  if (keeps_clauses(machine, key.module, key.name, key.arity)) return true;
+  // 宣言が残っている述語は足す（force_replace 時は multifile 述語も置き換える）。無い述語は、これまでどおり置き換える。
+  if (!force_replace && keeps_clauses(machine, key.module, key.name, key.arity)) return true;
+  if (removed_clauses != nullptr) *removed_clauses += live_count(predicate);
   // 消すのは retract と同じく世代を付けてから。consult の指示と初期化のゴールの間は外の走査が脇に置かれていて
   // （Impl::parked）、それがまだ試す節は残る（レビュー M19）。今のスタックの選択点は上で断っている。生成関数は
   // 世代を付ける前に外す。外すときに脇に置いた生成関数の選択点を走査として記録し、その節も残す（レビュー H-05）。
@@ -54,7 +56,10 @@ bool take_over(Impl& machine, Predicate& predicate, PredKey key) {
 
 bool has_running_choice_point(const Impl& machine) {
   for (const Entry& entry : machine.stack) {
-    if (entry.pick == Pick::Cleanup || entry.pick == Pick::Catch || entry.pick == Pick::CallCleanup) continue;
+    if (entry.pick == Pick::Cleanup || entry.pick == Pick::Catch || entry.pick == Pick::CallCleanup ||
+        entry.pick == Pick::CleanupRun) {
+      continue;
+    }
     // once/1 と with_output_to/2 自身には別解がない。中のゴールが残した選択点は別の枠で調べる。
     if (entry.pick == Pick::Once || entry.pick == Pick::Capture) continue;
     // デバッガの番兵は consult/1 自身の箱でもあり、走っている述語ではない（ADR 0028）。再試行の印の下には本当の選択点が
@@ -180,7 +185,8 @@ void revive_loaded_pred(Impl& machine, Predicate& predicate) {
 }  // namespace
 
 bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshots& snapshots,
-                std::optional<PredKey>& last, const std::vector<Apart>& apart) {
+                std::optional<PredKey>& last, const std::vector<Apart>& apart, bool overlay, bool force_replace,
+                std::size_t* removed_clauses) {
   const auto name = head_name(clause);
   const auto arity = head_arity(clause);
   Predicate* found = find_pred(machine, PredKey{module, name, arity});
@@ -214,11 +220,11 @@ bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshot
   }
   if (predicate.abolished) {
     revive_loaded_pred(machine, predicate);
-  } else if (!predicate.seen && live_count(predicate) > 0) {
+  } else if (!overlay && !predicate.seen && live_count(predicate) > 0) {
     // 死んだ節だけの述語は空の述語と同じに扱う。死んだ節は開いた走査のためだけにあり、置き換えても消すものは無く、
     // 走査は後から足す節を見ない。分けると、選択点の確かめと dynamic を戻すかが、開いた走査がまだ節を持つかで
     // 変わる（M19 の敵対的レビュー B1）。abolish の後の dynamic が印を外した述語もここを通らない（Codex レビュー P2）。
-    if (!take_over(machine, predicate, PredKey{module, name, arity})) return false;
+    if (!take_over(machine, predicate, PredKey{module, name, arity}, force_replace, removed_clauses)) return false;
   }
   // 置き換え、multifile の追加、abolish 済みの枠の使い直しのどれでも、付けた生成関数の知らない節になる。
   detach_native(machine, predicate);

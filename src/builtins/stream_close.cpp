@@ -192,8 +192,8 @@ bool save_output(Impl& machine, std::size_t index, bool drop = true) {
   Stream& stream = machine.streams.at(index);
   if (stream.mode == Stream::Mode::Read) return true;
   if (stream.kind == Stream::Kind::Standard) {
-    if (index == 1) std::cout.flush();
-    else if (index == 2) std::cerr.flush();
+    if (index == 1) standard_out(machine).flush();
+    else if (index == 2) standard_err(machine).flush();
     return true;
   }
   if (stream.kind != Stream::Kind::File || !stream.unsaved) return true;

@@ -131,6 +131,7 @@ bool redo_box(Impl& machine) {
     const Entry& next = machine.stack.back();
     restore_state(machine, next.heap_mark, next.trail_mark, next.extras_mark);
   }
+  if (machine.trace_observer != nullptr) machine.trace_observer->on_rewind(machine.stack.size());
   for (const std::size_t index : boxes) {
     assert(machine.stack[index].aux != nullptr);
     machine.stack[index].aux->armed = true;
@@ -204,11 +205,29 @@ bool mode_wants_box(Impl& machine, const Goal& goal) {
   return has_ports(machine, goal);
 }
 
+bool wants_trace_goal(Impl& machine, const Goal& goal) {
+  if (in_cleanup_run(machine)) return false;
+  if (!has_ports(machine, goal)) return false;
+  const auto [predicate, builtin] = resolve_pred(machine, goal.module, goal.name, goal.arity);
+  if (predicate != nullptr || !builtin) return true;
+  if (machine.atoms.name(*builtin) == "\\+" && goal.arity == 1) return true;
+  return machine.trace_observer->wants_builtins();
+}
+
+bool wants_trace_box(Impl& machine, const Goal& goal) {
+  if (in_cleanup_run(machine)) return false;
+  if (goal.module == machine.system_module || in_library(machine, goal.module)) return false;
+  return wants_trace_goal(machine, goal);
+}
+
 }  // namespace
 
 // 安い判定から順に見る。leap の速さ（ADR 0028 の 1.2 倍）を守るためである。どの判定も状態を変えないので、順は
 // 答えを変えない（コントローラの裁定 17）。
 bool debug_wants_box(Impl& machine, const Goal& goal) {
+  if (!(machine.debug_on && machine.debug.console.has_value()) && machine.trace_observer != nullptr) {
+    return wants_trace_box(machine, goal);
+  }
   const DebugMode mode = machine.debug.mode;
   if (mode == DebugMode::Skip) return false;
   // leap はスパイポイントの名前を先に見る。名前の合わない呼び出しは、置いた数だけの比較で外れ、モジュールの表を
@@ -232,7 +251,11 @@ void debug_box_qualified(Impl& machine, std::uint32_t caller) {
   if (machine.failed || machine.exception || machine.ip == kNoFrame || machine.heap.word_at(machine.ip) == 0) return;
   if (caller == machine.system_module || in_library(machine, caller)) return;
   const Goal goal = read_goal(machine, machine.ip);
-  if (!in_library(machine, goal.module) || !mode_wants_box(machine, goal)) return;
+  if (!in_library(machine, goal.module)) return;
+  const bool interactive = machine.debug_on && machine.debug.console.has_value();
+  const bool wanted = interactive ? mode_wants_box(machine, goal)
+                                  : (machine.trace_observer != nullptr && wants_trace_goal(machine, goal));
+  if (!wanted) return;
   open_box(machine, goal);
 }
 

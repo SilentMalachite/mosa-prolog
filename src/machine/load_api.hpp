@@ -62,7 +62,16 @@ class HaltSetAside {
 // shared_opening は、入れ子の consult が親と同じ循環を見るため。
 [[nodiscard]] LoadStatus load_source(Impl& machine, std::string_view source, std::string_view directory = {},
                                     std::string_view origin = {},
-                                    std::vector<std::string>* shared_opening = nullptr);
+                                    std::vector<std::string>* shared_opening = nullptr,
+                                    std::uint32_t* defined_module = nullptr);
+// 既存述語を置き換えずに末尾追記するオーバーレイ読込（mosa-mcp の what_if 用、ADR 0033）。
+[[nodiscard]] LoadStatus load_source_overlay(Impl& machine, std::string_view source, std::string_view directory = {},
+                                             std::string_view origin = {}, std::size_t* added_clauses = nullptr,
+                                             std::uint32_t target_module = 0);
+// multifile 述語を含め既存節を強制置換する読込（mosa-mcp what_if の replace_clauses 用、ADR 0033）。
+[[nodiscard]] LoadStatus load_source_replace(Impl& machine, std::string_view source, std::string_view directory = {},
+                                             std::string_view origin = {}, std::size_t* removed_clauses = nullptr,
+                                             std::size_t* added_clauses = nullptr, std::uint32_t target_module = 0);
 // 0 はファイルリストではない。1 は読んだ。-1 は失敗。
 [[nodiscard]] int apply_file_list(Impl& machine, Cell term, std::string_view directory,
                                   std::vector<std::string>& opening);
@@ -96,6 +105,8 @@ void note_source_link(Impl& machine, rt::SourceKind kind, std::string_view name,
     std::string_view directory, std::string_view name, rt::SourceKind kind);
 // 埋め込みの原文を先に引き、無ければファイルを読む。開けなければ nullopt。
 [[nodiscard]] std::optional<std::string> read_source(const Impl& machine, const std::filesystem::path& file);
+// サンドボックス時に file が許可済みディレクトリまたはライブラリ探索先配下かを判定する（load_path.cpp）。
+[[nodiscard]] bool sandbox_path_allowed(const Impl& machine, const std::filesystem::path& file);
 // 拡張子の無い名前に .pl を足すかを、埋め込みの原文も見て決める。
 [[nodiscard]] std::filesystem::path source_path(const Impl& machine, const std::filesystem::path& file);
 // 定義は consult.cpp。読み込みの診断にパスと、構文エラーなら行と列を付ける。

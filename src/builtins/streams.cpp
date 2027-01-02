@@ -601,6 +601,10 @@ void run_open(Impl& machine, const Goal& goal) {
     return;
   }
   if (fill_choice(machine, goal, scan.walked, choice)) return;
+  if (machine.sandbox_no_open) {
+    raise_formal(machine, formal_permission(machine, "open", "source_sink", source), goal.name, goal.arity);
+    return;
+  }
   finish_open(machine, goal, source, goal.arg(machine, 2), choice);
 }
 

@@ -96,8 +96,9 @@ std::string_view mode_name(Stream::Mode mode) {
 std::string_view end_name(Impl& machine, Stream& stream, bool& io_error) {
   io_error = false;
   if (stream.past_end) return "past";
-  // 標準入力の長さは、まだ読んでいない先があるのでバッファでは決まらない。
-  if (stream.mode != Stream::Mode::Read || stream.kind == Stream::Kind::Standard) return "not";
+  if (stream.mode != Stream::Mode::Read) return "not";
+  // 標準入力を無効化したサンドボックス（mosa-mcp）では user_input は常に即座に終端にある。
+  if (stream.kind == Stream::Kind::Standard) return machine.disable_stdin ? "at" : "not";
   if (stream.cursor < stream.bytes.size()) return "not";
   // ファイルは遅延読みなので、続きがあるか 1 塊だけ読み足して確かめる。足すだけでは位置は変わらない。
   const PullStatus pulled = pull_stream(machine, stream);

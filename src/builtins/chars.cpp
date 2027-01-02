@@ -250,7 +250,7 @@ bool take_char(Impl& machine, const Goal& goal, Stream& stream, Cell culprit, bo
   if (stream.past_end && stream.eof_action == Stream::EofAction::Error) {
     return raise_permit(machine, goal, "input", "past_end_of_stream", culprit);
   }
-  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(stream);
+  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(machine, stream);
   if (stream.past_end) {
     eof = true;
     return false;
@@ -295,9 +295,9 @@ void finish_get(Impl& machine, const Goal& goal, Cell slot, bool eof, char32_t c
   else machine.ip = goal.cont;
 }
 
-void emit_os(std::size_t index, std::string_view chunk) {
+void emit_os(Impl& machine, std::size_t index, std::string_view chunk) {
   if (index != 1 && index != 2) return;
-  std::ostream& out = index == 2 ? std::cerr : std::cout;
+  std::ostream& out = index == 2 ? standard_err(machine) : standard_out(machine);
   out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
   // パイプは全バッファになる。標準ストリームは put のたびに出す。
   out.flush();
@@ -362,7 +362,7 @@ void write_char(Impl& machine, const Goal& goal, std::size_t index, char32_t cod
   std::string chunk;
   append_utf8_code(chunk, code);
   Stream& stream = machine.streams.at(index);
-  if (stream.kind == Stream::Kind::Standard) emit_os(index, chunk);
+  if (stream.kind == Stream::Kind::Standard) emit_os(machine, index, chunk);
   place_bytes(machine, stream, chunk);
   advance(stream, code, chunk.size());
   machine.ip = goal.cont;
@@ -414,7 +414,7 @@ void emit_tab_spaces(Impl& machine, std::size_t index, Stream& stream, std::int6
     const std::string spaces(static_cast<std::size_t>(kChunk), ' ');
     for (std::int64_t left = total; left > 0; left -= kChunk) {
       const auto size = static_cast<std::size_t>(left >= kChunk ? kChunk : left);
-      if (stream.kind == Stream::Kind::Standard) emit_os(index, std::string_view{spaces.data(), size});
+      if (stream.kind == Stream::Kind::Standard) emit_os(machine, index, std::string_view{spaces.data(), size});
       for (std::size_t at = 0; at < size; ++at) advance(stream, U' ', 1);
     }
     return;
@@ -531,10 +531,11 @@ bool text_needs_more(std::string_view bytes, std::size_t index) {
 
 // eof_action(reset)。ファイルと記憶の流れは先頭へ戻す。標準入力は読んだ分を巻き戻さず、
 // 終わりの印を下ろして OS からの続きを待つ（iso-notes 8.11 の決定 B）。端末は Ctrl-D の後も読める。
-void reset_at_end(Stream& stream) {
+void reset_at_end(const Impl& machine, Stream& stream) {
   stream.past_end = false;
   if (stream.kind == Stream::Kind::Standard) {
-    standard_input_clear();
+    // disable_stdin サンドボックス（mosa-mcp）ではホストの std::cin / stdin 状態へ干渉しない。
+    if (!machine.disable_stdin) standard_input_clear();
     return;
   }
   stream.cursor = stream.bom_bytes;

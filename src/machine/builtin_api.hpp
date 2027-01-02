@@ -171,6 +171,8 @@ void offer_choices(Impl& machine, const Goal& goal, Cell target, const std::vect
 [[nodiscard]] bool run_cleanup(Impl& machine, const Goal& goal);
 // Ctrl::CleanupExit。stack[index] が一番上なら切って後始末を積み、cont へ進む。
 void exit_cleanup(Impl& machine, std::size_t index, std::uint64_t cont);
+// Ctrl::CleanupRunExit。Cleanup 実行区間番兵を外して cont へ進む（ADR 0033）。
+void exit_cleanup_run(Impl& machine, std::size_t index, std::uint64_t id, std::uint64_t cont);
 // 積んだ後始末を、今の ip（失敗していれば fail、例外が待っていれば throw(Ball)）の前の枠にする。
 void settle_cleanups(Impl& machine);
 // propagate_throw が Pick::CallCleanup に着いた。水位まで戻し、例外を捨てる形の後始末の後で ball を投げ直す。

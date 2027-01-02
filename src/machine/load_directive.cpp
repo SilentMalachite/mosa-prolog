@@ -308,6 +308,9 @@ struct SavedExec {
   std::vector<ScanRecord> scan_log;
   // 脇に置いたスタックの開いている箱。指令の中では、その中で開いた箱だけを数える（ADR 0028）。
   std::vector<OpenBox> open_boxes;
+  std::vector<CatchRecord> cleanup_scopes;
+  // 入れ子実行（ディレクティブ・initialization/1）の箱番号は 1 から振り直すため、外の証明木観測者を退避して隔離する。
+  TraceObserver* trace_observer = nullptr;
   std::size_t extras_mark = 0;
   std::size_t trail_size = 0;
   const std::uint64_t* trail_mark = nullptr;
@@ -332,6 +335,9 @@ SavedExec park_exec(Impl& machine) {
   saved.catch_log.swap(machine.catch_log);
   saved.scan_log.swap(machine.scan_log);
   saved.open_boxes.swap(machine.debug.open_boxes);
+  saved.cleanup_scopes.swap(machine.cleanup_scopes);
+  saved.trace_observer = machine.trace_observer;
+  machine.trace_observer = nullptr;
   // 脇に置いたスタックは数えない（ADR 0010 の改訂 3）。指示の間の機械のベクタだけを数える。
   count_vectors(machine);
   saved.extras_mark = machine.extras.size();
@@ -381,6 +387,8 @@ void unpark_exec(Impl& machine, SavedExec& saved, bool keep_halt) {
   machine.catch_log.swap(saved.catch_log);
   machine.scan_log.swap(saved.scan_log);
   machine.debug.open_boxes.swap(saved.open_boxes);
+  machine.cleanup_scopes.swap(saved.cleanup_scopes);
+  machine.trace_observer = saved.trace_observer;
   count_vectors(machine);
   machine.trail.mark = saved.trail_mark;
   machine.ip = saved.ip;
@@ -448,7 +456,7 @@ int apply_initialization(Impl& machine, Cell directive, std::vector<Cell>& goals
   }
   goals.push_back(arg);
   // 翻訳時は 1 引数 initialization/1 を実行しないが、起動時に動的定義しうるためファイル単位で記録する（M-1）。
-  if (TranslationLog* log = machine.translation) {
+  if (TranslationLog* log = machine.translation; log != nullptr && !log->observe_only) {
     if (log->current < log->files.size()) log->files[log->current].skipped_init = true;
   }
   return 1;
@@ -603,7 +611,7 @@ int run_directive_goal(Impl& machine, Cell term) {
     return -1;
   }
   // 翻訳のときは宣言だけを実行する（計画 Task 5）。ゴールは起動時の読み込みが呼ぶ。
-  if (TranslationLog* log = machine.translation) {
+  if (TranslationLog* log = machine.translation; log != nullptr && !log->observe_only) {
     if (log->current < log->files.size()) log->files[log->current].skipped_goal = true;
     return 1;
   }

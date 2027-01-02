@@ -19,6 +19,7 @@
 #include "pred_table.hpp"
 #include "state_alloc.hpp"
 #include "stream_state.hpp"
+#include "trace_observer.hpp"
 #include "translation_log.hpp"
 
 #include <array>
@@ -29,6 +30,7 @@
 #include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -235,6 +237,8 @@ struct Machine::Impl {
   std::unordered_map<std::uint32_t, GlobalValue> globals;
   // GC の根。歩みの途中のカットが積み、run_loop の次の回の初めに空にするので、歩みの境ではいつも空である。
   std::vector<PendingCleanup> pending_cleanups;
+  // TraceObserver 有効時に積まれた Pick::CleanupRun の位置と effect_id（ADR 0033）。O(1) 判定と遅延剪定に使う。
+  std::vector<CatchRecord> cleanup_scopes;
   std::uint64_t next_soft = 1;
   DoubleQuotes quotes = DoubleQuotes::Codes;
   // unknown=fail のときだけ真。warning は未決 10 で受け付けない。
@@ -258,6 +262,17 @@ struct Machine::Impl {
   std::optional<ExportedTerm> main_goal;
   // 文面を作るためだけのマシン。自分の診断を文面にしに行くと、また新しいマシンを作り続ける。
   bool render_only = false;
+  // mosa-mcp 向けのオプトイン制御（ADR 0033）。既定値は通常実行と同じ振る舞い。
+  std::uint64_t step_limit = 0;
+  std::uint64_t step_count = 0;
+  bool step_limit_hit = false;
+  std::ostream* std_out = nullptr;
+  std::ostream* std_err = nullptr;
+  bool disable_stdin = false;
+  bool sandbox_no_open = false;
+  bool sandbox_no_file_load = false;
+  std::vector<std::filesystem::path> allowed_read_dirs;
+  TraceObserver* trace_observer = nullptr;
   CharConv char_conv;
   // 前のテストのバイナリ出力を閉じる。空のままだと現在の出力がテキストに戻らない。
   SuiteSuper (*suite_super)(Machine& machine, const LgtIo& io, Cell goal) = nullptr;
@@ -488,7 +503,7 @@ void sweep_clauses(Predicate& predicate, const std::vector<bool>& held, ScanReco
 // 番号が id 以上の最初の節の位置。無ければ clauses.size()。
 [[nodiscard]] std::size_t clause_from(const Predicate& predicate, std::size_t id);
 [[nodiscard]] std::size_t live_count(const Predicate& predicate);
-void reset_at_end(Stream& stream);
+void reset_at_end(const Impl& machine, Stream& stream);
 // 流れのバイト予算管理・回収・復元と読み足し（定義は stream_budget.cpp、BUG-11A）。
 struct StagedWriter {
   std::size_t index = 0;
@@ -658,10 +673,22 @@ void throw_ball(Impl& machine, Cell ball);
 // 上に選択点が無ければ、戻ってくる選択点も無いので記録しない。
 void disarm_catch(Impl& machine, std::size_t index);
 void arm_halt(Impl& machine, const IrTerm& goal, const std::vector<Cell>& env, const SharedTable* shared);
-// デバッガの口（DebugConsole）が繋がっていて旗 debug が on のときだけ真（ADR 0028）。
+// 標準ストリームの書き先（ADR 0033）。未設定なら通常の std::cout / std::cerr を使う。
+[[nodiscard]] inline std::ostream& standard_out(const Impl& machine) noexcept {
+  return machine.std_out != nullptr ? *machine.std_out : std::cout;
+}
+[[nodiscard]] inline std::ostream& standard_err(const Impl& machine) noexcept {
+  return machine.std_err != nullptr ? *machine.std_err : std::cerr;
+}
+// デバッガの口（DebugConsole）が繋がっていて旗 debug が on のとき、またはトレース観察口があるときだけ真（ADR 0028, 0033）。
 // mosatest（--diff 含む）・mosac 実行ファイル・口を繋がない埋め込みでは偽となり、箱を作らず生成コードのまま動かす。
 [[nodiscard]] inline bool debug_active(const Impl& machine) noexcept {
-  return machine.debug_on && machine.debug.console.has_value();
+  return (machine.debug_on && machine.debug.console.has_value()) || machine.trace_observer != nullptr;
+}
+[[nodiscard]] bool in_cleanup_run_slow(Impl& machine);
+[[nodiscard]] inline bool in_cleanup_run(Impl& machine) {
+  if (machine.cleanup_scopes.empty()) return false;
+  return in_cleanup_run_slow(machine);
 }
 // デバッガの箱（ADR 0028、debug_box.cpp）。step は debug_active のときだけ debug_wants_box を見る。
 [[nodiscard]] bool debug_wants_box(Impl& machine, const Goal& goal);

@@ -1,5 +1,6 @@
 #include "internal.hpp"
 
+#include "mosa/library_path.hpp"
 #include "mosa/path_text.hpp"
 
 #include <algorithm>
@@ -119,12 +120,33 @@ std::optional<std::filesystem::path> directive_path(Impl& machine, std::span<con
   return file;
 }
 
+// ディレクトリ配下かをパス要素単位で判定する（文字列比較による隣接ディレクトリ誤許可を防ぐ）。
+bool path_within_dir(const std::filesystem::path& file, const std::filesystem::path& dir) {
+  auto file_it = file.begin();
+  for (auto dir_it = dir.begin(); dir_it != dir.end(); ++dir_it, ++file_it) {
+    if (file_it == file.end() || *file_it != *dir_it) return false;
+  }
+  return true;
+}
+
+bool sandbox_path_allowed(const Impl& machine, const std::filesystem::path& file) {
+  const auto target = canonical_key(file);
+  for (const auto& dir : library_search_dirs()) {
+    if (path_within_dir(target, canonical_key(dir))) return true;
+  }
+  for (const auto& dir : machine.allowed_read_dirs) {
+    if (path_within_dir(target, canonical_key(dir))) return true;
+  }
+  return false;
+}
+
 // 実行ファイルは埋め込んだ原文を先に引く（計画 Task 5）。埋め込みが無ければファイルを読む。
 // consult の原文は通常ファイルだけ（全体レビュー推奨2、持ち主の選択 B）。装置や名前付きパイプは終わりが
 // 無いことがあり、全体読みがメモリを食い続けた。大きさはヒープ上限のバイト予算で止める。原文そのものは
 // 節になればヒープへ入るので、予算を超える原文はどのみち上限に当たる。
 std::optional<std::string> read_source(const Impl& machine, const std::filesystem::path& file) {
   if (const EmbeddedSource* source = embedded_of(machine, file)) return source->text;
+  if (machine.sandbox_no_file_load && !sandbox_path_allowed(machine, file)) return std::nullopt;
   // ifstream はディレクトリも開けることがあり、consult が空のファイルとして黙って成功した（レビュー L5）。
   std::error_code kind;
   if (!std::filesystem::is_regular_file(file, kind) || kind) return std::nullopt;
@@ -155,6 +177,10 @@ std::filesystem::path source_path(const Impl& machine, const std::filesystem::pa
   auto with_pl = file;
   with_pl.replace_extension(".pl");
   if (embedded_of(machine, with_pl) != nullptr) return with_pl;
+  // サンドボックス時は許可領域外の .pl 存在判定（オラクル）を避ける。
+  if (machine.sandbox_no_file_load && !sandbox_path_allowed(machine, file) && !sandbox_path_allowed(machine, with_pl)) {
+    return file;
+  }
   return prolog_source_path(file);
 }
 

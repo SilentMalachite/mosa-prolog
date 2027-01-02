@@ -69,7 +69,7 @@ LoadStatus finish_load(Impl& machine, const std::size_t& heap_base, const std::v
   // 翻訳のときは initialization/1 のゴールを書き留めるだけで呼ばない。起動時の読み込みが呼ぶ。
   // 入れ子の読み込み（:- [File]）の initialization/1 は親ファイルの次の項より前に実行されるため、
   // 親（log->current）では飛ばした一般指令と同じく後続の構文や条件に影響しうる（M-1）。
-  if (machine.translation != nullptr) {
+  if (machine.translation != nullptr && !machine.translation->observe_only) {
     if (!inits.empty() && machine.translation->current < machine.translation->files.size()) {
       machine.translation->files[machine.translation->current].skipped_goal = true;
     }
@@ -100,7 +100,8 @@ struct CycleGuard {
     // 途中までしか読んでいないファイルの印だけを外し、次の use_module と ensure_loaded で読み直す。
     // 翻訳の読み込みでは、分岐の中の指令の失敗を任せて読み続けることがある（CondFrames::tolerate、I2）。そのときも
     // 途中までのファイルだけを読み直させる。任せない失敗は、外の reject_load が prepared を読み込みの前へ戻す。
-    if (machine == nullptr || finished || (!machine->load_kept && machine->translation == nullptr)) return;
+    const bool translating = machine != nullptr && machine->translation != nullptr && !machine->translation->observe_only;
+    if (machine == nullptr || finished || (!machine->load_kept && !translating)) return;
     auto& prepared = machine->prepared;
     prepared.erase(std::remove(prepared.begin(), prepared.end(), key), prepared.end());
   }
@@ -141,6 +142,39 @@ bool enter_file(Impl& machine, std::string_view origin, LoadScan& scan, CycleGua
   return true;
 }
 
+// what_if オーバーレイの無修飾／明示インポート節を所有元モジュール・元名へ解決する（組込・system は拒否側へ渡す）。
+void resolve_overlay_import(Impl& machine, Cell& term, std::uint32_t& module) {
+  const Cell derefed = machine.heap.deref(term);
+  Cell head = derefed;
+  if (derefed.tag() == Tag::Str && machine.heap.functor_arity(derefed) == 2 &&
+      machine.atoms.name(machine.heap.functor_atom(derefed)) == ":-") {
+    head = machine.heap.deref(machine.heap.arg(derefed, 0));
+  }
+  std::uint32_t name = 0;
+  std::uint16_t arity = 0;
+  if (head.tag() == Tag::Atom) {
+    name = static_cast<std::uint32_t>(head.raw() >> 3);
+  } else if (head.tag() == Tag::Lis) {
+    name = machine.atoms.intern(".");
+    arity = 2;
+  } else if (head.tag() == Tag::Str) {
+    name = machine.heap.functor_atom(head);
+    arity = machine.heap.functor_arity(head);
+  } else {
+    return;
+  }
+  std::uint32_t target_mod = module;
+  std::uint32_t target_name = name;
+  (void)owned_pred(machine, target_mod, target_name, arity);
+  if (target_mod == machine.system_module || is_builtin_procedure(machine, target_name, arity) ||
+      neck_static(machine, target_name, arity)) {
+    if (target_mod != module || target_name != name) module = machine.system_module;
+    return;
+  }
+  module = target_mod;
+  if (target_name != name) term = named_head(machine, term, target_name);
+}
+
 bool take_term(Impl& machine, const ReadTerm& read, std::string_view directory,
                std::string_view origin, bool first, LoadScan& scan) {
   // mosatest の test/3 は節にせず横取りする（suite.cpp）。指示より先に見るので、横取りした項は何も変えない。
@@ -163,7 +197,7 @@ bool take_term(Impl& machine, const ReadTerm& read, std::string_view directory,
   const int listed = apply_file_list(machine, term, directory, scan.opening);
   if (listed != 0) return listed > 0;
   const int directed =
-      consume_directive(machine, term, scan.snapshots, scan.apart, scan.inits, first, origin);
+      consume_directive(machine, term, scan.snapshots, scan.apart, scan.inits, first && !scan.forbid_module, origin);
   if (directed != 0) return directed > 0;
   std::uint32_t module = machine.load_module;
   if (const auto formal = strip_clause(machine, term, module)) return fail_formal(machine, *formal) > 0;
@@ -174,6 +208,7 @@ bool take_term(Impl& machine, const ReadTerm& read, std::string_view directory,
                                     {write_term(machine.heap, machine.operators, term, {}, {})}));
     return false;
   }
+  if (scan.resolve_imports) resolve_overlay_import(machine, term, module);
   Clause clause;
   if (!compile_clause(machine.heap, term, clause, read.names)) {
     fail_load(machine, message_text(machine, "directive_unsupported",
@@ -190,9 +225,12 @@ bool take_term(Impl& machine, const ReadTerm& read, std::string_view directory,
     return fail_formal(machine, *formal) > 0;
   }
   // 分岐が残した物で足せない節は、起動時には足せるかもしれない（I2 の直し 4 回目）。
-  if (!add_clause(machine, module, std::move(clause), scan.snapshots, scan.last, scan.apart)) {
+  std::size_t* removed = scan.count_added ? &scan.removed_clauses : nullptr;
+  if (!add_clause(machine, module, std::move(clause), scan.snapshots, scan.last, scan.apart, scan.overlay,
+                  scan.force_replace, removed)) {
     return tolerate_after_block(machine);
   }
+  if (scan.count_added) ++scan.added_clauses;
   if (scan.last) note_site(machine, *scan.last, read.line);
   return true;
 }
@@ -284,6 +322,7 @@ bool read_terms(Impl& machine, std::string_view source, std::string_view directo
     if (!outcome.term) {
       if (!cond.close()) return false;
       guard.finished = true;
+      if (!role.nested) scan.root_module = machine.load_module;
       note.own_module = machine.load_module != scope.outer;
       if (!scope.close(role.import_all)) return false;
       // 読み終えたファイルだけが、前に定義して今は定義しない述語を失う。include したテキストは読んだファイルの分。
@@ -499,13 +538,81 @@ LoadStatus run_load(Impl& machine, std::vector<std::string>* shared_opening, con
   return status;
 }
 
+// what_if のオーバーレイ読込の間だけ load_module を KB の定義モジュールへ切り替え、完了時に新規公開分を親へ反映する。
+struct OverlayModuleScope {
+  Impl& machine;
+  std::uint32_t outer;
+  std::uint32_t target;
+  OverlayModuleScope(Impl& owner, std::uint32_t target_module)
+      : machine(owner), outer(owner.load_module), target(owner.load_module) {
+    if (target_module != 0 && find_module(owner, target_module) != nullptr) {
+      target = target_module;
+      owner.load_module = target_module;
+    }
+  }
+  OverlayModuleScope(const OverlayModuleScope&) = delete;
+  OverlayModuleScope& operator=(const OverlayModuleScope&) = delete;
+  ~OverlayModuleScope() { machine.load_module = outer; }
+  bool sync_exports() {
+    if (target == outer) return true;
+    const auto formal = import_exports(machine, target, outer);
+    if (!formal) return true;
+    fail_load(machine, write_term(machine.heap, machine.operators, *formal, {}, {}));
+    return false;
+  }
+};
+
 }  // namespace
 
 LoadStatus load_source(Impl& machine, std::string_view source, std::string_view directory,
-                       std::string_view origin, std::vector<std::string>* shared_opening) {
-  return run_load(machine, shared_opening, [&](LoadScan& scan) {
-    return read_terms(machine, source, directory, origin, scan, TextRole{false, true, true});
+                       std::string_view origin, std::vector<std::string>* shared_opening,
+                       std::uint32_t* defined_module) {
+  std::uint32_t root_mod = machine.load_module;
+  const LoadStatus status = run_load(machine, shared_opening, [&](LoadScan& scan) {
+    const bool ok = read_terms(machine, source, directory, origin, scan, TextRole{false, true, true});
+    if (ok && scan.root_module != 0) root_mod = scan.root_module;
+    return ok;
   });
+  if (defined_module != nullptr && status.ok) *defined_module = root_mod;
+  return status;
+}
+
+LoadStatus load_source_overlay(Impl& machine, std::string_view source, std::string_view directory,
+                               std::string_view origin, std::size_t* added_clauses, std::uint32_t target_module) {
+  std::size_t count = 0;
+  const LoadStatus status = run_load(machine, nullptr, [&](LoadScan& scan) {
+    OverlayModuleScope mod_scope{machine, target_module};
+    scan.overlay = true;
+    scan.count_added = true;
+    scan.forbid_module = true;
+    scan.resolve_imports = true;
+    const bool ok = read_terms(machine, source, directory, origin, scan, TextRole{false, true, true});
+    count = scan.added_clauses;
+    return ok && mod_scope.sync_exports();
+  });
+  if (added_clauses != nullptr) *added_clauses = status.ok ? count : 0;
+  return status;
+}
+
+LoadStatus load_source_replace(Impl& machine, std::string_view source, std::string_view directory,
+                               std::string_view origin, std::size_t* removed_clauses, std::size_t* added_clauses,
+                               std::uint32_t target_module) {
+  std::size_t removed = 0;
+  std::size_t added = 0;
+  const LoadStatus status = run_load(machine, nullptr, [&](LoadScan& scan) {
+    OverlayModuleScope mod_scope{machine, target_module};
+    scan.force_replace = true;
+    scan.count_added = true;
+    scan.forbid_module = true;
+    scan.resolve_imports = true;
+    const bool ok = read_terms(machine, source, directory, origin, scan, TextRole{false, true, true});
+    removed = scan.removed_clauses;
+    added = scan.added_clauses;
+    return ok && mod_scope.sync_exports();
+  });
+  if (removed_clauses != nullptr) *removed_clauses = status.ok ? removed : 0;
+  if (added_clauses != nullptr) *added_clauses = status.ok ? added : 0;
+  return status;
 }
 
 LoadStatus load_goal_term(Impl& machine, Cell directive) {

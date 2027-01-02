@@ -67,6 +67,40 @@ int open_prolog_file(Impl& machine, const std::filesystem::path& file, LoadScan&
     return -1;
   }
   ++scan.opened;
+  // use_module / ensure_loaded による独立ファイル読込中はルートオーバーレイ専用設定を一時停止する。
+  struct OverlayRootPause {
+    LoadScan& scan;
+    bool overlay;
+    bool force_replace;
+    bool count_added;
+    bool forbid_module;
+    bool resolve_imports;
+    OverlayRootPause(LoadScan& target, bool pause)
+        : scan(target),
+          overlay(target.overlay),
+          force_replace(target.force_replace),
+          count_added(target.count_added),
+          forbid_module(target.forbid_module),
+          resolve_imports(target.resolve_imports) {
+      if (pause) {
+        scan.overlay = false;
+        scan.force_replace = false;
+        scan.count_added = false;
+        scan.forbid_module = false;
+        scan.resolve_imports = false;
+      }
+    }
+    ~OverlayRootPause() {
+      scan.overlay = overlay;
+      scan.force_replace = force_replace;
+      scan.count_added = count_added;
+      scan.forbid_module = forbid_module;
+      scan.resolve_imports = resolve_imports;
+    }
+    OverlayRootPause(const OverlayRootPause&) = delete;
+    OverlayRootPause& operator=(const OverlayRootPause&) = delete;
+  };
+  const OverlayRootPause overlay_pause{scan, role.nested && role.owns};
   // 同じ走査に足す。別の load にすると、節の置き換えと初期化の区切りが変わる。
   if (!read_terms(machine, *text, utf8_from_path(file.parent_path()), utf8_from_path(file), scan, role)) return -1;
   // 直接の選択点下で ensure_loaded / use_module が述語を削除・空化するときは、後続指令や load_kept へ進む前に断る（BUG-12A）。
@@ -144,7 +178,10 @@ std::optional<Cell> locate_use(Impl& machine, Cell arg, std::string_view directo
       return std::nullopt;
     }
     const auto found = find_library(text);
-    if (!found) return formal_existence(machine, "source_sink", arg);
+    // サンドボックス時は許可領域外へ脱出する library('../../...') を未発見と同じエラーに統一し存在オラクルを塞ぐ。
+    if (!found || (machine.sandbox_no_file_load && !sandbox_path_allowed(machine, *found))) {
+      return formal_existence(machine, "source_sink", arg);
+    }
     file = *found;
     if (machine.translation != nullptr) {
       if (!opening.empty()) note_source_link(machine, rt::SourceKind::Library, text, file);

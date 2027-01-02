@@ -71,6 +71,8 @@ struct TranslationLog {
   // 飛ばしたゴールや分岐許容による構文エラーで項を読めなかった。読めなかった項が他モジュール修飾節（M:Head）で
   // あり得るため、他モジュールの公開未定義誤検出と指紋不一致を防ぐ（BUG-09A）。
   bool syntax_opaque = false;
+  // 真のときは通常ロードと同じく指令を実行・厳格検証しつつ、files/sites の記録だけを行う（mosa-mcp check_kb 用、ADR 0033）。
+  bool observe_only = false;
 };
 
 // 実行ファイルに埋め込んだ原文。include/1 などはファイルシステムより先にこれを正規化したパスで引く。

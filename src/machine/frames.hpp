@@ -88,6 +88,8 @@ enum class Pick : std::uint8_t {
   Capture,
   // setup_call_cleanup/3 の後始末（ADR 0016）。pattern が Cleanup、module がその文脈。解ではない。
   CallCleanup,
+  // TraceObserver 有効時の Cleanup 実行区間番兵（ADR 0033）。この上では証明木・診断の観測を無効化する。解ではない。
+  CleanupRun,
   // デバッガの箱の番兵（ADR 0028）。redo_goal が元のゴール枠、next が箱の番号、armed が「まだ抜けていない」。水位は
   // 写しの枠と出口の枠を積む前。soft_id は 0 のままにし、armed と cond_ok を *-> の else として読ませない。解ではない。
   DebugBox,
@@ -205,8 +207,10 @@ inline void set_entry_key(Entry& entry, const IndexKey& key) noexcept {
 
 // Native は extras に載せない。語 1 の第 63 ビットが立った制御枠で、ヒープに関数と節の変数を持つ（ADR 0009）。
 // DebugExit はデバッガの箱の出口（ADR 0028）。trim_to が番兵の添字、soft_id が箱の番号、cont が元の継続。
+// CollectEmit は findall/bagof/setof の確定した解グループに対応する証明木を親へ接合する（ADR 0033）。
 enum class Ctrl {
-  Interpret, Commit, SoftCommit, NegDone, OnceDone, CatchExit, Native, Collect, CaptureExit, CleanupExit, DebugExit
+  Interpret, Commit, SoftCommit, NegDone, OnceDone, CatchExit, Native, Collect, CollectEmit, CaptureExit, CleanupExit,
+  CleanupRunExit, DebugExit
 };
 
 struct Extra {

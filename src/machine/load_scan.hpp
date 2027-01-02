@@ -20,6 +20,20 @@ struct LoadScan {
   std::vector<std::string>& opening;
   // open_prolog_file が開けたファイルの数。ゴールの読み込みの診断が、開けなかったのが根のファイルかを見分ける。
   std::size_t opened = 0;
+  // 真のときは既存述語を置き換えずに末尾追記するオーバーレイ読込（mosa-mcp の what_if 用、ADR 0033）。
+  bool overlay = false;
+  // 真のときは multifile 宣言済み述語も既存節を置き換える（mosa-mcp what_if の replace_clauses 用、ADR 0033）。
+  bool force_replace = false;
+  // ルートオーバーレイの節だけを added_clauses / removed_clauses に数えるためのフラグ（独立ファイル読込は除外）。
+  bool count_added = false;
+  // ルートオーバーレイ（およびその include 展開）での :- module/2 を禁止し、既存モジュール破壊を防ぐ（ADR 0033）。
+  bool forbid_module = false;
+  // ルートオーバーレイで明示インポート述語を所有元モジュール・元名へ解決する（ADR 0033）。
+  bool resolve_imports = false;
+  std::size_t added_clauses = 0;
+  std::size_t removed_clauses = 0;
+  // ルートテキストが :- module(M, ...) で切り替えた先のモジュール（未定義時は load_module のまま）。
+  std::uint32_t root_module = 0;
 };
 
 // テキストの読み方。import_all は、モジュールのファイルを読み終えたとき公開述語を全部取り込むこと（use_module は

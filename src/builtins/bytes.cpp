@@ -138,7 +138,7 @@ bool take_byte(Impl& machine, const Goal& goal, Stream& stream, Cell culprit, bo
   if (stream.past_end && stream.eof_action == Stream::EofAction::Error) {
     return raise_permit(machine, goal, "input", "past_end_of_stream", culprit);
   }
-  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(stream);
+  if (stream.past_end && stream.eof_action == Stream::EofAction::Reset) reset_at_end(machine, stream);
   if (stream.past_end) {
     value = -1;
     return false;
@@ -166,9 +166,9 @@ void finish_get(Impl& machine, const Goal& goal, Cell slot, int value) {
   else machine.ip = goal.cont;
 }
 
-void emit_os(std::size_t index, unsigned char byte) {
+void emit_os(Impl& machine, std::size_t index, unsigned char byte) {
   if (index != 1 && index != 2) return;
-  std::ostream& out = index == 2 ? std::cerr : std::cout;
+  std::ostream& out = index == 2 ? standard_err(machine) : standard_out(machine);
   const char unit = static_cast<char>(byte);
   out.write(&unit, 1);
   out.flush();
@@ -244,7 +244,7 @@ void run_put_byte(Impl& machine, const Goal& goal) {
   unsigned char byte = 0;
   if (reject_put_byte(machine, goal, slot, byte)) return;
   Stream& stream = machine.streams.at(resolved.id);
-  if (stream.kind == Stream::Kind::Standard) emit_os(resolved.id, byte);
+  if (stream.kind == Stream::Kind::Standard) emit_os(machine, resolved.id, byte);
   place_byte(machine, stream, byte);
   machine.ip = goal.cont;
 }

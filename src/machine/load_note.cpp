@@ -30,7 +30,9 @@ void note_site(Impl& machine, PredKey key, std::size_t line) {
 // 飛ばしたゴールの op/3 は後の項の読みを変えうるので、翻訳の読みで誤りになった項も起動時には読めるかもしれない
 // （計画 Task 5）。誤りにせず、このファイルの述語を IR のまま動かす印を付ける。飛ばしたゴールが無ければ誤りのまま。
 bool mark_opaque(TranslationLog* log) {
-  if (log == nullptr || log->current >= log->files.size() || !log->files[log->current].skipped_goal) return false;
+  if (log == nullptr || log->observe_only || log->current >= log->files.size() || !log->files[log->current].skipped_goal) {
+    return false;
+  }
   log->files[log->current].opaque = true;
   return true;
 }

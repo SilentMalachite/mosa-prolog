@@ -92,7 +92,8 @@ int run_condition(Impl& machine, Cell goal) {
   const StopKind kind = run_parked(machine, in_load_module(machine, goal));
   // 翻訳の読み込みでは、例外も halt も「その分岐を取らない」とだけ扱い、翻訳を止めない（ADR 0027）。本当の扱いは
   // 実行ファイルの起動時の読み込みが決める。
-  if (machine.translation != nullptr && (kind == StopKind::Exception || kind == StopKind::Halt)) {
+  if (machine.translation != nullptr && !machine.translation->observe_only &&
+      (kind == StopKind::Exception || kind == StopKind::Halt)) {
     forget_failure(machine);
     return 0;
   }
@@ -113,7 +114,9 @@ int run_condition(Impl& machine, Cell goal) {
   return kind == StopKind::Success ? 1 : 0;
 }
 
-CondFrames::CondFrames(Impl& machine) : machine_(machine), log_(machine.translation) {}
+CondFrames::CondFrames(Impl& machine)
+    : machine_(machine),
+      log_(machine.translation != nullptr && !machine.translation->observe_only ? machine.translation : nullptr) {}
 
 CondFrames::~CondFrames() {
   if (log_ != nullptr) log_->open_conditions -= frames_.size();
@@ -252,7 +255,7 @@ bool CondFrames::tolerate(std::optional<std::size_t> known, bool clause) {
 // 誤り（文法規則、呼べない本体）は分岐に関わらず起動時にも起きるので、add_clause の失敗だけをここへ通す。
 bool tolerate_after_block(Impl& machine) {
   TranslationLog* log = machine.translation;
-  if (log == nullptr || !log->closed_doubtful || log->current >= log->files.size()) return false;
+  if (log == nullptr || log->observe_only || !log->closed_doubtful || log->current >= log->files.size()) return false;
   log->files[log->current].opaque = true;
   if (log->clause_module) mark_module_opaque(machine, *log, *log->clause_module);
   forget_failure(machine);

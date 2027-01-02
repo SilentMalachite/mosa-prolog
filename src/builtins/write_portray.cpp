@@ -36,6 +36,8 @@ struct Snap {
   std::size_t heap_mark = 0;
   std::size_t trail_mark = 0;
   std::size_t extras_mark = 0;
+  // portray/1 は出力フックであり束縛も破棄されるため、入れ子実行中は証明木観測者を退避して隔離する。
+  TraceObserver* trace_observer = nullptr;
 };
 
 struct StreamSpot {
@@ -114,6 +116,7 @@ Snap take_snap(const Impl& machine) {
   saved.heap_mark = machine.heap.size();
   saved.trail_mark = machine.trail.slots.size();
   saved.extras_mark = machine.extras.size();
+  saved.trace_observer = machine.trace_observer;
   return saved;
 }
 
@@ -161,6 +164,7 @@ void restore_goal_stack(Impl& machine, const Snap& saved) {
   prune_scan_log(machine);
   count_vectors(machine);
   trim_extras(machine, saved.extras_mark);
+  machine.trace_observer = saved.trace_observer;
 }
 
 // run_loop と close_cleanups の間だけを守り、ResourceLimit で抜けたときに Barrier 以上の枠・disarm した Catch・束縛を戻す。
@@ -314,6 +318,7 @@ Ran run_goal(Impl& machine, const GoalRef& goal, const EnvRef& env, std::size_t 
   Snap saved = take_snap(machine);
   const RootScope roots(machine, [&saved](GcVisitor& visitor) { visit_snap(visitor, saved); });
   GoalStackGuard stack_guard(machine, saved);
+  machine.trace_observer = nullptr;
   disarm(machine, saved.stack_floor, saved.disarmed_catches);
   Entry barrier;
   barrier.pick = Pick::Barrier;

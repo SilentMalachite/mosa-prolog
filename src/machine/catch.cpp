@@ -276,6 +276,8 @@ void propagate_throw(Impl& machine, Cell ball) {
     assert(top.aux != nullptr);
     if (!top.aux->armed) continue;
     restore_state(machine, top.heap_mark, top.trail_mark, top.extras_mark);
+    // Catch（位置 i）のポップ直後は stack.size() == i。catch 内部（depth >= i + 1）だけを巻き戻す。
+    if (machine.trace_observer != nullptr) machine.trace_observer->on_rewind(machine.stack.size() + 1);
     const Cell rebuilt = import_term(machine, copy);
     if (do_unify(machine, rebuilt, top.aux->pattern)) {
       machine.failed = false;
@@ -290,6 +292,7 @@ void propagate_throw(Impl& machine, Cell ball) {
       return;
     }
   }
+  if (machine.trace_observer != nullptr) machine.trace_observer->on_rewind(machine.stack.size());
   machine.ball = import_term(machine, copy);
   machine.exception = true;
   machine.failed = false;

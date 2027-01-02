@@ -446,7 +446,7 @@ constexpr std::size_t kIndexEntryBytes = 4 * sizeof(std::uint64_t);
 
 // 返り値は新しく持ったバイト数。同じ鍵の組へ足すときは鍵の写しを捨てるので、答えの分だけ。
 std::size_t remember(Impl& machine, Cell templ, const std::vector<Cell>& witnesses, VarIds& ids, Packet& packet,
-                     bool share) {
+                     bool share, std::size_t* group_out = nullptr) {
   std::vector<Group>& groups = packet.groups;
   ids.reset_local();
   note_alias(machine, ids);
@@ -461,6 +461,7 @@ std::size_t remember(Impl& machine, Cell templ, const std::vector<Cell>& witness
   for (auto found = first; found != last; ++found) {
     Group& group = groups[found->second];
     if (!same_term(machine, group.key, key_copy)) continue;
+    if (group_out != nullptr) *group_out = found->second;
     if (share) return answer + pushed(group.shots, std::move(image));
     return answer + pushed(group.templs, std::move(templ_copy));
   }
@@ -472,6 +473,7 @@ std::size_t remember(Impl& machine, Cell templ, const std::vector<Cell>& witness
   // 目印は組を足し終えてから表に入れる。先に入れると、足す途中で投げたとき表が無い組を指す。
   const std::size_t grown = pushed(groups, std::move(created));
   packet.index.emplace(hash, groups.size() - 1);
+  if (group_out != nullptr) *group_out = groups.size() - 1;
   return answer + inner + key + kIndexEntryBytes + grown;
 }
 
@@ -504,6 +506,7 @@ void visit_ids(GcVisitor& visitor, VarIds& ids) {
 struct Collecting final : Collector {
   Heap* heap = nullptr;
   std::size_t held = 0;
+  std::uint64_t trace_collect_id = 0;
   Which which = Which::None;
   Goal goal;
   Cell templ{};
@@ -537,9 +540,13 @@ void start_collect(Impl& machine, const Compiled& compiled, std::shared_ptr<Coll
   state->ids.base = entry.heap_mark;
   note_homes(machine, state->witnesses, state->ids);
   const std::uint32_t module = state->goal.module;
+  Collecting* raw_state = state.get();
   entry.ensure_aux(machine.heap).collect = std::move(state);
   push_frame(machine, std::move(entry));
   const auto boundary = machine.stack.size();
+  if (machine.trace_observer != nullptr && !in_cleanup_run(machine)) {
+    raw_state->trace_collect_id = machine.trace_observer->on_collect_begin(machine, boundary - 1);
+  }
   Extra done;
   done.ctrl = Ctrl::Collect;
   done.trim_to = boundary - 1;
@@ -556,12 +563,16 @@ Collecting& collecting(Entry& entry) {
 
 void collect_step(Impl& machine, std::size_t entry) {
   Collecting& state = collecting(machine.stack[entry]);
-  const std::size_t bytes =
-      remember(machine, state.templ, state.witnesses, state.ids, state.packet, state.which != Which::Findall);
+  std::size_t group_index = 0;
+  const std::size_t bytes = remember(machine, state.templ, state.witnesses, state.ids, state.packet,
+                                     state.which != Which::Findall, &group_index);
   // 先に数えてから上限を確かめる。投げても、Collecting の破棄が同じ語数を返す。
   const std::size_t words = words_of(bytes);
   state.held += words;
   hold_answer_words(machine, words);
+  if (machine.trace_observer != nullptr && state.trace_collect_id != 0) {
+    machine.trace_observer->on_collect_step(machine, state.trace_collect_id, group_index);
+  }
   machine.failed = true;
 }
 
@@ -573,17 +584,28 @@ void finish_collect(Impl& machine) {
   Collecting& state = static_cast<Collecting&>(*held);
   state.packet.ext_raw = std::move(state.ids.ext_raw);
   const Goal& goal = state.goal;
-  if (state.which == Which::Findall) {
-    sol::bind_found(machine, goal, state.packet);
+  if (state.packet.groups.empty()) {
+    if (machine.trace_observer != nullptr && state.trace_collect_id != 0) {
+      machine.trace_observer->on_collect_discard(state.trace_collect_id, state.which != Which::Findall);
+    }
+    if (state.which == Which::Findall) {
+      sol::bind_found(machine, goal, state.packet, 0);
+    } else {
+      machine.failed = true;
+    }
     return;
   }
-  if (state.packet.groups.empty()) {
-    machine.failed = true;
+  if (machine.trace_observer != nullptr && state.trace_collect_id != 0) {
+    machine.trace_observer->on_collect_finish(state.trace_collect_id);
+  }
+  if (state.which == Which::Findall) {
+    sol::bind_found(machine, goal, state.packet, state.trace_collect_id);
     return;
   }
   const bool sorting = state.which == Which::Setof;
   sol::bind_answers(machine, goal, state.witnesses,
-                    sol::answers_from(machine, state.packet.groups, sorting, state.packet.ext_raw));
+                    sol::answers_from(machine, state.packet.groups, sorting, state.packet.ext_raw),
+                    state.trace_collect_id);
 }
 
 bool run_solutions(Impl& machine, const Goal& call) {

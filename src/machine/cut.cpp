@@ -49,6 +49,7 @@ void trim_stack(Impl& machine, std::size_t boundary) {
     }
     machine.stack.resize(boundary);
     prune_catch_log(machine);
+    if (machine.trace_observer != nullptr) machine.trace_observer->on_trim(boundary);
   }
 }
 

@@ -40,4 +40,11 @@ std::optional<std::filesystem::path> find_library(std::string_view name) {
   return find_library_in(name, environment_path("MOSA_LIB"), exe_dir);
 }
 
+std::vector<std::filesystem::path> library_search_dirs() {
+  std::vector<std::filesystem::path> dirs;
+  if (auto env_dir = environment_path("MOSA_LIB")) dirs.push_back(std::move(*env_dir));
+  if (auto exe = executable_path()) dirs.push_back(exe->parent_path() / "lib");
+  return dirs;
+}
+
 }

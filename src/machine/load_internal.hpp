@@ -137,7 +137,8 @@ void remember_pred(const Impl& machine, LoadSnapshots& snapshots, PredKey key, c
 [[nodiscard]] std::optional<Cell> refused_clause(Impl& machine, Cell term, const Clause& clause);
 // 定義は load_clauses.cpp。節は module に入り、足す前の述語を snapshots へ写す。last は直前に節を足した述語の名前。
 [[nodiscard]] bool add_clause(Impl& machine, std::uint32_t module, Clause clause, LoadSnapshots& snapshots,
-                              std::optional<PredKey>& last, const std::vector<Apart>& apart);
+                              std::optional<PredKey>& last, const std::vector<Apart>& apart, bool overlay = false,
+                              bool force_replace = false, std::size_t* removed_clauses = nullptr);
 // 失敗した読み込みの述語を写しへ戻し、この読み込みで作った述語（serial が previous_serial より後）を捨てる。
 void rollback_preds(Impl& machine, const LoadSnapshots& snapshots, std::size_t previous_serial);
 // 成功した入れ子の読み込みの写しを親の写しへ足す。親が同じ定義を写していれば、親の古い写しを残す（ADR 0017）。

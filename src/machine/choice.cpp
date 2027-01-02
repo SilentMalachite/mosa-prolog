@@ -202,6 +202,9 @@ void enter_clause(Impl& machine, const Predicate& predicate, std::size_t which, 
       }
     }
   }
+  if (machine.trace_observer != nullptr && !in_cleanup_run(machine)) {
+    machine.trace_observer->on_clause(machine, predicate, which);
+  }
   const auto cont = machine.heap.word_at(goal + 3);
   // 本体のゴールは節の述語のモジュールで動く（ADR 0006）。呼び手の文脈は受け継がない。
   // 事実と 1 ゴールの本体は env を残さない。共有の env を作る確保を、よく通るこの道から省く。
@@ -332,6 +335,7 @@ bool backtrack(Impl& machine) {
     const Entry& top = machine.stack.back();
     const Pick pick = top.pick;
     restore_state(machine, top.heap_mark, top.trail_mark, top.extras_mark);
+    if (machine.trace_observer != nullptr) machine.trace_observer->on_rewind(machine.stack.size());
     switch (pick) {
       case Pick::Native:
         if (redo_native(machine)) return true;
@@ -351,6 +355,7 @@ bool backtrack(Impl& machine) {
         break;
       case Pick::Catch:
       case Pick::Cleanup:
+      case Pick::CleanupRun:
       case Pick::Once: machine.stack.pop_back(); break;
       case Pick::CallCleanup:
         assert(top.aux != nullptr);
