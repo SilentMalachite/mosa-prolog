@@ -56,6 +56,23 @@ target_link_libraries(mosac PRIVATE mosa_lib)
 add_executable(mosatest src/main_mosatest.cpp)
 target_link_libraries(mosatest PRIVATE mosa_lib)
 
+# mosa-mcp の JSON 層・サンドボックス・証明木記録・MCP サーバは libmosa へ混ぜず独立静的ライブラリに分離する（ADR 0033）。
+add_library(mosa_mcp_lib STATIC
+  src/mcp/json.cpp
+  src/mcp/sandbox.cpp
+  src/mcp/proof.cpp
+  src/mcp/proof_diagnose.cpp
+  src/mcp/tools_check.cpp
+  src/mcp/tools_reason.cpp
+  src/mcp/tools_whatif.cpp
+  src/mcp/server.cpp
+)
+target_include_directories(mosa_mcp_lib PUBLIC src)
+target_link_libraries(mosa_mcp_lib PUBLIC mosa_lib)
+
+add_executable(mosa-mcp src/main_mosa_mcp.cpp)
+target_link_libraries(mosa-mcp PRIVATE mosa_mcp_lib)
+
 # library(...) は実行ファイルの隣の lib/ を探す（SPEC 第5節）。POST_BUILD は再リンクのときしか動かず、
 # lib/*.pl だけを直したビルドで古い写しが残るので、ビルドのたびに写す目標にする。
 # include/ も写す。mosac はビルド木の形では自分の隣で libmosa と include/ と pl/ を引く（計画 Task 5、Task 10）。
@@ -66,7 +83,7 @@ add_custom_target(mosa_lib_dir ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/lib" "$<TARGET_FILE_DIR:mosa>/lib"
   COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/include" "$<TARGET_FILE_DIR:mosac>/include"
   VERBATIM)
-foreach(command mosa mosac mosatest)
+foreach(command mosa mosac mosatest mosa-mcp)
   add_dependencies(${command} mosa_lib_dir)
 endforeach()
 
@@ -294,7 +311,7 @@ add_custom_target(mosa_pl_units ALL DEPENDS ${mosa_pl_targets})
 # mosac build --runtime-source が ABI の合わないコンパイラで作り直すための源（tests/ は要らない。MOSA_BUILD_TESTS=OFF）。
 # runtime は Release だけ入れる。鍵 <OS>-<arch>-<compiler> に構成が無いので、Debug の libmosa を同じ場所に入れると
 # mosac build が取り違える（MSVC の /MTd は結べない）。
-install(TARGETS mosa mosac mosatest RUNTIME DESTINATION bin COMPONENT tools)
+install(TARGETS mosa mosac mosatest mosa-mcp RUNTIME DESTINATION bin COMPONENT tools)
 install(DIRECTORY lib/ DESTINATION bin/lib COMPONENT tools FILES_MATCHING PATTERN "*.pl" PATTERN "README.md")
 install(TARGETS mosa_lib ARCHIVE DESTINATION ${mosa_runtime_dest} COMPONENT runtime CONFIGURATIONS Release)
 install(DIRECTORY include/mosa DESTINATION ${mosa_runtime_dest}/include COMPONENT runtime CONFIGURATIONS Release)

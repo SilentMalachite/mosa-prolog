@@ -574,7 +574,7 @@ add_test(NAME bench_report_test COMMAND $<TARGET_FILE:bench_report_test>)
 
 # 版表示は終了コードと 1 行の出力の両方を見る。PASS_REGULAR_EXPRESSION だと CTest は終了コードを見ず、版も手で
 # 書くことになった（レビュー L-46）。version_check_self は、その検査が 1 で終わる版表示を落とすことを確かめる。
-foreach(version_program mosa mosac mosatest)
+foreach(version_program mosa mosac mosatest mosa-mcp)
   add_test(NAME ${version_program}_version COMMAND ${CMAKE_COMMAND}
     "-DCOMMAND=$<TARGET_FILE:${version_program}>;--version" -DVERSION=${PROJECT_VERSION}
     -P ${CMAKE_SOURCE_DIR}/tests/cpp/version_check.cmake)
@@ -669,6 +669,44 @@ target_compile_definitions(choice_slim_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOU
 target_link_libraries(choice_slim_test PRIVATE mosa_pl_lists mosa_lib)
 add_test(NAME choice_slim COMMAND $<TARGET_FILE:choice_slim_test>)
 set_tests_properties(choice_slim PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
+# ADR 0033。mosa-mcp の JSON 層・4 ツール・JSON-RPC ライフサイクル・CLI スモークテスト。
+add_executable(mcp_json_test tests/cpp/mcp_json_test.cpp)
+target_include_directories(mcp_json_test PRIVATE tests/cpp)
+target_link_libraries(mcp_json_test PRIVATE mosa_mcp_lib)
+add_test(NAME mcp_json COMMAND $<TARGET_FILE:mcp_json_test>)
+
+add_executable(mcp_tools_test tests/cpp/mcp_tools_test.cpp)
+target_include_directories(mcp_tools_test PRIVATE tests/cpp)
+target_compile_definitions(mcp_tools_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(mcp_tools_test PRIVATE mosa_mcp_lib)
+add_test(NAME mcp_tools COMMAND $<TARGET_FILE:mcp_tools_test>)
+set_tests_properties(mcp_tools PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
+add_executable(mcp_proof_test tests/cpp/mcp_proof_test.cpp)
+target_include_directories(mcp_proof_test PRIVATE tests/cpp)
+target_compile_definitions(mcp_proof_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(mcp_proof_test PRIVATE mosa_mcp_lib)
+add_test(NAME mcp_proof COMMAND $<TARGET_FILE:mcp_proof_test>)
+set_tests_properties(mcp_proof PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
+add_executable(mcp_whatif_test tests/cpp/mcp_whatif_test.cpp)
+target_include_directories(mcp_whatif_test PRIVATE tests/cpp)
+target_compile_definitions(mcp_whatif_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(mcp_whatif_test PRIVATE mosa_mcp_lib)
+add_test(NAME mcp_whatif COMMAND $<TARGET_FILE:mcp_whatif_test>)
+set_tests_properties(mcp_whatif PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
+add_executable(mcp_server_test tests/cpp/mcp_server_test.cpp)
+target_include_directories(mcp_server_test PRIVATE tests/cpp)
+target_compile_definitions(mcp_server_test PRIVATE MOSA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(mcp_server_test PRIVATE mosa_mcp_lib)
+add_test(NAME mcp_server COMMAND $<TARGET_FILE:mcp_server_test>)
+set_tests_properties(mcp_server PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
+
+add_test(NAME mosa_mcp_cli COMMAND ${CMAKE_COMMAND} -DMOSA_MCP=$<TARGET_FILE:mosa-mcp>
+  -DWORK=${CMAKE_SOURCE_DIR}/tests/tmp/mosa_mcp_cli -P ${CMAKE_SOURCE_DIR}/tests/cpp/mosa_mcp_cli_test.cmake)
+set_tests_properties(mosa_mcp_cli PROPERTIES ENVIRONMENT "MOSA_LIB=${CMAKE_SOURCE_DIR}/lib")
 
 # MOSA_TRANSCRIPT=1 の管の出力が端末の表示と同じになる（リリース 0.1.0 Task 3、マニュアルの検査の土台）。
 foreach(transcript_case query more read order ja)

@@ -26,6 +26,7 @@ message(incomplete_term, 'incomplete term').
 
 % 読み込みと使い方の診断（ADR 0007、Task 12b）。
 message(usage, 'mosa: usage: mosa [file...] [-g goal]... [-t halt] [--heap-max MiB] [-- argument...]').
+message(mosa_mcp_usage, 'mosa-mcp: usage: mosa-mcp [--heap-max MiB] [--max-steps N] [--allow-dir DIR]... [--version] [--help]').
 message(mosatest_usage, 'mosatest: usage: mosatest --roundtrip <file>~nmosatest --suite <directory> [--report <file>]~nmosatest --bench <file> [--count <n>] [--work <directory>] [--cmake <path>] [--report <file>]~nmosatest --diff <directory> [--report <file>] [--work <directory>] [--cmake <path>] [--config <name>]~nmosatest --manual <directory> [--mosa <path>] [--work <directory>] [--all-tables]~n--report may be omitted only when tests/conformance (or, for --diff, tests/pl) is given from the repository root').
 message(mosac_dist_readme, '~w~n~nThis program was built with Mosa Prolog ~w. To start it, open a terminal in this folder and type ~w~n~nIt contains the runtime of Mosa Prolog, licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).').
 message(mosac_dist_name_clash, 'mosac: the executable ~w would have the same name as the file ~w that dist puts next to it~nRename the source file').

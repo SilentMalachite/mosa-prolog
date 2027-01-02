@@ -26,6 +26,7 @@ message(incomplete_term, '項が閉じていません').
 
 % 読み込みと使い方の診断（ADR 0007、Task 12b）。
 message(usage, 'mosa: 使い方: mosa [ファイル...] [-g ゴール]... [-t halt] [--heap-max MiB] [-- 引数...]').
+message(mosa_mcp_usage, 'mosa-mcp: 使い方: mosa-mcp [--heap-max MiB] [--max-steps N] [--allow-dir ディレクトリ]... [--version] [--help]').
 message(mosatest_usage, 'mosatest: 使い方: mosatest --roundtrip <ファイル>~nmosatest --suite <ディレクトリ> [--report <ファイル>]~nmosatest --bench <ファイル> [--count <N>] [--work <ディレクトリ>] [--cmake <パス>] [--report <ファイル>]~nmosatest --diff <ディレクトリ> [--report <ファイル>] [--work <ディレクトリ>] [--cmake <パス>] [--config <名前>]~nmosatest --manual <ディレクトリ> [--mosa <パス>] [--work <ディレクトリ>] [--all-tables]~n--report を省けるのは、リポジトリ直下で tests/conformance（--diff では tests/pl も）を渡したときだけです').
 message(mosac_dist_readme, '~w~n~nこのプログラムは Mosa Prolog ~w で作りました。動かすには、このフォルダーで端末を開いて ~w と打ちます。~n~nMosa Prolog の実行時ライブラリを含みます。そのライセンスは Apache License, Version 2.0 です（LICENSE と NOTICE を見てください）。').
 message(mosac_dist_name_clash, 'mosac: 実行ファイル ~w は、dist が隣に置くファイル ~w と同じ名前になります~n原文のファイルの名前を変えてください').

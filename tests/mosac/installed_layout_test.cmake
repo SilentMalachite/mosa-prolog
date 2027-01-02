@@ -35,6 +35,7 @@ foreach(expected
     "${prefix}/bin/mosa${EXE_SUFFIX}"
     "${prefix}/bin/mosac${EXE_SUFFIX}"
     "${prefix}/bin/mosatest${EXE_SUFFIX}"
+    "${prefix}/bin/mosa-mcp${EXE_SUFFIX}"
     "${prefix}/bin/lib/lists.pl"
     "${prefix}/bin/lib/messages_ja.pl"
     "${runtime}/${LIB_PREFIX}mosa${LIB_SUFFIX}"

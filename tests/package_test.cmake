@@ -64,7 +64,7 @@ endif()
 
 set(root "${unpacked}/${name}")
 foreach(expected
-    "bin/mosa${EXE_SUFFIX}" "bin/mosac${EXE_SUFFIX}" "bin/mosatest${EXE_SUFFIX}" "bin/lib/lists.pl"
+    "bin/mosa${EXE_SUFFIX}" "bin/mosac${EXE_SUFFIX}" "bin/mosatest${EXE_SUFFIX}" "bin/mosa-mcp${EXE_SUFFIX}" "bin/lib/lists.pl"
     "lib/mosa/${ABI}/include/mosa/runtime.hpp" "lib/mosa/source/CMakeLists.txt"
     "LICENSE" "NOTICE" "README.md" "README.ja.md" "CHANGELOG.md" "CHANGELOG.ja.md"
     "docs/manual/en/README.md" "docs/manual/ja/README.md")

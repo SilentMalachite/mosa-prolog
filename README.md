@@ -70,6 +70,30 @@ ctest --preset macos-clang
 
 Use `macos-clang`, `linux-gcc`, `linux-clang`, or `windows-msvc` for your OS. Executables are written to `build/` (`build/Release/` on Windows).
 
+## MCP Server (`mosa-mcp`)
+
+`mosa-mcp` exposes Mosa Prolog as a zero-dependency **Model Context Protocol (MCP)** server over stdio (newline-delimited JSON-RPC 2.0). Every call runs statelessly on a fresh sandboxed `Machine` with configurable step and heap limits, returning deterministic answers and exact derivation traces.
+
+| Tool | Role |
+| --- | --- |
+| `check_kb` | Check syntax, singleton variables (including Japanese `_変数` names), undefined calls, and undefined exports |
+| `reason` | Prove a query deterministically and return bindings, `false`, and exact proof trees (`facts_used`, `rules_used`) |
+| `diagnose` | Explain why a query succeeded (`why`) or failed (`why_not` / `what_needs`: missing facts, undefined predicates, blocking negations) |
+| `what_if` | Compare baseline vs. hypothetical KB changes (`add_clauses`, `remove_clauses`, `remove_predicates`, `replace_clauses`) |
+
+```json
+{
+  "mcpServers": {
+    "mosa-prolog": {
+      "command": "mosa-mcp",
+      "args": ["--heap-max", "64", "--max-steps", "100000"]
+    }
+  }
+}
+```
+
+Pass `--allow-dir <dir>` (repeatable) to allow `kb_file` reads inside specific directories. File writes via `open/3,4` and reads outside allowed directories and standard libraries are disabled.
+
 ## Performance
 
 Median wall-clock time (ms) of 5 runs after 1 warmup on Apple M1 Max (macOS 27.3, Apple Clang 21.0.0, Release), comparing `mosa 0.5.6` (with ADR 0032) with `SWI-Prolog 11.0.3` (`swipl -q -O`). `mosac` measures pre-built Release executables (excluding compile time).

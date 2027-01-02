@@ -73,6 +73,30 @@ ctest --preset macos-clang
 
 OS に応じて `macos-clang`、`linux-gcc`、`linux-clang`、`windows-msvc` のいずれかを指定してください。実行ファイルは `build/`（Windows では `build/Release/`）に出力されます。
 
+## MCP サーバ（`mosa-mcp`）
+
+`mosa-mcp` は、Mosa Prolog を外部依存ゼロの **Model Context Protocol（MCP）** サーバ（stdio 上の改行区切り JSON-RPC 2.0）として公開する単体実行ファイルです。各呼び出しはステップ数・ヒープ上限付きのクリーンなサンドボックス `Machine` 上でステートレスに実行され、決定論的な判定結果と厳密な証明木を返します。
+
+| ツール | 役割 |
+| --- | --- |
+| `check_kb` | 構文エラー、シングルトン変数（日本語の `_変数` を含む）、未定義呼び出し、未定義 export を検査 |
+| `reason` | クエリを決定論的に証明し、束縛・`false`・厳密な証明木（`facts_used`・`rules_used`）を返却 |
+| `diagnose` | 成立根拠（`why`）または不成立の理由（`why_not` / `what_needs`: 不足事実・未定義述語・否定による阻害）を診断 |
+| `what_if` | 元の知識ベースを汚さず、仮の追加・削除・置換（`add_clauses` / `remove_clauses` / `remove_predicates` / `replace_clauses`）の前後を比較 |
+
+```json
+{
+  "mcpServers": {
+    "mosa-prolog": {
+      "command": "mosa-mcp",
+      "args": ["--heap-max", "64", "--max-steps", "100000"]
+    }
+  }
+}
+```
+
+`kb_file` によるファイル読み込みを許可する場合は `--allow-dir <ディレクトリ>`（複数指定可）を渡します。`open/3,4` によるファイル操作、および許可ディレクトリと標準ライブラリ外の読み込みは無効化されています。
+
 ## パフォーマンス
 
 Apple M1 Max（macOS 27.3、Apple Clang 21.0.0、Release ビルド）で、`mosa 0.5.6`（ADR 0032 適用版）と `SWI-Prolog 11.0.3`（`swipl -q -O`）をウォームアップ 1 回＋本計測 5 回の中央値（壁時計 ms）で比較した結果です。`mosac` は事前ビルド済み Release 実行ファイルの実行時間（コンパイル時間除外）です。

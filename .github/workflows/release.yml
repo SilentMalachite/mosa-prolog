@@ -90,7 +90,7 @@ jobs:
         shell: bash
         run: |
           cd "$MOSA_PKG"
-          for exe in bin/mosa bin/mosac bin/mosatest; do
+          for exe in bin/mosa bin/mosac bin/mosatest bin/mosa-mcp; do
             otool -L "$exe"
             bad=$(otool -L "$exe" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/)' || true)
             if [ -n "$bad" ]; then
@@ -228,7 +228,7 @@ jobs:
           name=$(basename "$MOSA_PKG")
           version=${name#mosa-}
           version=${version%-linux-x86_64}
-          for exe in mosa mosac mosatest; do
+          for exe in mosa mosac mosatest mosa-mcp; do
             out=$(docker run --rm -v "$MOSA_PKG:/mosa:ro" -e "EXE=$exe" ubuntu:24.04 \
               sh -c 'ldd "/mosa/bin/$EXE" >&2 || true; exec "/mosa/bin/$EXE" --version')
             echo "$exe: $out"
@@ -311,7 +311,7 @@ jobs:
           $dumpbin = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe') | Select-Object -First 1
           if (-not $dumpbin) { throw "dumpbin.exe not found" }
           $allowed = @('kernel32.dll', 'advapi32.dll', 'shell32.dll', 'user32.dll', 'ole32.dll', 'oleaut32.dll', 'ntdll.dll', 'bcrypt.dll', 'ws2_32.dll')
-          foreach ($exe in @('bin\mosa.exe', 'bin\mosac.exe', 'bin\mosatest.exe')) {
+          foreach ($exe in @('bin\mosa.exe', 'bin\mosac.exe', 'bin\mosatest.exe', 'bin\mosa-mcp.exe')) {
             $lines = & $dumpbin /dependents $exe
             $lines
             $dlls = @()
