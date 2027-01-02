@@ -6,6 +6,17 @@
 
 Mosa Prolog の主な変更点をまとめています。動作環境とインストール手順は [マニュアル第 2 章](docs/manual/ja/02-install.md) を参照してください。
 
+## 0.7.0（2027-01-02）
+
+外部依存ゼロの C++20 MCP（Model Context Protocol）サーバ `mosa-mcp` を追加し、決定論的な ISO Prolog 推論・厳密な証明木・失敗診断・反実仮想の比較を AI エージェントへ提供するリリースです。
+
+### 追加
+
+- **`mosa-mcp`**（[ADR 0033](docs/adr/0033-mcp-server.ja.md)・[マニュアル第 1 章](docs/manual/ja/01-introduction.md)・[第 14 章](docs/manual/ja/14-reference.md)）: stdio 上の改行区切り JSON-RPC 2.0（MCP `2025-06-18`・`2025-03-26`・`2024-11-05`、`structuredContent` 対応）を話す単体実行ファイルです。呼び出しごとにクリーンなサンドボックス `Machine` でステートレス実行し、`--heap-max`（既定 64 MiB）・`--max-steps`（既定 100000、上限 10000000）・`--allow-dir`（複数指定可）オプションを備えます。4 ツール（`check_kb`・`reason`・`diagnose`・`what_if`）を公開し、UTF-8・日本語識別子・`_変数` のシングルトン検出・`japanese_punctuation`・`message_language` に対応します。
+- **ランタイムのオプトイン制御・サンドボックス・構造化トレース**: `step_limit`、`std_out` / `std_err` のメモリ捕捉（`BoundedStreamBuf` 1 MiB・UTF-8 コードポイント境界切り戻し）、サンドボックス制御（`disable_stdin`・`sandbox_no_open`・`sandbox_no_file_load`・`allowed_read_dirs`）、`DebugBox` 向け `TraceObserver` と選択点スタック連動アンドゥによる厳密な証明木・失敗診断（`findall`/`bagof`/`setof` 収集セッション接合・奇数段 `\+/1` 極性判定・`setup_call_cleanup/3` 隔離）、および `load_source_overlay` / `load_source_replace` を追加しました。`mosa`・`mosac`・`mosatest` の通常実行では `step_limit == 0` かつ `trace_observer == nullptr` のため、ゼロオーバーヘッドと `sizeof(Entry)` 不変を維持します。
+
+[英語版の変更履歴](CHANGELOG.md)と[インストール手順](docs/manual/ja/02-install.md)も参照してください。
+
 ## 0.6.0（2027-01-02）
 
 JSON の読み書きと 2D グラフィクス出力のための純 Prolog 標準ライブラリ 3 種（`library(json)`・`library(svg)`・`library(html_canvas)`）を追加したリリースです。いずれも `mosa` と `mosac` で完全に一致し、直接ストリーム出力により省メモリで動作します。

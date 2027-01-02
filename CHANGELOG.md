@@ -5,6 +5,17 @@ English | [日本語](CHANGELOG.ja.md)
 All notable changes to Mosa Prolog are documented here.
 For supported platforms and installation steps, see [Chapter 2 of the manual](docs/manual/en/02-install.md).
 
+## 0.7.0 (2027-01-02)
+
+This release adds `mosa-mcp`, a zero-dependency C++20 Model Context Protocol (MCP) server that provides AI agents with deterministic ISO Prolog reasoning, exact proof trees, failure diagnostics, and counterfactual comparisons.
+
+### Added
+
+- **`mosa-mcp`** ([ADR 0033](docs/adr/0033-mcp-server.md), [Chapter 1](docs/manual/en/01-introduction.md), [Chapter 14](docs/manual/en/14-reference.md)): Standalone executable speaking newline-delimited JSON-RPC 2.0 over stdio (MCP `2025-06-18`, `2025-03-26`, and `2024-11-05`, with `structuredContent` support). Runs every call statelessly in a fresh sandboxed `Machine` with `--heap-max` (default 64 MiB), `--max-steps` (default 100000, max 10000000), and repeatable `--allow-dir` options. Exposes four tools (`check_kb`, `reason`, `diagnose`, and `what_if`) with UTF-8/Japanese identifiers, `_変数` singleton warnings, `japanese_punctuation`, and `message_language` support.
+- **Opt-in runtime controls, sandbox, and structured tracing**: Added `step_limit`, bounded in-memory `std_out`/`std_err` capture (`BoundedStreamBuf`, 1 MiB with UTF-8 code-point boundary truncation), sandbox flags (`disable_stdin`, `sandbox_no_open`, `sandbox_no_file_load`, `allowed_read_dirs`), the `DebugBox` `TraceObserver` hook with choice-point-stack-coupled undo for exact proof trees and failure diagnosis (`findall`/`bagof`/`setof` collection-session splicing, odd-depth `\+/1` polarity handling, and `setup_call_cleanup/3` isolation), and `load_source_overlay`/`load_source_replace`. Normal execution in `mosa`, `mosac`, and `mosatest` runs with `step_limit == 0` and `trace_observer == nullptr`, preserving zero overhead and `sizeof(Entry)`.
+
+See the [Japanese release notes](CHANGELOG.ja.md) and [installation instructions](docs/manual/en/02-install.md).
+
 ## 0.6.0 (2027-01-02)
 
 This release adds three pure-Prolog standard libraries for JSON data interchange and 2D graphics (`library(json)`, `library(svg)`, and `library(html_canvas)`), with full interpreter/`mosac` parity and bounded streaming output.
